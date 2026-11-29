@@ -20,6 +20,7 @@ import { fallbackOffer, mainMode } from './main.ts';
 import { effectiveModels, readOverrides } from './overrides.ts';
 import { registerLeadRoute } from './lead-route.ts';
 import { leadCompaction } from './compact.ts';
+import { asker, holdClose, lostCloses, releaseClose } from './requests.ts';
 import { routeCommand, teamTarget, type RouteTarget } from './routing.ts';
 import { routesView } from './routes-view.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
@@ -116,7 +117,10 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
   const title = Type.Optional(Type.String({ description: 'Short title of the work for the panel, board and Herdr, in the user\'s language, about 15-40 characters, e.g. "폴더블 시뮬레이터 동작 검증". Always give one for a new team.' }));
   const name = Type.Optional(Type.String({ description: 'Team ID for the branch and addresses: 2-4 English words, e.g. foldable-sim-check (lowercased and hyphenated, at most 32 characters). Always give one for a new team unless you name an alias.' }));
   let installed = false;
-  pi.on('session_shutdown', () => { installed = false; });
+  // Set while the session shuts down, so a dialog cut off by it is not taken for the user's answer.
+  let ending = false;
+  pi.on('session_shutdown', () => { installed = false; ending = true; });
+  pi.on('session_start', () => { ending = false; });
   pi.registerTool({ name: 'team_enable', label: 'Enable team tools',
     description: `${activation} Enables ${toolNames.join(', ')} without changing model or subagent tools.`, parameters: Type.Object({}),
     async execute() {
@@ -142,7 +146,13 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           async execute(_id, p, _signal, _update, ctx) {
             if (!ctx.hasUI) throw new Error(`Closing needs the user's confirmation in interactive pi. Ask the user to run /team close ${p.team}.`);
             const flags = [p.confirmLead && '--confirm-lead', p.confirmUnmerged && '--confirm-unmerged', p.keepWorktree && '--keep-worktree'].filter(Boolean).join(' ');
-            const ok = await ctx.ui.confirm(`Close team ${p.team}${flags ? ` (${flags})` : ''}?`, closePlan(p.team, !!p.keepWorktree));
+            const who = asker(ctx.cwd);
+            const sessionId = ctx.sessionManager.getSessionId();
+            holdClose({ team: p.team, flags, at: Date.now(), sessionId, who });
+            let ok = false;
+            try { ok = await ctx.ui.confirm(`${who} Close team ${p.team}${flags ? ` (${flags})` : ''}?`, closePlan(p.team, !!p.keepWorktree)); }
+            // A session that is ending did not get the user's answer: keep the record for its next start.
+            finally { if (!ending) releaseClose(sessionId, p.team); }
             if (!ok) return text(`The user declined; team ${p.team} is still open.`);
             const result = closeTeam(p.team, !!p.confirmLead, !!p.confirmUnmerged, !!p.keepWorktree);
             refresh();
@@ -308,7 +318,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (!shellCache.member) process.env.PI_SUBAGENT_CACHE_RETENTION = memberCacheRetention();
       const pane = process.env.HERDR_PANE_ID;
       if (ctx.hasUI && pane && process.env.HERDR_ENV === '1') {
-        const ok = await ctx.ui.confirm(`Restart as the lead of ${restored.id}?`,
+        const ok = await ctx.ui.confirm(`${asker(ctx.cwd, 'session')} Restart as the lead of ${restored.id}?`,
           `This is the lead session of team ${restored.id} ("${teamTitle(restored)}"), opened without the team settings, as Herdr does when it restores panes. It runs as a plain session: no team mail or lead prompt, no lead compaction, and members do not belong to the team.\nYes: pi exits and the lead starts again on this session in this pane with the team settings.`);
         if (ok) {
           try { relaunchAsLead(restored.id, pane); ctx.ui.notify(`pi-team: restarting as the lead of ${restored.id}...`, 'info'); ctx.shutdown(); return; }
@@ -317,6 +327,15 @@ export default async function piTeam(pi: ExtensionAPI) {
       }
     }
     if (ctx.hasUI) for (const [text, level] of startNotes(ctx, event.reason)) ctx.ui.notify(text, level);
+    // A close request whose dialog was open when this session last ended never ran.
+    for (const lost of lostCloses(ctx.sessionManager.getSessionId())) {
+      const open = !!getTeam(lost.team);
+      const when = new Date(lost.at).toLocaleString();
+      const note = `pi-team: a request to close team ${lost.team}${lost.flags ? ` (${lost.flags})` : ''}, made at ${when}, did not finish. This session ended while its confirmation dialog was open, so nothing was closed. Team ${lost.team} is ${open ? 'still open' : 'no longer open (closed some other way since)'}.`;
+      if (ctx.hasUI) ctx.ui.notify(note, 'warning');
+      pi.sendMessage({ customType: 'pi-team-lost-request', display: true, details: lost,
+        content: `${note}${open ? ` If the user still wants it closed, call team_close again (after team_enable) or ask them to run /team close ${lost.team}.` : ''}` }, { deliverAs: 'nextTurn' });
+    }
     if (ctx.hasUI && !restored && event.reason === 'startup') { const note = cacheNotice(); if (note) ctx.ui.notify(note, 'info'); }
   });
   let state: ParticipantRuntime | undefined;
@@ -517,7 +536,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         const list = before.dirs.map(d => `- ${d.path}  ${size(d.kb)}`).join('\n');
         const lead = getLead(id);
         const warn = isLive(lead) && lead!.state === 'working' ? '\nThe lead is working; a build it started may fail.' : '';
-        const ok = yes || (ctx.hasUI && await ctx.ui.confirm(`Remove ${size(before.rebuildableKb)} of rebuildable folders from ${id}?`, `${list}${warn}\nThey are recreated by the next build. Source, config and artifacts/ stay.`));
+        const ok = yes || (ctx.hasUI && await ctx.ui.confirm(`${asker(ctx.cwd, 'session')} Remove ${size(before.rebuildableKb)} of rebuildable folders from ${id}?`, `${list}${warn}\nThey are recreated by the next build. Source, config and artifacts/ stay.`));
         if (!ok) return show(ctx, `${id}: ${usageLine(before)}. Rebuildable folders:\n${list}\nNothing removed${ctx.hasUI ? '' : '; add --yes to remove them'}.`);
         const after = removeRebuildable(target, before.dirs);
         return show(ctx, `${id}: removed ${before.dirs.length} folder${before.dirs.length === 1 ? '' : 's'}, freed ${size(Math.max(0, before.totalKb - after.totalKb))}; ${usageLine(after)}.`);
