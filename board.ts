@@ -144,9 +144,11 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
   // Teams of this session's repository (its main checkout or any of its worktrees); a toggles all.
   let all = false;
   let hidden = 0;
+  let inRepo = true;
   const load = () => {
     const scope = scopedTeams(ctx.cwd);
     hidden = scope.elsewhere.length;
+    inRepo = !!scope.repo;
     return (all ? [...scope.here, ...scope.elsewhere] : scope.here).map(status);
   };
   let data = load();
@@ -216,7 +218,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         room = Math.max(3, height - 4 - header.length - (refreshError ? 1 : 0) - compose.length);
         let body: Line[];
         let begin = 0;
-        if (!d) body = [{ left: [['  '], [hidden && !all ? 'No teams in this repository' : 'No teams yet', 'name', true]] },
+        if (!d) body = [{ left: [['  '], [!inRepo && !all ? 'This folder is not a Git repository' : hidden && !all ? 'No teams in this repository' : 'No teams yet', 'name', true]] },
           { left: [['  '], [hidden && !all ? `a shows ${count(hidden, 'team')} in other repositories` : '/team start [preset or alias] -- <goal>', 'label']] }];
         else if (view === 0) {
           const cards = data.map((t, i) => card(t, i === selected, inner));
@@ -240,7 +242,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           ? ` ${[key('enter', 'send'), key('shift+enter', 'new line'), key('pgup/pgdn', 'scroll'), key('esc', 'cancel')].join(fg('dim', '  '))} `
           : ` ${[view === 0 ? key('↑↓', 'select') : key('↑↓', 'scroll'), view === 0 ? key('enter', 'open') : key('←→', 'team'), key('tab', 'view'), key('s', 'reply'), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
         return [
-          edge(width, ['╭', '╮'], ` ${fg('title', 'pi-team board', true)}${hidden ? fg('label', all ? ' · all repositories' : ' · this repository') : ''} `, ` ${tabs} `),
+          edge(width, ['╭', '╮'], ` ${fg('title', 'pi-team board', true)}${hidden ? fg('label', all ? ' · all repositories' : inRepo ? ' · this repository' : ' · no repository') : ''} `, ` ${tabs} `),
           row(blank, width),
           ...[...header, ...shown, ...filler].map(line => row(line, width, 0.4)),
           ...(refreshError ? [row({ left: [[oneLine(refreshError), 'crit']] }, width)] : []),

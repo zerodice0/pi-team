@@ -75,6 +75,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   // Teams of the session's repository only; the others are counted and live in /team board.
   let cwd = process.cwd();
   let elsewhere = 0;
+  let inRepo = true;
   let loadError: string | undefined;
   let handle: { setHidden(hidden: boolean): void } | undefined;
   let close: (() => void) | undefined;
@@ -105,7 +106,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   // This session's background subagents. A lead's members are already in its team block.
   const feed = subagentFeed(pi, agent => !!current && agent.endsWith(`.team-${current}`), () => check());
   const check = () => {
-    const next = JSON.stringify([loadError, elsewhere, data.map(d => teamLines(d, drawnWidth - 4)), subagentLines(feed.data(), drawnWidth - 4)]);
+    const next = JSON.stringify([loadError, elsewhere, inRepo, data.map(d => teamLines(d, drawnWidth - 4)), subagentLines(feed.data(), drawnWidth - 4)]);
     if (next !== drawn) { drawn = next; rerender?.(); }
   };
   const load = () => {
@@ -113,6 +114,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
       const scope = scopedTeams(cwd);
       data = scope.here.map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
       elsewhere = scope.elsewhere.length;
+      inRepo = !!scope.repo;
       loadError = undefined;
     }
     catch (e) { loadError = String(e); }
@@ -140,7 +142,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
           const blocks: Line[][] = loadError ? [[{ left: [[oneLine(loadError), 'crit']] }]]
             : data.length ? data.map(d => teamLines(d, inner))
             : subs.length ? []
-            : [[{ left: [[elsewhere ? 'No teams in this repository' : 'No teams running', 'name', true]] }, { left: [['/team start <preset> -- <goal>', 'label']] },
+            : [[{ left: [[!inRepo ? 'This folder is not a Git repository' : elsewhere ? 'No teams in this repository' : 'No teams running', 'name', true]] }, { left: [['/team start <preset> -- <goal>', 'label']] },
               { left: [['Drag this title to move · alt+t to hide', 'label']] }]];
           // Fit the stack between the panel's top row and the editor, keeping whole teams where possible.
           const top = MARGIN + Math.min(options.offsetY ?? DEFAULT_Y, maxY(tui.terminal.rows));

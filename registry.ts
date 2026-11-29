@@ -186,10 +186,12 @@ export function repoRoot(path: string) {
   repoCache.set(path, found);
   return found;
 }
-// Teams of the repository at cwd and the rest. Outside a repository every team counts as here.
+// Teams of the repository at cwd and the rest. A folder outside Git has no teams of its own, so
+// every team is elsewhere: a project folder without a repository used to show the progress of
+// another repository's team as if it were its own.
 export function scopedTeams(cwd: string, all = teams()) {
   const here = repoRoot(cwd);
-  if (!here) return { repo: undefined, here: all, elsewhere: [] as Team[] };
+  if (!here) return { repo: undefined, here: [] as Team[], elsewhere: all };
   const mine = (t: Team) => (repoRoot(t.repo) ?? t.repo) === here;
   return { repo: here, here: all.filter(mine), elsewhere: all.filter(t => !mine(t)) };
 }
