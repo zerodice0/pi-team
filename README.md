@@ -14,7 +14,7 @@
 - **메인 모드(`/team main <preset>`):** 메인 세션이 preset의 orchestrator 모델로 실행되고, 역할별 agent(`pi-team.<role>`)에게 바로 위임합니다.
 - **서브에이전트 들여다보기:** 팀장 화면 아래의 pi-subagents FleetView에서, 입력창이 비어 있을 때 `↓`나 `←`를 누르면 실행 중인 구성원 목록이 열립니다. `/subagents-fleet`은 구성원의 대화·도구 기록을 실시간으로 보고, `s`로 지시를 보내고, `D`로 멈출 수 있는 inspector입니다. Herdr 안에서는 `H`로 구성원 대시보드를 옆 pane에 엽니다.
 - **팀 안 메시징:** 팀원끼리 파일 mailbox로 메시지를 주고받고, `replyTo`로 스레드를 잇습니다. 다른 팀과는 팀장끼리만 주고받습니다.
-- **`/team board`:** 모든 팀의 목표, 각 worktree, 구성원별 실제 모델·상태·현재 도구, 메시지와 요약을 보여 주는 overlay입니다. widget도 함께 표시합니다.
+- **`/team board`:** 팀의 목표와 worktree, 구성원별 모델과 상태, 현재 사용 중인 도구, 메시지와 요약을 보여 주는 오버레이입니다. 이 세션에서 메인 모드로 위임한 작업과 구성원의 보고도 볼 수 있습니다.
 - **상태 줄 widget:** 편집창 위의 한 줄에 메인 모드 preset(`team main: mix`)과 이 저장소의 팀 진행 상황(`teams: …`)을 보여 줍니다. 메인 모드가 켜져 있으면 팀이 없어도 보입니다. fullscreen 모드에서는 이 줄을 누르면 팀 패널이 열리고 닫힙니다.
 - **팀 패널(`ctrl+shift+t`·`alt+t`):** 대화를 계속하면서 볼 수 있도록 화면 오른쪽에 떠 있는 패널입니다. 팀마다 진행 요약, 목표, 메인이 마지막으로 보낸 위임, 팀장과 팀원이 지금 하는 일과 모델, 마지막 메시지를 보여 줍니다. fullscreen 모드(pi 기본값)에서는 제목 줄을 마우스로 끌어 옮길 수 있고, 옮긴 위치는 기억합니다. 패널과 상태 줄 widget은 지금 세션의 저장소에 속한 팀만 보여 줍니다. 메인 checkout, 그 하위 폴더, 팀 worktree를 포함한 그 저장소의 모든 worktree는 Git의 공통 디렉터리로 같은 저장소로 판단합니다. 다른 저장소의 팀은 아래 테두리에 「+N in other repos」로 개수만 보여 줍니다. Git 저장소가 아닌 폴더에서는 팀을 보여 주지 않고 개수만 같은 자리에 보여 줍니다. 그 팀들은 `/team board`에서 `a`를 눌러야 보입니다. 팀 아래에는 이 세션의 백그라운드 subagent(`⋮ subagents`)를 실행마다 두 줄(하는 일과 모델, label·턴 수·경과 시간)로 보여 줍니다. 팀장 세션에서는 자기 팀 구성원을 빼고 보여 줍니다. 패널이 화면에 떠 있는 동안에는 화면 아래 pi-subagents의 async widget을 숨기고, 패널을 끄면 다시 보여 줍니다. 설정은 필요 없습니다.
 - **Herdr 연동:** [Herdr](https://herdr.dev) 안에서 실행하면 팀마다 `herdr worktree create`로 workspace를 만들고 팀장을 실행합니다. Herdr 밖에서는 worktree만 만들고 팀장 실행 명령을 안내합니다.
@@ -53,7 +53,7 @@ export PI_CACHE_RETENTION=long
 | `/team title <team> <제목>` | 팀 제목을 바꿉니다. 팀장 세션에서는 `/team title <제목>`입니다. ID, branch, 주소는 그대로이고 Herdr workspace 이름(터미널 창 제목)도 함께 바뀝니다. 팀장은 시작할 때마다 workspace 이름을 제목에 맞춥니다. |
 | `/team delegate <alias> -- <작업>` | 별칭에 해당하는 기존 팀에 작업을 보내고, 팀이 없으면 새로 만듭니다. |
 | `/team stats [role]` · `/team stats import` · `/team stats retro <team>` | 역할별 실행 기록(턴 수, 최대 문맥, 캐시 읽기, 비용)과 스킬 사용(목록에 실렸는지, 실제로 읽혔는지)을 보여 줍니다. `import`는 기록 기능이 생기기 전에 끝난 팀의 세션 파일에서 기록을 만듭니다(`--dry-run` 지원). `retro`는 한 팀의 회고 초안을 보여 줍니다. |
-| `/team board` | 상태판 overlay를 엽니다. 팀 패널과 같은 테두리와 색을 쓰며, 위쪽 테두리의 탭으로 Teams·Team·Messages·Summary를 고릅니다. `↑↓` 선택·스크롤, `PgUp`/`PgDn` 페이지 이동, `enter` 팀 열기, `←→` 다른 팀, `tab`/`shift+tab` 보기 전환, `s` 답장, `a` 다른 저장소의 팀까지 보기·현재 저장소만 보기, `esc` 닫기입니다. 처음에는 패널처럼 현재 저장소(worktree 포함)의 팀만 보여 줍니다. `s`를 누르면 보드 아래쪽에 입력란이 열리고 위쪽 화면은 그대로 보이므로, Summary의 결정 사항을 보면서 답할 수 있습니다(`PgUp`/`PgDn` 스크롤, `enter` 보내기, `esc` 취소). 팀장 세션에서 자기 팀에 쓴 답장은 팀장에게 직접 한 말로 들어가고, 메인 세션이나 다른 팀으로 쓴 답장은 그 팀장의 우편함으로 갑니다. |
+| `/team board` | 상태판 overlay를 엽니다. 팀 패널과 같은 테두리와 색을 쓰며, 위쪽 테두리의 탭으로 Teams·Team·Messages·Summary를 고릅니다. `↑↓` 선택·스크롤, `PgUp`/`PgDn` 페이지 이동, `enter` 팀 열기, `←→` 다른 팀, `tab`/`shift+tab` 보기 전환, `s` 답장, `a` 다른 저장소의 팀까지 보기·현재 저장소만 보기, `esc` 닫기입니다. 처음에는 패널처럼 현재 저장소(worktree 포함)의 팀만 보여 줍니다. 메인 모드가 켜져 있거나 이 세션에 메인 모드 구성원의 실행 기록이 있으면, 저장소와 관계없이 목록 맨 위에 메인 모드 카드가 나타납니다. Team 탭에서 구성원의 실행 상태를, Messages 탭에서 위임한 작업과 구성원의 보고를 볼 수 있습니다. 메인 모드 카드에는 요약이나 답장 기능이 없습니다. 일반 팀을 선택하고 `s`를 누르면 보드 아래쪽에 입력란이 열리고 위쪽 화면은 그대로 보이므로, Summary의 결정 사항을 보면서 답할 수 있습니다(`PgUp`/`PgDn` 스크롤, `enter` 보내기, `esc` 취소). 팀장 세션에서 자기 팀에 쓴 답장은 팀장에게 직접 한 말로 들어가고, 메인 세션이나 다른 팀으로 쓴 답장은 그 팀장의 우편함으로 갑니다. |
 | `/team panel [on\|off\|reset]` · `ctrl+shift+t` · `alt+t` | 팀 패널을 켜거나 끕니다. 패널이 떠 있어도 입력은 그대로 할 수 있습니다. `reset`은 패널을 원래 위치로 되돌립니다. |
 | `/team send lead@<team> <내용>` | 팀장에게 메시지를 보냅니다. |
 | `/team collect <team>` | 팀 요약을 메인 세션으로 가져옵니다. 모델은 실행하지 않습니다. |
@@ -85,11 +85,11 @@ export PI_CACHE_RETENTION=long
 
 | preset | 팀장(orchestrator) | 구성원 | 용도 |
 |---|---|---|---|
-| `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task sol:high → sonnet:high, 나머지 구현 역할 sol:medium → sonnet:medium, scout luna → haiku), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
+| `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna → haiku), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
 | `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
-| `claude` | opus:high | sonnet·opus·haiku, image 역할 없음 | Claude 계정만 쓸 때(macbook 등) |
+| `claude` | opus:high | task와 구현 역할 sonnet:high → opus:high, 설계·검토 opus:high, scout haiku, image 역할 없음 | Claude 계정만 쓸 때(macbook 등) |
 | `claude-advanced` | fable:xhigh → opus:xhigh | opus·sonnet, image 역할 없음 | Claude만 쓰면서 더 강한 팀이 필요할 때 |
-| `codex` | sol:xhigh → astra:high | sol 중심, luna 정찰 | Codex 계정만 쓸 때 |
+| `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), luna 정찰 | Codex 계정만 쓸 때 |
 | `codex-advanced` | astra:xhigh → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
 
 호스트 파일과 저장소 파일은 `"version": 2`를 적고, 바꿀 부분만 씁니다. `models`는 별칭 단위로, 같은 이름의 preset은 슬롯과 역할 단위로 아래 층에 합쳐집니다.

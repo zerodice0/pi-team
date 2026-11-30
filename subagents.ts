@@ -8,15 +8,21 @@ import { clip, glyph, modelName, oneLine, spin, type Line } from './frame.ts';
 // opens, then one more after any change event, coalesced. Nothing is read while the panel is hidden.
 interface Activity { currentTool?: string; currentToolStartedAt?: number; turnCount?: number }
 interface SnapshotNode {
-  kind: string; label: string; state: string; agent?: string; model?: string; thinking?: string;
+  id?: string; kind: string; label: string; state: string; agent?: string; model?: string; thinking?: string;
   startedAt?: number; endedAt?: number; activity?: Activity; children?: SnapshotNode[];
 }
-interface StatusData { fleet?: { entries?: { tokens?: { total?: number } }[] }; asyncSnapshot?: { runs?: SnapshotNode[] } }
+interface FleetEntry {
+  key: string; agent: string; role?: string; model?: string; effort?: string; goal?: string; startedAt: number;
+  tokens?: { input?: number; output?: number; total?: number };
+}
+interface StatusData { fleet?: { entries?: FleetEntry[] }; asyncSnapshot?: { runs?: SnapshotNode[] } }
 export interface SubRow {
   agent: string; label: string; state: 'running' | 'queued' | 'done' | 'failed' | 'stopped';
   tool?: string; toolSince?: number; turns?: number; model?: string; level?: string; startedAt?: number;
+  runId?: string; childId?: string; endedAt?: number;
 }
 export interface SubData { rows: SubRow[]; tokens: number }
+type FeedData = SubData & { fleet: FleetEntry[] };
 
 const REQUEST = 'subagents:rpc:v1:request';
 const REPLY = 'subagents:rpc:v1:reply:';
@@ -27,10 +33,10 @@ const TIMEOUT_MS = 5000;
 const stateOf = (s: string): SubRow['state'] =>
   s === 'running' ? 'running' : s === 'queued' ? 'queued' : s === 'complete' ? 'done' : s === 'paused' || s === 'stopped' ? 'stopped' : 'failed';
 // One row per child: a single or parallel run lists its steps; a workflow is one row of its own.
-export function rowsOf(runs: SnapshotNode[], skip: (agent: string) => boolean): SubRow[] {
+export function rowsOf(runs: SnapshotNode[], skip: (agent: string) => boolean, workflowSteps = false): SubRow[] {
   const rows: SubRow[] = [];
   for (const run of runs) {
-    const steps = run.kind !== 'workflow' ? (run.children ?? []).filter(c => c.kind === 'step') : [];
+    const steps = run.kind !== 'workflow' || workflowSteps ? (run.children ?? []).filter(c => c.kind === 'step') : [];
     for (const n of steps.length ? steps : [run]) {
       const agent = n.agent ?? n.label;
       if (skip(agent)) continue;
@@ -38,18 +44,21 @@ export function rowsOf(runs: SnapshotNode[], skip: (agent: string) => boolean): 
       rows.push({
         agent, label: n.label, state: stateOf(n.state), tool: a?.currentTool, toolSince: a?.currentToolStartedAt, turns: a?.turnCount,
         model: n.model, level: n.thinking, startedAt: n.startedAt ?? run.startedAt,
+        runId: run.id, childId: n.id, endedAt: n.endedAt ?? run.endedAt,
       });
     }
   }
   return rows;
 }
 
-export function subagentFeed(pi: ExtensionAPI, skip: (agent: string) => boolean, changed: () => void) {
-  let data: SubData = { rows: [], tokens: 0 };
+export function subagentFeed(pi: ExtensionAPI, skip: (agent: string) => boolean, changed: () => void, options: { workflowSteps?: boolean } = {}) {
+  let data: FeedData = { rows: [], tokens: 0, fleet: [] };
   let active = false;
   let reading = false;
   let again = false;
   let timer: NodeJS.Timeout | undefined;
+  let cancelRead: (() => void) | undefined;
+  let unsubscribe: (() => void)[] = [];
   const read = () => {
     if (!active) return;
     if (reading) { again = true; return; }
@@ -57,22 +66,24 @@ export function subagentFeed(pi: ExtensionAPI, skip: (agent: string) => boolean,
     const requestId = randomUUID();
     let off = () => {};
     const done = () => {
-      off(); clearTimeout(limit); reading = false;
+      off(); clearTimeout(limit); reading = false; cancelRead = undefined;
       if (again) { again = false; schedule(); }
     };
     // Without pi-subagents nobody answers; the panel then simply has no subagents to show.
     const limit = setTimeout(done, TIMEOUT_MS);
     limit.unref?.();
+    cancelRead = done;
     off = pi.events.on(`${REPLY}${requestId}`, raw => {
       const reply = raw as { success?: boolean; data?: StatusData };
+      done();
       if (reply.success && reply.data) {
+        const fleet = reply.data.fleet?.entries ?? [];
         data = {
-          rows: rowsOf(reply.data.asyncSnapshot?.runs ?? [], skip),
-          tokens: (reply.data.fleet?.entries ?? []).reduce((sum, e) => sum + (e.tokens?.total ?? 0), 0),
+          rows: rowsOf(reply.data.asyncSnapshot?.runs ?? [], skip, options.workflowSteps), fleet,
+          tokens: fleet.reduce((sum, e) => sum + (e.tokens?.total ?? 0), 0),
         };
         changed();
       }
-      done();
     });
     pi.events.emit(REQUEST, { version: 1, requestId, method: 'status', params: {} });
   };
@@ -81,11 +92,20 @@ export function subagentFeed(pi: ExtensionAPI, skip: (agent: string) => boolean,
     timer = setTimeout(() => { timer = undefined; read(); }, COALESCE_MS);
     timer.unref?.();
   };
-  for (const name of CHANGES) pi.events.on(name, schedule);
   return {
     data: () => data,
-    start() { active = true; read(); },
-    stop() { active = false; clearTimeout(timer); timer = undefined; },
+    start() {
+      if (active) return;
+      active = true;
+      unsubscribe = CHANGES.map(name => pi.events.on(name, schedule));
+      read();
+    },
+    stop() {
+      active = false;
+      for (const off of unsubscribe) off();
+      unsubscribe = [];
+      clearTimeout(timer); timer = undefined; cancelRead?.();
+    },
   };
 }
 

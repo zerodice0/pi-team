@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { aliasHints, defaultTarget, delegate, readTargets, resolveTarget, showAliases, startNamed, type TeamTargets } from './aliases.ts';
+import { mainBoard } from './main-board.ts';
 import { board, status, widget } from './board.ts';
 import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, roleList, splitGoal, syncHerdrLabel } from './lifecycle.ts';
 import { applyMainCache, cacheNotice, cacheReport, shellCache } from './cache.ts';
@@ -300,6 +301,7 @@ export default async function piTeam(pi: ExtensionAPI) {
   const refresh = widget(pi, { mainPreset: () => main?.preset(), onClick: ctx => panel.toggle(ctx) });
   const panel = teamPanel(pi, team?.id);
   const main = targets ? mainMode(pi, () => readPresets(configCwd), configCwd) : undefined;
+  const sessionBoard = team ? undefined : mainBoard(pi, () => main?.preset());
   // Main mode restores its preset in its own session_start, which runs before this one.
   if (main) pi.on('session_start', () => refresh());
   if (targets) {
@@ -446,7 +448,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (verb === 'board') {
         // In a lead, a reply to its own team is the user's next message to it: steer a running turn.
         const own = team ? (body: string) => { if (ctx.isIdle()) pi.sendUserMessage(body); else pi.sendUserMessage(body, { deliverAs: 'steer' }); } : undefined;
-        try { await board(ctx, team?.id, state?.owner(), own); } finally { refresh(); }
+        try { await board(ctx, team?.id, state?.owner(), own, sessionBoard); } finally { refresh(); }
         return;
       }
       if (verb === 'panel') return panel.command(args.trim(), ctx);
