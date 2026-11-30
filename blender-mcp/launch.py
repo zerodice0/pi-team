@@ -111,7 +111,9 @@ def main():
             blender_proc = subprocess.Popen(
                 [blender, '-b', '--factory-startup', '--python', str(HERE / 'harness.py'), '--',
                  '--addon', addon, '--port', str(port), '--parent', str(os.getpid())],
-                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                # Skill scripts are imported from pi-team's own checkout; bytecode caches would litter it.
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
         deadline = time.time() + float(os.environ.get('PI_TEAM_BLENDER_TIMEOUT', '120'))
         while not port_open(port):
             if blender_proc.poll() is not None or time.time() > deadline:

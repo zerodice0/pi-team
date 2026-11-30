@@ -16,6 +16,9 @@ import threading
 
 import bpy
 
+# Blender's Python ignores the launcher's environment in some builds; keep skill folders clean.
+sys.dont_write_bytecode = True
+
 
 def parent_alive(pid):
     try:

@@ -5,14 +5,14 @@ import { dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exists } from './registry.ts';
 
-// Skills pi-team ships for its roles (role-skills/<name>/SKILL.md). Members find them through the
-// role agent's skillPath, which pi-subagents keeps private to the child, so they never enter the main
-// session's or a lead's skill list: the main session delegates to the role instead of reading them.
-// The folder is not named skills/ so pi never takes it for a package skill folder.
+// Members find these skills through the role agent's private skillPath. The outer folder is not
+// named skills/, so pi does not discover them as package skills in main or lead sessions.
 export const roleSkillsDir = fileURLToPath(new URL('./role-skills', import.meta.url));
-// loadSkills() alone reads only <agentDir>/skills and <cwd>/.pi/skills; pi's package manager also adds
-// ~/.agents/skills, .agents/skills in the working tree, and the skills of installed packages (pi-subagents).
-export function skillCatalog(cwd: string): Skill[] {
+export const blenderSkillsDir = join(roleSkillsDir, 'blender-skills', 'skills');
+const repoSkillFolders = ['.omp/skills', '.pi/skills', '.agents/skills'];
+
+// The member catalog is also searched by team_skills so a lead can suggest skills without loading them.
+export function skillCatalog(cwd: string | undefined, includeRoleSkills = true): Skill[] {
   const agentDir = getAgentDir();
   const packageDirs = (dir: string): string[] => {
     try {
@@ -20,17 +20,19 @@ export function skillCatalog(cwd: string): Skill[] {
         .flatMap(d => d.name.startsWith('@') ? packageDirs(join(dir, d.name)) : [join(dir, d.name)]);
     } catch { return []; }
   };
-  // Repository folders first: on a name clash the first skill loaded wins, and the project's should.
-  // pi-team's role skills are listed too, so team_skills can give one to a member of another role.
-  const skillPaths = [join(cwd, '.omp', 'skills'), join(cwd, '.agents', 'skills'), join(homedir(), '.agents', 'skills'), roleSkillsDir,
-    ...packageDirs(join(agentDir, 'npm', 'node_modules')).map(dir => join(dir, 'skills'))].filter(exists);
-  return loadSkills({ cwd, agentDir, skillPaths, includeDefaults: true }).skills;
+  // loadSkills keeps the first match, but its implicit defaults come before explicit paths.
+  // Supply every path explicitly to match members' project > role > host resolution order.
+  const skillPaths = [
+    ...(cwd ? repoSkillFolders.map(folder => join(cwd, folder)) : []),
+    ...(includeRoleSkills ? [roleSkillsDir] : []), join(agentDir, 'skills'), join(homedir(), '.agents', 'skills'),
+    ...packageDirs(join(agentDir, 'npm', 'node_modules')).map(dir => join(dir, 'skills')),
+  ].filter(exists);
+  return loadSkills({ cwd: cwd ?? homedir(), agentDir, skillPaths, includeDefaults: false }).skills;
 }
 // Skills a repository ships for its own work. pi loads .pi/skills and .agents/skills, but a member
 // lists only its role's named skills, and .omp/skills (omp's folder, which many repositories keep)
 // pi never loads. Every member gets these, found through skillPath so a project skill wins over a
 // general skill of the same name.
-const repoSkillFolders = ['.omp/skills', '.pi/skills', '.agents/skills'];
 export interface RepoSkills { names: string[]; dirs: string[]; root?: string }
 export function repoSkills(root: string): RepoSkills {
   const dirs = repoSkillFolders.map(folder => join(root, folder)).filter(exists);
@@ -43,7 +45,7 @@ export function repoSkills(root: string): RepoSkills {
 }
 // A role's core skills are put into the member's prompt whole, so the member has them from its first
 // turn instead of choosing whether to read them. Names that cannot be found stay listed skills.
-export function coreSkills(names: string[], cwd = homedir()) {
+export function coreSkills(names: string[], cwd?: string) {
   const found: { name: string; dir: string; body: string }[] = [];
   const missing: string[] = [];
   if (!names.length) return { found, missing };
@@ -67,6 +69,6 @@ export const leadSkills = ['fluent-korean', 'herdr-agent-messenger', 'pi-subagen
 export function leadSkillArgs(wanted: string[] | undefined, worktree: string) {
   const names = wanted ?? leadSkills;
   if (names.includes('*')) return [];
-  const chosen = skillCatalog(worktree).filter(s => names.includes(s.name) || inside(worktree, s.filePath));
+  const chosen = skillCatalog(worktree, false).filter(s => names.includes(s.name) || inside(worktree, s.filePath));
   return ['--no-skills', ...[...new Set(chosen.map(s => dirname(s.filePath)))].flatMap(dir => ['--skill', dir])];
 }

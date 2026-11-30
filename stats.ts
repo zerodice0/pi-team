@@ -7,8 +7,8 @@ import { isRevivalNotice } from './step.ts';
 import { getTeam, mkdir, namePattern, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
 import { mainTeamId } from './main-team.ts';
 
-// One record per participant session: which skills it was offered, which it actually read, and what
-// the run cost. Records outlive their teams (teams are archived), so role and skill choices can be
+// One record per participant session: which skills it was offered, read, or ran scripts from, and
+// what the run cost. Records outlive their teams (teams are archived), so role and skill choices can be
 // judged on what happened rather than guessed again for every team.
 export const statsDir = join(root, 'stats');
 // partial: a read tool call with a limit or an offset past the first line, or a shell command that
@@ -17,6 +17,8 @@ export const statsDir = join(root, 'stats');
 export interface SkillRead { name: string; turn: number; chars: number; partial?: boolean; docs?: number }
 // A document inside a skill's folder (references/…), which SKILL.md points to for part of the work.
 export interface SkillDoc { name: string; file: string; turn: number; partial?: boolean }
+// One observation per distinct script named by an execution tool call, not proof of success.
+export interface SkillScript { name: string; file: string; turn: number }
 // Documents of a skill besides SKILL.md, as paths inside its folder.
 export function skillDocs(dir: string, depth = 3): string[] {
   const walk = (at: string, left: number): string[] => {
@@ -39,7 +41,7 @@ export interface RunStat {
   tools?: Record<string, number>;
   coordinationBash?: number;
   // skip: the member's reason when it declared that no listed skill fits (skill_skip).
-  skills: { listed: string[]; listedChars: number; core?: string[]; extra?: string[]; read: SkillRead[]; skip?: string; docs?: SkillDoc[] };
+  skills: { listed: string[]; listedChars: number; core?: string[]; extra?: string[]; read: SkillRead[]; skip?: string; docs?: SkillDoc[]; scripts?: SkillScript[] };
   // Members only: headings the lead's brief left out, and headings missing from the member's final report.
   brief?: { chars: number; missing: string[] };
   // skills: listed skills the report's Checks section names, to compare with the reads on record.
@@ -119,6 +121,97 @@ function recordBrief(stat: RunStat, text: string) {
 // and however the path is written ($S/<name>/SKILL.md in a shell command counts too).
 const skillPath = /(\$\{?)?([^\s"'`/${}]+)\}?\/SKILL\.md/g;
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+type ListedSkill = { name: string; dir: string };
+type ScriptAccess = Omit<SkillScript, 'turn'>;
+
+// This is attribution from tool arguments, not a shell or Python interpreter. Use named paths or
+// a literal sys.path entry plus an import; don't infer what an arbitrary wrapper ran internally.
+export function skillScriptAccess(tool: string, args: unknown, listed: ListedSkill[]): ScriptAccess[] {
+  const a = args as { command?: unknown; code?: unknown } | undefined;
+  const found = new Map<string, ScriptAccess>();
+  const slash = (p: string) => p.replace(/\\/g, '/');
+  const dirName = (p: string) => basename(slash(p));
+  const skillDir = (dir: string) => {
+    const folder = dirName(dir);
+    if (!/^[\w.-]+$/.test(folder) || folder === '.' || folder === '..') return;
+    const expanded = dir.replace(/^~\//, `${process.env.HOME ?? '~'}/`);
+    const known = listed.find(s => slash(s.dir) === expanded) ?? listed.find(s => dirName(s.dir) === folder);
+    const exists = existsSync(join(expanded, 'SKILL.md'));
+    if (known) return exists ? { name: known.name, dir: expanded } : known;
+    if (exists || /(?:^|\/)(?:role-skills|skills)\//.test(dir)) return { name: folder, dir: expanded };
+  };
+  const add = (name: string, file: string) => found.set(`${name}/${file}`, { name, file });
+  const namedPath = (raw: string) => {
+    const m = /^(?:.*\/)?([^/]+)\/scripts\/([\w.-]+\.py)$/.exec(slash(raw));
+    if (!m) return;
+    const skill = skillDir(dirname(dirname(slash(raw))));
+    if (skill) add(skill.name, m[2]);
+  };
+  const python = (code: string) => {
+    const scripts: ListedSkill[] = [];
+    const variables = new Map<string, string>();
+    // Only literal and simple variable paths are resolvable without executing the code.
+    const literal = (raw: string) => {
+      const token = raw.trim();
+      const str = /^(?:[rRfF]{1,2})?(['"])(.*)\1$/.exec(token)?.[2];
+      return str === undefined ? variables.get(token) : str.replace(/\{(\w+)\}/g, (full, name: string) => variables.get(name) ?? full);
+    };
+    const importModule = (module: string) => {
+      const file = `${module}.py`;
+      const from = scripts.find(s => existsSync(join(s.dir, 'scripts', file)));
+      if (from) add(from.name, file);
+    };
+    for (const { text } of shellStatements(code)) {
+      for (const m of text.matchAll(/(['"])([^'"\r\n]+)\1/g)) namedPath(literal(m[0]) ?? m[2]);
+      const assign = /^([A-Za-z_]\w*)\s*=\s*(.+)$/.exec(text);
+      const value = assign ? literal(assign[2]) : undefined;
+      if (assign && value !== undefined) variables.set(assign[1], value);
+      const set = /\bsys\.path\.(insert|append)\(\s*(?:(\d+)\s*,\s*)?([\s\S]+?)\s*\)\s*$/.exec(text);
+      const path = set && literal(set[3]);
+      if (set && path && /\/scripts\/?$/.test(slash(path))) {
+        const dir = dirname(slash(path).replace(/\/$/, ''));
+        const skill = skillDir(dir);
+        if (skill) scripts.splice(set[1] === 'insert' ? Number(set[2] ?? 0) : scripts.length, 0, skill);
+      }
+      const imports = /^import\s+(.+)$/.exec(text)?.[1];
+      if (imports) for (const entry of imports.split(',')) {
+        const module = /^\s*([A-Za-z_]\w*)(?:\s+as\s+\w+)?\s*$/.exec(entry)?.[1];
+        if (module) importModule(module);
+      }
+      const from = /^from\s+([A-Za-z_]\w*)\s+import\b/.exec(text)?.[1];
+      if (from) importModule(from);
+      for (const m of text.matchAll(/\bimportlib\.import_module\(\s*(['"])([A-Za-z_]\w*)\1\s*\)/g)) importModule(m[2]);
+    }
+  };
+  if (tool.startsWith('mcp__') && typeof a?.code === 'string') python(a.code);
+  if (tool === 'bash' && typeof a?.command === 'string') {
+    const vars = new Map<string, string>();
+    const expand = (text: string) => text.replace(/\$\{(\w+)\}|\$(\w+)/g, (full, a: string, b: string) => vars.get(a ?? b) ?? full);
+    for (const { text } of shellStatements(a.command.replace(/\\\r?\n/g, ''))) {
+      const words = shellWords(text);
+      const start = commandStart(words);
+      for (const { value } of words.slice(0, start)) {
+        const m = /^(\w+)=(.*)$/.exec(value);
+        if (m) vars.set(m[1], expand(m[2].replace(/^(['"])(.*)\1$/, '$2')));
+      }
+      const program = expand(words[start]?.value ?? '');
+      namedPath(program);
+      if (!/^(?:blender(?:[\d.-]+)?|python(?:[\d.]+)?|uv|uvx|xvfb-run|timeout|run_in_blender\.py)$/.test(dirName(program))) continue;
+      const argv = words.slice(start + 1).map(w => w.raw.startsWith("'") ? w.value : expand(w.value));
+      for (const [i, word] of argv.entries()) {
+        if (['-c', '--expr', '--python-expr'].includes(argv[i - 1])) python(word);
+        else {
+          const option = /^(--python|-P|--python-expr|--expr)=(.*)$/.exec(word);
+          const value = option ? option[2].replace(/^(['"])([\s\S]*)\1$/, '$2') : word;
+          if (option?.[1].endsWith('expr')) python(value);
+          else namedPath(value);
+        }
+      }
+    }
+  }
+  return [...found.values()];
+}
+
 // A shell command prints a file whole when the simple command that names it is a cat without a pipe.
 const printedWhole = (command: string, file: string) => command.split(/&&|\|\||;|\n/).some(part => part.includes(file) && /^\s*cat\s/.test(part) && !part.includes('|'));
 // What one read or bash call opened: skills by their SKILL.md, and documents inside a skill's folder.
@@ -156,13 +249,27 @@ export const skillAccess = (tool: string, args: unknown, listed: { name: string;
   }
   return { skills: [...skills].map(([name, v]) => ({ name, partial: v.partial, dir: v.dir })), docs: [...docs.values()] };
 };
-type Access = ReturnType<typeof skillAccess>;
-const recordAccess = (stat: RunStat, access: Access, turn: number, chars: number) => {
+const toolAccess = (tool: string, args: unknown, listed: ListedSkill[]) => ({
+  ...(tool === 'read' || tool === 'bash' ? skillAccess(tool, args, listed) : { skills: [], docs: [] }),
+  scripts: skillScriptAccess(tool, args, listed),
+});
+type Access = ReturnType<typeof toolAccess>;
+const hasAccess = (access: Access) => access.skills.length || access.docs.length || access.scripts.length;
+const recordAccess = (stat: RunStat, access: Access, turn: number, chars: number, isError: boolean) => {
+  const extra = (name: string) => {
+    if (!stat.skills.listed.includes(name)) stat.skills.extra = [...new Set([...(stat.skills.extra ?? []), name])];
+  };
+  // A script can run and exit nonzero (e.g. a delivery audit found failures). Retain the attempt.
+  if (access.scripts.length) {
+    stat.skills.scripts ??= [];
+    for (const script of access.scripts) { stat.skills.scripts.push({ ...script, turn }); extra(script.name); }
+  }
+  if (isError) return;
   const share = Math.round(chars / Math.max(1, access.skills.length + access.docs.length));
   for (const r of access.skills) {
     const docs = r.dir ? skillDocs(r.dir).length : 0;
     stat.skills.read.push({ name: r.name, turn, chars: share, ...(r.partial ? { partial: true } : {}), ...(docs ? { docs } : {}) });
-    if (!stat.skills.listed.includes(r.name)) stat.skills.extra = [...new Set([...(stat.skills.extra ?? []), r.name])];
+    extra(r.name);
   }
   if (access.docs.length) stat.skills.docs = [...(stat.skills.docs ?? []), ...access.docs.map(d => ({ name: d.name, file: d.file, turn, ...(d.partial ? { partial: true } : {}) }))];
 };
@@ -272,16 +379,16 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   pi.on('tool_execution_start', e => {
     if (stat) countTool(stat, e.toolName, e.args);
     if (stat && e.toolName === 'skill_skip') stat.skills.skip = String((e.args as { reason?: unknown } | undefined)?.reason ?? '').slice(0, 300);
-    if (!stat || (e.toolName !== 'read' && e.toolName !== 'bash')) return;
-    const access = skillAccess(e.toolName, e.args, listed);
-    if (access.skills.length || access.docs.length) pending.set(e.toolCallId, { access, turn: stat.turns + 1 });
+    if (!stat) return;
+    const access = toolAccess(e.toolName, e.args, listed);
+    if (hasAccess(access)) pending.set(e.toolCallId, { access, turn: stat.turns + 1 });
   });
   pi.on('tool_execution_end', e => {
-    const read = pending.get(e.toolCallId);
+    const entry = pending.get(e.toolCallId);
     pending.delete(e.toolCallId);
-    if (!stat || !read || e.isError) return;
-    recordAccess(stat, read.access, read.turn, textOf(e.result));
-    // Saved now, not only when the run settles: a long run's reads show in /team stats while it works.
+    if (!stat || !entry) return;
+    recordAccess(stat, entry.access, entry.turn, textOf(e.result), e.isError);
+    // Save now so skill activity also shows in /team stats while a long run is working.
     save();
   });
   pi.on('agent_settled', save);
@@ -306,20 +413,32 @@ export function loadStats() {
     catch { return []; }
   });
 }
-export interface SkillUse { name: string; listed: number; read: number; readChars: number; unlisted: number }
+const wholeReads = (r: RunStat) => new Set(r.skills.read.filter(x => !x.partial).map(x => x.name));
+const usedSkills = (r: RunStat, read = wholeReads(r)) => new Set([...read, ...(r.skills.scripts ?? []).map(s => s.name)]);
+const scriptSummary = (runs: RunStat[]) => {
+  const counts = new Map<string, number>();
+  for (const r of runs) for (const s of r.skills.scripts ?? []) {
+    const key = `${s.name}/${s.file}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([path, count]) => `${path} ×${count}`).join(', ');
+};
+export interface SkillUse { name: string; listed: number; read: number; used: number; readChars: number; unlisted: number }
 export function roleSkills(stats: RunStat[], role: string) {
   const runs = stats.filter(s => s.role === role);
   const uses = new Map<string, SkillUse>();
-  const use = (name: string) => uses.get(name) ?? uses.set(name, { name, listed: 0, read: 0, readChars: 0, unlisted: 0 }).get(name)!;
+  const use = (name: string) => uses.get(name) ?? uses.set(name, { name, listed: 0, read: 0, used: 0, readChars: 0, unlisted: 0 }).get(name)!;
   for (const r of runs) {
     for (const name of r.skills.listed) use(name).listed++;
-    // A skill counts as read when the run read it whole at least once; wc, grep or a line range
-    // alone is not use. Records from before partial reads were marked count as before.
-    const readNames = new Set(r.skills.read.filter(x => !x.partial).map(x => x.name));
-    for (const name of readNames) {
+    // Read and use are separate: a whole read or a script counts as use, a partial read alone does not.
+    const read = wholeReads(r);
+    for (const name of usedSkills(r, read)) {
       const u = use(name);
-      u.read++;
-      u.readChars += r.skills.read.filter(x => x.name === name).reduce((n, x) => n + x.chars, 0);
+      u.used++;
+      if (read.has(name)) {
+        u.read++;
+        u.readChars += r.skills.read.filter(x => x.name === name).reduce((n, x) => n + x.chars, 0);
+      }
       if (!r.skills.listed.includes(name)) u.unlisted++;
     }
   }
@@ -328,8 +447,8 @@ export function roleSkills(stats: RunStat[], role: string) {
 const MIN_RUNS = 5;
 const avg = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
 const k = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n));
-// Candidate → Adopted → Retire, judged by use: a skill listed in many runs and never read is only
-// prompt weight; a skill members look up without having it listed belongs on the role.
+// A skill listed in many runs and never used is only prompt weight; one members use without
+// having it listed may belong on the role.
 export function statsReport(stats: RunStat[], only?: string) {
   const roles = [...new Set(stats.map(s => s.role))].filter(r => !only || r === only).sort();
   if (!roles.length) return only ? `No recorded runs for role ${only}.` : 'No recorded runs yet. Runs are recorded from now on.';
@@ -338,14 +457,16 @@ export function statsReport(stats: RunStat[], only?: string) {
     const { runs, uses } = roleSkills(stats, role);
     const states = runs.reduce<Record<string, number>>((m, r) => (m[r.state] = (m[r.state] ?? 0) + 1, m), {});
     lines.push('', `${role}: ${runs.length} runs (${Object.entries(states).map(([s, n]) => `${n} ${s}`).join(', ')}) · avg ${Math.round(avg(runs.map(r => r.turns)))} turns · max context ${k(avg(runs.map(r => r.maxContext)))} · cache read ${k(avg(runs.map(r => r.tokens.cacheRead)))} · $${avg(runs.map(r => r.cost)).toFixed(2)}/run · skill list ${k(avg(runs.map(r => r.skills.listedChars)))} chars${role === 'orchestrator' && runs.some(r => r.tools) ? ` · direct work ${Math.round(avg(runs.filter(r => r.tools).map(directCount)))}/run` : ''}`);
-    const listed = uses.filter(u => u.listed).sort((a, b) => b.read / b.listed - a.read / a.listed || a.name.localeCompare(b.name));
+    const listed = uses.filter(u => u.listed).sort((a, b) => b.used / b.listed - a.used / a.listed || a.name.localeCompare(b.name));
     const read = listed.filter(u => u.read);
     const core = new Set(runs.flatMap(r => r.skills.core ?? []));
-    const unread = listed.filter(u => !u.read && !core.has(u.name)).map(u => u.name);
+    const unused = listed.filter(u => !u.used && !core.has(u.name)).map(u => u.name);
     if (read.length) lines.push(`  read (runs read/listed): ${read.map(u => `${u.name} ${u.read}/${u.listed}`).join(', ')}`);
-    if (unread.length) lines.push(`  never read: ${unread.length} of ${listed.length} listed skills (${unread.slice(0, 6).join(', ')}${unread.length > 6 ? ', …' : ''})`);
-    const retire = listed.filter(u => u.listed >= MIN_RUNS && u.read === 0 && !core.has(u.name)).map(u => u.name);
-    const adopted = listed.filter(u => u.listed >= MIN_RUNS && u.read / u.listed >= 0.5).map(u => u.name);
+    const scripts = scriptSummary(runs);
+    if (scripts) lines.push(`  scripts run: ${scripts}`);
+    if (unused.length) lines.push(`  never used: ${unused.length} of ${listed.length} listed skills (${unused.slice(0, 6).join(', ')}${unused.length > 6 ? ', …' : ''})`);
+    const retire = listed.filter(u => u.listed >= MIN_RUNS && u.used === 0 && !core.has(u.name)).map(u => u.name);
+    const adopted = listed.filter(u => u.listed >= MIN_RUNS && u.used / u.listed >= 0.5).map(u => u.name);
     const assign = uses.filter(u => u.unlisted > 0).map(u => `${u.name} (${u.unlisted} runs, ${k(u.readChars / Math.max(1, u.read))} chars)`);
     const briefed = runs.filter(recordedBrief);
     const formed = briefed.filter(r => inForm(r.brief));
@@ -354,9 +475,9 @@ export function statsReport(stats: RunStat[], only?: string) {
     const finished = runs.filter(r => r.report);
     const silent = finished.filter(r => silentReport(r.report));
     if (finished.length) lines.push(`  reports in the standard form: ${finished.filter(r => formalReport(r.report)).length}/${finished.length}${silent.length ? `; ended without a report: ${silent.map(r => `${r.team}/${r.key} ${r.state}`).join(', ')}` : ''}`);
-    if (adopted.length) lines.push(`  adopted (read in half or more): ${adopted.join(', ')}`);
-    if (retire.length) lines.push(`  retire candidates (listed ${MIN_RUNS}+ runs, never read): ${retire.length > 12 ? `${retire.slice(0, 12).join(', ')}, … (${retire.length})` : retire.join(', ')}`);
-    if (assign.length) lines.push(`  assign candidates (read without being listed): ${assign.join(', ')}`);
+    if (adopted.length) lines.push(`  adopted (used in half or more): ${adopted.join(', ')}`);
+    if (retire.length) lines.push(`  retire candidates (listed ${MIN_RUNS}+ runs, never used): ${retire.length > 12 ? `${retire.slice(0, 12).join(', ')}, … (${retire.length})` : retire.join(', ')}`);
+    if (assign.length) lines.push(`  assign candidates (used without being listed): ${assign.join(', ')}`);
   }
   return lines.join('\n');
 }
@@ -391,14 +512,15 @@ function fromSession(team: Team, p: Participant): RunStat | undefined {
       const model = `${m.provider}/${m.model}`;
       if (m.provider !== 'team' && !stat.models.includes(model)) stat.models.push(model);
       for (const c of m.content ?? []) {
-        if (c.type === 'toolCall') countTool(stat, c.name, c.arguments);
-        if (c.type !== 'toolCall' || (c.name !== 'read' && c.name !== 'bash')) continue;
-        const access = skillAccess(c.name, c.arguments, listed);
-        if (access.skills.length || access.docs.length) calls.set(c.id, { access, turn: stat.turns });
+        if (c.type !== 'toolCall') continue;
+        countTool(stat, c.name, c.arguments);
+        const access = toolAccess(c.name, c.arguments, listed);
+        if (hasAccess(access)) calls.set(c.id, { access, turn: stat.turns });
       }
-    } else if (m.role === 'toolResult' && calls.has(m.toolCallId) && !m.isError) {
-      const read = calls.get(m.toolCallId)!;
-      recordAccess(stat, read.access, read.turn, (m.content ?? []).reduce((n: number, c: any) => n + (c.text?.length ?? 0), 0));
+    } else if (m.role === 'toolResult') {
+      const entry = calls.get(m.toolCallId);
+      calls.delete(m.toolCallId);
+      if (entry) recordAccess(stat, entry.access, entry.turn, textOf(m), m.isError === true);
     }
   }
   if (stat.resumed && !stat.task && !isRevivalNotice(p.task)) stat.task = p.task;
@@ -451,12 +573,14 @@ export function retroReport(teamId: string, all = loadStats()) {
     `${runs.length} runs · $${total.toFixed(2)} · ${runs.reduce((n, r) => n + r.turns, 0)} turns · cache read ${k(runs.reduce((n, r) => n + r.tokens.cacheRead, 0))}`, '', '## Runs'];
   for (const r of [...runs].sort((a, b) => a.startedAt - b.startedAt)) {
     const read = [...new Set(r.skills.read.map(x => x.name))];
-    const unread = r.skills.listed.filter(n => !read.includes(n) && !r.skills.core?.includes(n)).length;
+    const used = usedSkills(r);
+    const unused = r.skills.listed.filter(n => !used.has(n) && !r.skills.core?.includes(n)).length;
+    const scripts = scriptSummary([r]);
     const brief = recordedBrief(r);
     // Skills the run only ever read in part: the rest of the file, and what it points to, went unseen.
     const partly = read.filter(n => r.skills.read.filter(x => x.name === n).every(x => x.partial));
     // A signal to check, not a verdict: the report may name a skill to say it did not apply.
-    const unbacked = (r.report?.skills ?? []).filter(n => !r.skills.core?.includes(n) && !r.skills.read.some(x => x.name === n && !x.partial));
+    const unbacked = (r.report?.skills ?? []).filter(n => !r.skills.core?.includes(n) && !used.has(n));
     // Skills read whole whose folder holds documents, none of which the run opened whole. A signal:
     // SKILL.md decides which documents a task needs, and some tasks need none.
     const undocumented = read.filter(n => !partly.includes(n) && !(r.skills.docs ?? []).some(d => d.name === n && !d.partial))
@@ -464,14 +588,14 @@ export function retroReport(teamId: string, all = loadStats()) {
     const flags = [
       brief ? !inForm(brief) ? 'brief not in the standard form' : brief.missing.length ? `brief missing ${brief.missing.join(', ')}` : '' : '',
       r.report ? silentReport(r.report) ? 'no report' : !formalReport(r.report) ? 'report not in the standard form' : '' : '',
-      r.skills.extra?.length ? `looked up unlisted ${r.skills.extra.join(', ')}` : '',
+      r.skills.extra?.length ? `read or ran scripts from unlisted skills: ${r.skills.extra.join(', ')}` : '',
       r.skills.skip ? `declared no skill fits: ${r.skills.skip}` : '',
       partly.length ? `read only partly: ${partly.join(', ')}` : '',
-      unbacked.length ? `report names skills with no whole read on record: ${unbacked.join(', ')}` : '',
+      unbacked.length ? `report names skills with no whole read or script run on record: ${unbacked.join(', ')}` : '',
       undocumented.length ? `opened none of the skill's own documents: ${undocumented.map(x => `${x.n} (${x.docs})`).join(', ')}` : '',
       r.role === 'orchestrator' && directCount(r) ? `direct work ${directCount(r)} (${directList(r)})` : '',
     ].filter(Boolean);
-    lines.push(`- ${r.key} (${r.role}, ${r.state}${r.resumed ? ', resumed' : ''}): ${r.turns} turns, max context ${k(r.maxContext)}, $${r.cost.toFixed(2)}; skills read ${read.join(', ') || 'none'}${r.skills.docs?.length ? ` and ${new Set(r.skills.docs.filter(d => !d.partial).map(d => `${d.name}/${d.file}`)).size} of their documents` : ''}${unread ? `, ${unread} listed never read` : ''}${flags.length ? `; ${flags.join('; ')}` : ''}`);
+    lines.push(`- ${r.key} (${r.role}, ${r.state}${r.resumed ? ', resumed' : ''}): ${r.turns} turns, max context ${k(r.maxContext)}, $${r.cost.toFixed(2)}; skills read ${read.join(', ') || 'none'}${r.skills.docs?.length ? ` and ${new Set(r.skills.docs.filter(d => !d.partial).map(d => `${d.name}/${d.file}`)).size} of their documents` : ''}${scripts ? `; scripts run: ${scripts}` : ''}${unused ? `; ${unused} listed never used` : ''}${flags.length ? `; ${flags.join('; ')}` : ''}`);
   }
   const notes: string[] = [];
   const roles = [...new Set(runs.map(r => r.role))];
@@ -485,8 +609,9 @@ export function retroReport(teamId: string, all = loadStats()) {
       if (ratio >= 2 || ratio <= 0.5) notes.push(`${role} cost ${ratio.toFixed(1)}x its average over ${past.length} runs in other teams.`);
     }
     const listed = [...new Set(mine.flatMap(r => r.skills.listed))];
-    const never = listed.filter(n => !mine.some(r => r.skills.core?.includes(n) || r.skills.read.some(x => x.name === n)));
-    if (never.length >= 5) notes.push(`${role} carried ${never.length} skills it never read (${never.slice(0, 5).join(', ')}, …): see /team stats ${role} before trimming the role.`);
+    const used = new Set(mine.flatMap(r => [...(r.skills.core ?? []), ...usedSkills(r)]));
+    const never = listed.filter(n => !used.has(n));
+    if (never.length >= 5) notes.push(`${role} carried ${never.length} skills it never used (${never.slice(0, 5).join(', ')}, …): see /team stats ${role} before trimming the role.`);
   }
   // A lead's own reads, searches and commands each re-read its whole context. Small work is its own;
   // this many calls means jobs grew inside the lead instead of moving to a member.
@@ -504,7 +629,7 @@ export function retroReport(teamId: string, all = loadStats()) {
   const loose = reported.filter(r => !formalReport(r.report));
   if (loose.length) notes.push(`${loose.length} of ${reported.length} reports were not in the standard form.`);
   const extra = runs.flatMap(r => (r.skills.extra ?? []).map(n => `${n} (${r.role})`));
-  if (extra.length) notes.push(`Members looked up skills their role does not list: ${[...new Set(extra)].join(', ')}.`);
+  if (extra.length) notes.push(`Members read or ran scripts from skills their role does not list: ${[...new Set(extra)].join(', ')}.`);
   lines.push('', '## Signals', ...(notes.length ? notes.map(n => `- ${n}`) : ['- Nothing stands out.']));
   return lines.join('\n');
 }

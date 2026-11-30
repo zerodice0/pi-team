@@ -142,8 +142,8 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 | 속성 | 뜻 |
 |---|---|
 | `description` | 한 줄 설명. 팀장이 역할을 고를 때 보는 목록과 agent 설명에 들어갑니다. |
-| `skills` | 팀원에게 줄 스킬 이름 목록. pi가 찾는 위치(`~/.agents/skills` 등)에 설치되어 있거나, pi-team 저장소의 `role-skills/`에 있어야 합니다. `role-skills/`의 스킬은 pi-team이 역할 전용으로 싣는 스킬입니다. 구성원 agent의 `skillPath`로만 전달되므로 메인 세션과 팀장의 스킬 목록에는 나오지 않고, 메인은 그 역할에 위임해서 씁니다(팀장은 `team_skills`로 찾아 다른 구성원에게 더해 줄 수 있습니다). 지금은 `animator`의 `opentoonz-native-animation`이 있습니다. 저장소가 `.omp/skills`, `.pi/skills`, `.agents/skills`에 둔 스킬은 이 목록과 상관없이 모든 팀원(메인 모드 구성원 포함)과 팀장에게 함께 보이고, 이름이 같은 일반 스킬보다 우선합니다. |
-| `core` | 핵심 스킬 이름 목록. 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 스킬 하나가 곧 그 역할이 일하는 방법일 때만 씁니다(매 턴 실리므로 한두 개까지). 기본 preset에서는 `animator`의 `opentoonz-native-animation`과 `modeler`의 `model-delivery-checks`가 핵심 스킬입니다. `model-delivery-checks`는 3D 게임 에셋을 넘기기 전 점검으로, Blender 안에서 도는 `scripts/audit_asset.py`가 메시 결함·삼각형 예산을 재고 내보낸 GLB를 다시 불러 크기·삼각형 수·필수 확장을 대조합니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
+| `skills` | 팀원에게 줄 스킬 이름을 나열합니다. 스킬은 프로젝트, pi-team의 `role-skills/`, 또는 `~/.agents/skills`처럼 pi가 검색하는 위치에 있어야 합니다. 프로젝트가 `.omp/skills`, `.pi/skills`, `.agents/skills`에 둔 스킬은 역할 목록과 관계없이 팀원에게 제공됩니다. 이름이 같으면 프로젝트, pi-team 역할 스킬, 호스트 스킬 순서로 선택합니다. |
+| `core` | 핵심 스킬의 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 본문이 매 턴 실리므로 역할의 기본 작업 방식을 정하는 한두 개에만 씁니다. 기본 preset에서 `animator`는 `opentoonz-native-animation`을, `modeler`는 `blender-core`와 `model-delivery-checks`를 핵심 스킬로 씁니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
 | `mcp` | 팀원 전용 MCP 서버 이름 목록. `blender`와 `rea`가 있습니다. |
 | `tools`, `extensions`, `readOnly`, `max`, `prompt` | 도구 목록, 팀원 전용 확장, 읽기 전용 여부, 동시 실행 상한, 추가 프롬프트 |
 
@@ -151,10 +151,19 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 "modeler": {
   "models": ["@deep"],
   "description": "3D work in its own headless Blender",
-  "skills": ["text-to-blender", "blender-modeling", "blender-uv-texturing"],
+  "core": ["blender-core", "model-delivery-checks"],
+  "skills": ["blender-hardsurface-modeling", "blender-retopology-uv", "blender-asset-qa", "reference-to-3d"],
   "mcp": ["blender"]
 }
 ```
+
+위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 `blender-core` 외에 묶음에 포함된 나머지 스킬 27개와 호스트의 `reference-to-3d`를 제공합니다.
+
+#### 역할 전용 스킬 (`role-skills/`)
+
+pi-team은 `animator`의 `opentoonz-native-animation`, `modeler`의 `model-delivery-checks`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+
+역할 전용 스킬은 팀원의 `skillPath`로만 전달되므로 메인 세션과 팀장 자신의 스킬 목록에는 추가되지 않습니다. 메인은 해당 역할에 위임해서 사용하고, 팀장은 `team_skills`로 검색한 스킬을 필요한 팀원에게 따로 줄 수 있습니다.
 
 팀장 프롬프트의 역할 목록에는 역할마다 `description`이 붙고, 그 아래에 자주 쓰는 역할을 언제 부를지 정한 안내가 이어집니다. 이 안내는 그 preset에 있는 역할만 다룹니다.
 - scout: 첫 위임 전과, 코드·문서·로그의 사실로 결정되는 질문이 생길 때마다 부릅니다. `경로:줄` 근거를 받아 일하며, 명령을 실행하지 못하므로 빌드·테스트·git 이력은 task나 qa-tester에게 맡깁니다.
@@ -162,11 +171,12 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 - reviewer: 구성원이 코드를 바꾼 뒤, 사용자에게 완료를 보고하기 전에 부릅니다.
 - qa-tester: 웹 UI를 브라우저에서 실행하고 확인할 때 부릅니다.
 - vision: 스크린샷과 디자인 이미지를 판독할 때 부릅니다.
+- modeler: Blender에서 모델, 재질, UV, 렌더, 애니메이션 또는 게임용 3D 에셋을 만들 때 부릅니다. `blender-core`에서 작업에 맞는 스킬과 스크립트를 찾아 실행합니다. 메시를 작업했다면 `blender-asset-qa`의 `qa_check.py`로 먼저 검사합니다. 납품 전에는 `model-delivery-checks`의 `audit_asset.py`로 내보낸 컬렉션의 삼각형 예산과 누락된 이미지 파일을 확인하고, GLB를 다시 불러 크기와 삼각형 수를 비교한 뒤 필수 확장을 보고합니다. 레퍼런스 이미지에서 에셋을 복원할 때는 호스트의 `reference-to-3d`와 관련 스킬도 사용할 수 있습니다.
 - art-reviewer: 아트, 합성, 모션 산출물(렌더, 스프라이트, 애니메이션 클립)을 완료로 보고하기 전에 부릅니다. 산출물, 기준 자료, 수용 기준을 넘기고, 모션이면 전 프레임 스트립과 정상 속도 클립도 넘깁니다. 읽기 전용이며 명령을 실행하지 못하므로, 영상은 프레임 이미지로 받아야 합니다.
 
 팀원 전용 MCP 서버는 팀원이 처음 도구를 호출할 때 시작하고, 팀원 세션이 끝날 때 프로세스 그룹째 종료합니다(SIGTERM, 5초 뒤 SIGKILL). 도구를 쓰지 않는 팀원은 서버를 띄우지 않으며, 도구 정의는 `~/.cache/pi-team/mcp/<이름>-tools.json`에 캐시합니다.
 
-`mcp: ["blender"]`인 팀원은 첫 Blender 호출 때 자기 전용 헤드리스 Blender와 [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) 서버를 빈 포트로 띄우고, 끝날 때 함께 종료합니다. 저장하지 않은 장면을 잃지 않도록 유휴 종료는 하지 않습니다. 메인 세션과 팀장은 Blender를 띄우지 않으며, 여러 팀원이 동시에 각자의 Blender를 쓸 수 있습니다. 서버 도구는 `mcp__blender__execute_blender_code`, `get_scene_info`, `look`, `search_assets`, `import_asset`, `get_addon_status` 이름으로 등록됩니다. 필요한 것은 PATH의 `blender`(macOS는 `/Applications/Blender.app`도 찾음), `uv`(`uvx`), `python3`입니다. mcp-for-blender는 시작할 때마다 최신판을 받고, 서버와 Blender 애드온은 같은 판을 씁니다. Blender 출력은 `~/.cache/pi-team/blender-mcp/`에 남습니다.
+`mcp: ["blender"]`인 팀원은 첫 Blender 호출 때 자기 전용 헤드리스 Blender와 [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) 서버를 빈 포트로 띄우고, 끝날 때 함께 종료합니다. mcp-for-blender 릴리스는 pi-team이 확인한 버전으로 고정되어 있습니다(`blender-mcp/launch.py`의 `DEFAULT_RELEASE`). pi-team이 addon의 내부 서버를 직접 띄우기 때문에 새 릴리스가 그 내부를 바꾸면 호출이 응답하지 않을 수 있어서입니다. 다른 릴리스를 쓰려면 환경 변수 `PI_TEAM_BLENDER_MCP`로 지정합니다. 저장하지 않은 장면을 잃지 않도록 유휴 종료는 하지 않습니다. 메인 세션과 팀장은 Blender를 띄우지 않으며, 여러 팀원이 동시에 각자의 Blender를 쓸 수 있습니다. 서버 도구는 `mcp__blender__execute_blender_code`, `get_scene_info`, `look`, `search_assets`, `import_asset`, `get_addon_status` 이름으로 등록됩니다. 필요한 것은 PATH의 `blender`(macOS는 `/Applications/Blender.app`도 찾음), `uv`(`uvx`), `python3`입니다. mcp-for-blender는 시작할 때마다 최신판을 받고, 서버와 Blender 애드온은 같은 판을 씁니다. Blender 출력은 `~/.cache/pi-team/blender-mcp/`에 남습니다.
 
 `mcp: ["rea"]`인 팀원은 [REA](https://github.com/morluto/rea)(`rea mcp`)를 씁니다. REA 도구는 260개가 넘고 정의가 수 MB이므로, 팀원에게는 중계 도구 세 개만 등록합니다. `rea_tools`는 이름과 설명으로 도구를 검색하고, `rea_tool_schema`는 한 도구의 입력 스키마를 보여 주며, `rea_call`은 도구 하나를 실행합니다. REA는 첫 호출 때 시작하고, 10분 동안 호출이 없으면 종료한 뒤 다음 호출 때 다시 시작합니다(열었던 대상은 닫히며, 결과에 재시작 안내가 붙습니다). 유휴 시간은 `PI_TEAM_REA_IDLE_MINUTES`로 바꾸고, `0`이면 유휴 종료를 끕니다. 호출 하나의 제한 시간은 1시간입니다. 필요한 것은 `rea`(`brew install rea`)이고, 네이티브 디컴파일에는 Ghidra와 JDK 25 이상이 필요합니다. 확장은 `GHIDRA_INSTALL_DIR`가 없으면 Homebrew(`opt/ghidra/libexec`)와 `/opt/ghidra`, `/usr/share/ghidra`에서 Ghidra를 찾고, `JAVA_HOME`이 25 미만이면 Homebrew `openjdk*`, `/Library/Java/JavaVirtualMachines`, `/usr/lib/jvm`에서 가장 새 JDK 25 이상을 골라 넘깁니다. Ghidra JVM은 REA가 종료할 때 함께 정리됩니다.
 
@@ -178,7 +188,7 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 - **Herdr 복원 세션:** 재부팅이나 Herdr 서버 재시작 뒤 Herdr는 pane을 `pi --session <file>`로만 복원합니다. 그래서 팀장 세션이 팀 설정 없이 일반 세션으로 뜹니다(팀 우편, 팀장 프롬프트, 팀장 압축, 1시간 캐시가 모두 빠짐). pi-team은 이런 세션이 시작되면 그 프로세스의 캐시 보존을 팀장과 같게 맞추고, 팀장으로 다시 시작할지 묻습니다. 승인하면 pi가 종료된 뒤 같은 pane에서 팀 설정으로 같은 세션을 다시 엽니다.
 - **구성원이 받는 것(세 층):** 구성원은 다음을 받습니다.
   - **프로젝트 규칙:** 저장소의 `AGENTS.md`와 사용자 전역 `~/.pi/agent/AGENTS.md`를 항상 전체로 받습니다(pi-subagents의 `inheritProjectContext`·`inheritGlobalContext`). pi-subagents의 직접 정의 agent는 기본으로 이 파일들을 받지 않아서, 예전 구성원은 저장소 규칙을 하나도 모른 채 코드를 고쳤습니다. 크기가 커도 빼지 않으므로, AGENTS.md가 크면 구성원의 매 턴에 그만큼 실립니다(캐시 읽기). 사용자 승인이나 위임이 필요한 규칙은 구성원이 직접 하지 않고 보고합니다.
-  - **역할 지식:** 핵심 스킬(`core`)은 본문이 처음부터 프롬프트에 있습니다. 목록 스킬은 구성원이 첫 명령·수정 전에 골라야 합니다. 목록의 스킬 하나를 `read`로 끝까지 읽거나(`offset`·`limit`을 준 부분 읽기는 세지 않습니다), `skill_skip`으로 맞는 스킬이 없는 이유를 선언하기 전에는 `bash`·`edit`·`write`·MCP 같은 도구 호출이 거절됩니다. `read`·`grep`·`find`·`ls`와 팀 우편은 열려 있으며, 읽기만 하는 역할에는 적용되지 않습니다. 선언한 이유는 실행 기록과 회고에 남습니다. 저장소 설정은 필요 없습니다. 스킬 선택은 읽은 내용이 문맥에 남아 있는 동안만 유효합니다. 문맥이 압축되어 스킬 읽기가 요약으로 바뀌면(요약에는 스킬 이름만 남습니다) 다음 명령·수정이 다시 거절되고, 구성원은 지금 단계에 필요한 스킬을 다시 끝까지 읽습니다. 스킬을 끝까지 읽으면 읽기 결과 끝에 그 스킬 폴더의 다른 문서(`references/` 등) 목록이 붙어, SKILL.md가 가리키는 문서를 이어서 읽게 합니다. 따르는 스킬이 요구하는 절차와 문서는 지시문의 제한 시간보다 우선합니다. 시간이 모자라면 구성원은 절차를 건너뛰지 않고 작업 범위를 줄여 남은 일을 보고하며, 부분만 읽거나 건너뛴 스킬·문서를 보고의 Checks에 적습니다. 실행 기록은 `limit`·`offset`을 준 스킬 읽기와 `wc`·`grep`·`head` 같은 셸 접근을 부분 읽기로 따로 남기고, `/team stats <role>`의 읽힘 횟수에는 끝까지 읽은 경우만 셉니다. 기록은 스킬을 읽을 때마다 저장되므로 실행 중인 구성원의 읽기도 보입니다. 한 명령으로 여러 스킬을 열면 각각 기록하고, 스킬 폴더 안의 문서를 읽은 것도 따로 기록합니다. 회고 초안은 스킬을 끝까지 읽었지만 그 폴더의 문서는 하나도 끝까지 읽지 않은 경우를 「opened none of the skill's own documents」로 표시합니다(필요한 문서가 없는 과제도 있으므로 확인 신호입니다). 회고 초안은 부분으로만 읽은 스킬을 「read only partly」로 표시합니다. 보고의 Checks에 이름이 적힌 목록 스킬 가운데 끝까지 읽은 기록이 없는 것은 「report names skills with no whole read on record」로 표시합니다. 보고가 「해당 없음」으로 이름만 든 경우에도 표시되므로, 판정이 아니라 확인하라는 신호입니다.
+  - **역할 지식:** 핵심 스킬(`core`)은 본문이 처음부터 프롬프트에 있습니다. 목록 스킬은 구성원이 첫 명령·수정 전에 골라야 합니다. 목록의 스킬 하나를 `read`로 끝까지 읽거나(`offset`·`limit`을 준 부분 읽기는 세지 않습니다), `skill_skip`으로 맞는 스킬이 없는 이유를 선언하기 전에는 `bash`·`edit`·`write`·MCP 같은 도구 호출이 거절됩니다. `read`·`grep`·`find`·`ls`와 팀 우편은 열려 있으며, 읽기만 하는 역할에는 적용되지 않습니다. 선언한 이유는 실행 기록과 회고에 남습니다. 저장소 설정은 필요 없습니다. 스킬 선택은 읽은 내용이 문맥에 남아 있는 동안만 유효합니다. 문맥이 압축되어 스킬 읽기가 요약으로 바뀌면(요약에는 스킬 이름만 남습니다) 다음 명령·수정이 다시 거절되고, 구성원은 지금 단계에 필요한 스킬을 다시 끝까지 읽습니다. 스킬을 끝까지 읽으면 읽기 결과 끝에 그 스킬 폴더의 다른 문서(`references/` 등) 목록이 붙어, SKILL.md가 가리키는 문서를 이어서 읽게 합니다. 따르는 스킬이 요구하는 절차와 문서는 지시문의 제한 시간보다 우선합니다. 시간이 모자라면 구성원은 절차를 건너뛰지 않고 작업 범위를 줄여 남은 일을 보고하며, 부분만 읽거나 건너뛴 스킬·문서를 보고의 Checks에 적습니다. 실행 기록은 `limit`·`offset`을 준 스킬 읽기와 `wc`·`grep`·`head` 같은 셸 접근을 부분 읽기로 따로 남기고, `/team stats <role>`의 읽힘 횟수에는 끝까지 읽은 경우만 셉니다. 기록은 스킬을 읽을 때마다 저장되므로 실행 중인 구성원의 읽기도 보입니다. 한 명령으로 여러 스킬을 열면 각각 기록하고, 스킬 폴더 안의 문서를 읽은 것도 따로 기록합니다. 회고 초안은 스킬을 끝까지 읽었지만 그 폴더의 문서는 하나도 끝까지 읽지 않은 경우를 「opened none of the skill's own documents」로 표시합니다(필요한 문서가 없는 과제도 있으므로 확인 신호입니다). 회고 초안은 부분으로만 읽은 스킬을 「read only partly」로 표시합니다. 보고의 Checks에 이름이 적힌 목록 스킬 가운데 끝까지 읽거나 스크립트를 실행한 기록이 없는 것은 「report names skills with no whole read or script run on record」로 표시합니다. 보고가 「해당 없음」으로 이름만 든 경우에도 표시되므로, 판정이 아니라 확인하라는 신호입니다.
   - **과제:** 팀장이나 메인의 지시문입니다. 구성원이 프로젝트 규칙을 직접 받으므로 지시문에 규칙을 옮겨 적지 않습니다.
   - 규칙이 서로 어긋나면 프로젝트 규칙, 저장소 스킬, 일반 스킬 순으로 따릅니다. 메인 모드 구성원(`pi-team.<role>`)도 같습니다.
 - **팀장 스킬 제한:** 팀장은 `--no-skills`로 실행되고 `fluent-korean`, `herdr-agent-messenger`, `pi-subagents`와 저장소 자체 스킬만 받습니다. 전체 스킬 목록은 매 요청에 4만 자 넘게 실렸습니다. orchestrator 역할에 `skills`를 지정하면 그 목록을 쓰고, `["*"]`이면 모든 스킬을 줍니다.
@@ -208,11 +218,11 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 
 pi-team은 팀장과 구성원이 실행될 때마다 `~/.pi/agent/teams/stats/<팀>-<키>-<세션>.json`에 기록을 남깁니다. 기록에는 역할, 작업 첫 줄, 모델, 턴 수, 토큰과 비용, 최대 문맥, 도구별 호출 수(SKILL.md 읽기 제외), 목록에 실린 스킬과 그 글자 수, 실제로 읽은 스킬(몇 번째 턴에 몇 자)이 들어갑니다. `/team stats orchestrator`는 팀장의 실행당 직접 작업 수도 보여 줍니다. 팀을 닫아도 기록은 남으므로, 역할과 스킬 구성을 그때그때 짐작하지 않고 쌓인 사용 기록으로 판단할 수 있습니다.
 
-`/team stats`는 이 기록으로 스킬을 다음처럼 분류합니다. 판단에는 같은 역할의 실행이 5회 이상 필요합니다.
+`/team stats <role>`과 회고에는 팀원이 실행한 스킬 스크립트도 `scripts run: blender-asset-qa/qa_check.py ×2` 형식으로 표시합니다. Bash 명령이나 MCP 코드에서 확인할 수 있는 실행 시도를 세며, 스크립트의 성공 여부까지 뜻하지는 않습니다. `SKILL.md`를 끝까지 읽거나 스크립트를 실행하면 그 스킬을 사용한 것으로 봅니다. `/team stats`는 기록을 다음과 같이 분류하며, 채택과 제외를 판단할 때는 같은 역할의 실행이 5회 이상 필요합니다.
 
-- **adopted:** 목록에 실린 실행의 절반 이상에서 읽힌 스킬
-- **retire candidates:** 5회 이상 목록에 실렸지만 한 번도 읽히지 않은 스킬. 매 턴 설명만 차지하므로 역할에서 빼는 것을 검토합니다.
-- **assign candidates:** 목록에 없는데 구성원이 직접 찾아 읽은 스킬. 역할에 넣는 것을 검토합니다.
+- **adopted:** 목록에 실린 실행의 절반 이상에서 사용한 스킬입니다.
+- **retire candidates:** 5회 이상 목록에 실렸지만 한 번도 사용하지 않은 스킬입니다. 매 턴 설명만 차지하므로 역할에서 빼는 것을 검토합니다.
+- **assign candidates:** 목록에 없는데 구성원이 직접 읽거나 스크립트를 실행한 스킬입니다. 역할에 넣는 것을 검토합니다.
 
 presets는 자동으로 바꾸지 않습니다. 결과를 보고 사용자가 고칩니다.
 
@@ -224,14 +234,14 @@ presets는 자동으로 바꾸지 않습니다. 결과를 보고 사용자가 �
 
 구성원 기록에는 지시문이 양식을 따랐는지(빠진 제목)와 최종 보고가 양식을 따랐는지도 남습니다. 양식 제목이 하나도 없는 지시문은 「양식 밖」으로, 최종 응답이 거의 없는 실행은 「보고 없음」으로 따로 셉니다.
 
-팀장이 `team_report`를 status `done`으로 호출하면 pi-team이 회고 초안을 만들어 돌려주고, 팀 디렉터리의 `retro.md`에 저장합니다. 팀을 닫을 때도 최종 기록으로 다시 씁니다. 초안은 모델 토큰을 쓰지 않는 계산입니다. 구성원별 턴·문맥·비용·읽은 스킬과 다음 신호를 담습니다.
+팀장이 `team_report`를 status `done`으로 호출하면 pi-team이 회고 초안을 만들어 돌려주고, 팀 디렉터리의 `retro.md`에 저장합니다. 팀을 닫을 때도 최종 기록으로 다시 씁니다. 초안은 모델 토큰을 쓰지 않는 계산입니다. 구성원별 턴, 문맥, 비용, 읽은 스킬, 실행한 스크립트와 다음 신호를 담습니다.
 
 - 같은 역할을 여러 번 새로 띄웠는지(재개로 줄일 수 있었는지)
 - 다른 팀의 같은 역할보다 비용이 크게 다른지
-- 한 번도 읽히지 않은 스킬을 많이 싣고 있는지
+- 한 번도 사용하지 않은 스킬이 목록에 많이 실려 있는지
 - 보고 없이 끝난 구성원과, 그 지시문에 Limits가 있었는지
 - 양식 밖의 지시문과 보고 수
-- 역할에 없는 스킬을 구성원이 찾아 읽었는지
+- 역할에 없는 스킬을 구성원이 읽거나 그 스크립트를 실행했는지
 - 팀장이 직접 실행한 작업 도구 호출이 20번 이상인지(도구별 횟수와 최대 문맥)
 
 팀장은 초안을 보고, 앞으로의 팀 구성이나 지시 방식을 바꿔야 할 패턴만 autolearn 교훈으로 남깁니다(주제 `team-roles` 또는 저장소의 `proj-` 주제). 설치된 스킬로 채울 수 없는 지식이 부족했다면 `npx skills find`로 후보를 찾아 요약에 적고, 설치는 하지 않습니다.

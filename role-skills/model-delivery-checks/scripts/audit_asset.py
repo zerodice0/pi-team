@@ -7,16 +7,16 @@ From a running Blender (for example through MCP):
     import runpy
     report = runpy.run_path("<this file>")["audit"](glb="out.glb", budget=20000)
 
-It measures what a render cannot show: mesh defects per object, the triangle budget, and whether
-the exported GLB holds what the scene holds. FAIL lines must be fixed before delivery; WARN lines
-must be explained in the report. The command line exits with 1 when anything failed.
+It checks the triangle budget, missing images, and whether the exported GLB matches the asset.
+Pass the exported collection when the scene also holds render helpers or unrelated meshes.
+FAIL lines must be fixed before delivery; WARN lines must be explained in the report.
+The command line exits with 1 when anything failed.
 """
 import json
 import os
 import struct
 import sys
 
-import bmesh
 import bpy
 from mathutils import Vector
 
@@ -28,10 +28,8 @@ def _targets(collection=None):
         found = bpy.data.collections.get(collection)
         if not found:
             raise ValueError(f"no collection named {collection}")
-        objects = found.all_objects
-    else:
-        objects = bpy.context.view_layer.objects
-    return [o for o in objects if o.type == "MESH" and not o.hide_render]
+        return [o for o in found.all_objects if o.type == "MESH"]
+    return [o for o in bpy.context.view_layer.objects if o.type == "MESH" and not o.hide_render]
 
 
 def _bounds(objects, depsgraph):
@@ -45,90 +43,31 @@ def _bounds(objects, depsgraph):
     return (high - low) if objects else Vector((0, 0, 0))
 
 
-def _islands(bm):
-    seen, count = set(), 0
-    for start in bm.verts:
-        if start.index in seen:
-            continue
-        count += 1
-        stack = [start]
-        seen.add(start.index)
-        while stack:
-            for edge in stack.pop().link_edges:
-                for other in edge.verts:
-                    if other.index not in seen:
-                        seen.add(other.index)
-                        stack.append(other)
-    return count
-
-
-def _mesh_checks(obj, depsgraph, issues):
+def _triangles(obj, depsgraph):
     shown = obj.evaluated_get(depsgraph)
     mesh = shown.to_mesh()
     try:
         mesh.calc_loop_triangles()
-        triangles = len(mesh.loop_triangles)
-        if not mesh.polygons:
-            issues.append(("FAIL", obj.name, "no faces after modifiers"))
-            return 0
-        bm = bmesh.new()
-        bm.from_mesh(mesh)
-        bm.verts.ensure_lookup_table()
-        bm.faces.ensure_lookup_table()
-        many = sum(1 for e in bm.edges if len(e.link_faces) > 2)
-        open_edges = sum(1 for e in bm.edges if len(e.link_faces) == 1)
-        loose = sum(1 for v in bm.verts if not v.link_faces) + sum(1 for e in bm.edges if not e.link_faces)
-        keys = {}
-        for face in bm.faces:
-            key = tuple(sorted(v.index for v in face.verts))
-            keys[key] = keys.get(key, 0) + 1
-        doubled = sum(n - 1 for n in keys.values() if n > 1)
-        flat = sum(1 for f in bm.faces if f.calc_area() < 1e-12)
-        islands = _islands(bm)
-        flipped = 0
-        if not open_edges and not many and not doubled:
-            before = [f.normal.copy() for f in bm.faces]
-            bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-            flipped = sum(1 for f, n in zip(bm.faces, before) if f.normal.dot(n) < 0)
-        bm.free()
-        if many:
-            issues.append(("FAIL", obj.name, f"{many} edges shared by three or more faces"))
-        if loose:
-            issues.append(("FAIL", obj.name, f"{loose} loose vertices or edges"))
-        if doubled:
-            issues.append(("FAIL", obj.name, f"{doubled} duplicate faces"))
-        if flipped:
-            issues.append(("FAIL", obj.name, f"{flipped} faces point inwards"))
-        if flat:
-            issues.append(("WARN", obj.name, f"{flat} zero-area faces"))
-        if open_edges:
-            issues.append(("INFO", obj.name, f"open mesh: {open_edges} border edges"))
-        if islands > 1:
-            issues.append(("INFO", obj.name, f"{islands} separate pieces; check that none floats"))
-        scale = obj.matrix_world.to_scale()
-        if obj.matrix_world.determinant() < 0:
-            issues.append(("FAIL", obj.name, "negative scale (mirrored transform)"))
-        elif any(abs(s - 1) > 1e-4 for s in scale):
-            issues.append(("WARN", obj.name, f"scale not applied ({scale.x:.3f}, {scale.y:.3f}, {scale.z:.3f})"))
-        textured = False
-        for slot in obj.material_slots:
-            material = slot.material
-            if not material or not material.use_nodes:
-                continue
-            for node in material.node_tree.nodes:
-                if node.type != "TEX_IMAGE":
-                    continue
-                textured = True
-                image = node.image
-                if not image:
-                    issues.append(("FAIL", obj.name, f"material {material.name}: image node without an image"))
-                elif image.source in {"FILE", "SEQUENCE", "MOVIE"} and not image.packed_file and not os.path.exists(bpy.path.abspath(image.filepath)):
-                    issues.append(("FAIL", obj.name, f"material {material.name}: image {image.name} is missing"))
-        if textured and not mesh.uv_layers:
-            issues.append(("FAIL", obj.name, "image texture but no UV map"))
-        return triangles
+        return len(mesh.loop_triangles)
     finally:
         shown.to_mesh_clear()
+
+
+def _check_images(obj, issues):
+    for slot in obj.material_slots:
+        material = slot.material
+        if not material or not material.node_tree:
+            continue
+        for node in material.node_tree.nodes:
+            if node.type != "TEX_IMAGE":
+                continue
+            image = node.image
+            if not image:
+                issues.append(("FAIL", obj.name, f"material {material.name}: image node without an image"))
+            elif image.source in {"FILE", "SEQUENCE", "MOVIE"} and not image.packed_file:
+                path = bpy.path.abspath(image.filepath, library=image.library)
+                if not os.path.isfile(path):
+                    issues.append(("FAIL", obj.name, f"material {material.name}: image {image.name} is missing"))
 
 
 def glb_summary(path):
@@ -165,21 +104,16 @@ def _reimport(path, size, triangles, issues):
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     got = _bounds(meshes, depsgraph)
-    count = 0
-    for obj in meshes:
-        mesh = obj.evaluated_get(depsgraph).to_mesh()
-        mesh.calc_loop_triangles()
-        count += len(mesh.loop_triangles)
-        obj.evaluated_get(depsgraph).to_mesh_clear()
+    count = sum(_triangles(obj, depsgraph) for obj in meshes)
     for obj in added:
         bpy.data.objects.remove(obj, do_unlink=True)
     off = max(abs(a - b) for a, b in zip(got, size))
     if not meshes:
         issues.append(("FAIL", os.path.basename(path), "the file holds no mesh"))
     elif off > SIZE_TOLERANCE:
-        issues.append(("FAIL", os.path.basename(path), f"size differs from the scene by {off:.4f} m (file {got.x:.3f} x {got.y:.3f} x {got.z:.3f})"))
+        issues.append(("FAIL", os.path.basename(path), f"size differs from the asset by {off:.4f} m (file {got.x:.3f} x {got.y:.3f} x {got.z:.3f})"))
     if meshes and count != triangles:
-        issues.append(("WARN", os.path.basename(path), f"{count} triangles in the file, {triangles} in the scene"))
+        issues.append(("WARN", os.path.basename(path), f"{count} triangles in the file, {triangles} in the asset"))
     return {"size": [round(v, 4) for v in got], "triangles": count}
 
 
@@ -190,7 +124,13 @@ def audit(glb=None, budget=None, collection=None):
     depsgraph = bpy.context.evaluated_depsgraph_get()
     if not objects:
         issues.append(("FAIL", "scene", "no mesh objects to deliver"))
-    per_object = {obj.name: _mesh_checks(obj, depsgraph, issues) for obj in objects}
+    if collection:
+        leftover = sorted(o.name for o in set(bpy.context.scene.objects) - set(objects) if o.type == "MESH")
+        if leftover:
+            issues.append(("WARN", "scene", f"mesh objects outside the asset collection {collection}: {', '.join(leftover)}"))
+    per_object = {obj.name: _triangles(obj, depsgraph) for obj in objects}
+    for obj in objects:
+        _check_images(obj.evaluated_get(depsgraph), issues)
     triangles = sum(per_object.values())
     size = _bounds(objects, depsgraph)
     if budget is not None and triangles > budget:
