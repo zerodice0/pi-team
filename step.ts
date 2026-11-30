@@ -1,4 +1,5 @@
 import { isAbsolute, relative, sep } from 'node:path';
+import { commandStart, shellStatements, shellWords } from './shell.ts';
 
 const secretWords = 'token|secret|password|passwd|pwd|key|auth|credential|cookie';
 const secretName = new RegExp(secretWords, 'i');
@@ -36,9 +37,21 @@ function maskNamed(text: string): string {
     .replace(new RegExp(String.raw`(^|[\s;&|('"{,\x60])(?=[\w.-]+=)${namedSecret}=(${shellValue})?`, 'gi'), '$1$2=***');
 }
 
+function maskOpaque(text: string) {
+  return text.replace(opaque, (run: string, at: number) => {
+    if (!run.includes('/') || /[+=]/.test(run)) return '***';
+    // A relative path has at least one short component; padding and '+' are still base64 signals.
+    // An absolute path or a shell path prefix does not need a short component.
+    const prefix = text.slice(Math.max(0, at - 2), at);
+    const path = run.startsWith('/') || (/\$$/.test(prefix) && /^\w+\//.test(run)) ||
+      run.split('/').some(part => part.length > 0 && part.length <= 12);
+    return path ? run : '***';
+  });
+}
+
 /** Redact before deriving any bounded preview of untrusted text. */
 export function maskSecrets(text: string): string {
-  return maskNamed(text).replace(opaque, '***');
+  return maskOpaque(maskNamed(text));
 }
 
 const flat = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -49,11 +62,28 @@ function limit(text: string, max: number): string {
 
 export const childTaskText = (brief: string) => brief.trim().replace(/^Task:[ \t]*/iu, '').trimStart();
 
+const revivalNotice = 'You are reviving a previous subagent conversation.';
+// Old rows and stats stored flattened versions of the notice instead of a task.
+export const isRevivalNotice = (text?: string) => {
+  const body = childTaskText(text ?? '');
+  return body === revivalNotice || (body.startsWith(revivalNotice) && /^\s+Original run: /u.test(body.slice(revivalNotice.length)));
+};
+
+export function revivalFollowUp(prompt: string) {
+  // Match the transport header only. Even a later "Follow-up:" line belongs to the lead's text.
+  const header = /^You are reviving a previous subagent conversation\.\r?\n\r?\nOriginal run: [^\r\n]+\r?\nOriginal agent: [^\r\n]+\r?\n(?:Original session file: [^\r\n]+\r?\n)?\r?\nUse the stored session context as background\. Answer the orchestrator's follow-up below\. Do not assume the original child session is still running\.\r?\n\r?\nFollow-up:\r?\n/u;
+  const body = prompt.replace(/^\s*(?:Task:[ \t]*)?/u, '');
+  const match = header.exec(body);
+  return match ? body.slice(match[0].length) : undefined;
+}
+
+export const displayedTask = (task: string | undefined, role: string) => isRevivalNotice(task) ? role : task;
+
 export function sessionTaskLabel(sessionName: string | undefined, brief: string): string | undefined {
   const label = /^pi-team\.[^\s:]+:\s*(.+)$/su.exec(sessionName ?? '')?.[1]?.trim();
   const excerpt = label?.replace(/(?:\.{3}|…)$/u, '');
   // pi-subagents also uses the flattened brief as the session-name suffix when no label was given.
-  if (label && excerpt && !flat(childTaskText(brief)).startsWith(excerpt)) {
+  if (label && excerpt && !revivalNotice.startsWith(excerpt) && !isRevivalNotice(label) && !flat(childTaskText(brief)).startsWith(excerpt)) {
     // The upstream session name may already be clipped. Drop its unfinished final word first.
     const safeLabel = excerpt === label ? label : excerpt.replace(/\S+$/u, '').trimEnd();
     if (safeLabel) return limit(maskSecrets(safeLabel), 80) || undefined;
@@ -62,13 +92,21 @@ export function sessionTaskLabel(sessionName: string | undefined, brief: string)
 }
 
 export function taskLabel(explicitLabel: string | undefined, brief: string): string | undefined {
-  if (explicitLabel?.trim()) return limit(maskSecrets(explicitLabel), 80);
+  if (explicitLabel?.trim() && !isRevivalNotice(explicitLabel)) return limit(maskSecrets(explicitLabel), 80);
+  if (isRevivalNotice(brief)) return undefined;
   for (const line of childTaskText(brief).split(/\r?\n|\r/)) {
     const text = line.trim();
     if (!text || /^(?:#{1,6}(?:\s|$)|[-=_*]{3,}$|```|~~~)/u.test(text)) continue;
     return limit(maskSecrets(text.replace(/^(?:[-*+>]|\d+[.)])\s+/u, '')), 80) || undefined;
   }
   return undefined;
+}
+
+export function resumedTaskLabel(role: string, previousTask?: string, oldSessionName?: string, oldBrief = '', currentSessionName?: string, followUp?: string) {
+  if (previousTask?.trim() && !isRevivalNotice(previousTask)) return previousTask;
+  return sessionTaskLabel(oldSessionName, oldBrief) ??
+    taskLabel(undefined, oldBrief) ??
+    (followUp !== undefined ? sessionTaskLabel(currentSessionName, followUp) : undefined) ?? role;
 }
 
 export function pathPreview(path: string, worktree?: string): string {
@@ -78,18 +116,17 @@ export function pathPreview(path: string, worktree?: string): string {
   return maskNamed(display).split('/').map(part => part.replace(opaque, '***')).join('/');
 }
 
-function commandPreview(command: string, home?: string): string {
-  const masked = maskNamed(command);
-  // Abbreviate standalone local paths only. A slash in an opaque argument or URL is not a path separator.
+function commandPreview(masked: string, home?: string): string {
+  // Abbreviate recognizable standalone folders and files, not slash-bearing tokens or URLs.
   return masked.split(/(^|[\s;&|])((?:['"])(?:~?\/|\.{1,2}\/)[^'"\r\n]*['"]|(?:~?\/|\.{1,2}\/)[^\s'";&|<>()\x60]*)(?=$|[\s;&|])/g)
     .map((part, index) => {
-      if (index % 3 !== 2) return part.replace(opaque, '***');
+      if (index % 3 !== 2) return maskOpaque(part);
       const quote = /^['"]/.test(part) ? part[0] : '';
       const path = quote ? part.slice(1, -1) : part;
       // Limit the path exception to recognizable local paths; otherwise mask as ordinary text.
       const atHome = home && (path === home || path.startsWith(`${home}/`));
-      if (!atHome && !/^(?:~\/|\.{1,2}\/|\/(?:tmp|var|home|Users|opt|usr|etc|mnt|private)\/)/u.test(path)) return part.replace(opaque, '***');
-      let shown = pathPreview(atHome ? `~${path.slice(home!.length)}` : path);
+      if (!atHome && !/^(?:~\/|\.{1,2}\/|\/(?:tmp|var|home|Users|opt|usr|etc|mnt|private)\/)/u.test(path)) return maskOpaque(part);
+      let shown = maskOpaque(atHome ? `~${path.slice(home!.length)}` : path);
       if ([...shown].length > 25) {
         const anchor = /^(?:~|\.{1,2}|\/[^/]+)\//u.exec(shown)?.[0] ?? '/';
         shown = `${anchor}…/${shown.split('/').filter(Boolean).at(-1) ?? ''}`;
@@ -97,6 +134,50 @@ function commandPreview(command: string, home?: string): string {
       }
       return `${quote}${shown}${quote}`;
     }).join('');
+}
+
+function heavyCommand(text: string, waiting: boolean) {
+  const command = text.replace(/^(?:(?:do|then|else|if|while|until|\{)\s+)+/, '');
+  const words = shellWords(command);
+  const at = commandStart(words);
+  const [raw, next, arg] = words.slice(at, at + 3).map(w => w.value);
+  const name = raw?.split('/').pop();
+  if (!name) return;
+  const heavy = ['xcodebuild', 'gradle', 'gradlew', 'pytest', 'make'].includes(name) ||
+    (name === 'flutter' && ['test', 'build', 'run'].includes(next)) ||
+    (name === 'cargo' && ['test', 'build'].includes(next)) ||
+    ((name === 'dart' || name === 'go') && next === 'test') ||
+    (['npm', 'pnpm', 'yarn'].includes(name) && /^(?:test|build)(?::|$)/.test((next === 'run' ? arg : next) ?? '')) ||
+    (name === 'docker' && next === 'build') || (waiting && name === 'sleep');
+  return heavy ? command.slice(words[at].index) : undefined;
+}
+
+const COMMAND_LIMIT = 60;
+function summarizeCommand(command: string, home?: string) {
+  const safe = maskNamed(command);
+  const preview = (text: string) => commandPreview(text, home);
+  // Do not interpret a here-document's body as shell commands.
+  if (/<<-?[^<]/.test(safe)) return limit(preview(safe), COMMAND_LIMIT);
+  const statements = shellStatements(safe.replace(/\\\r?\n/g, ''));
+  const first = statements[0];
+  const cd = first?.after === '&&' && /^cd\s/.test(first.text) && shellWords(first.text).length === 2 ? `${flat(preview(first.text))} && ` : '';
+  const body = cd ? statements.slice(1) : statements;
+  const waiting = body.some(({ text }) => /^(?:while|until|for)\s/.test(text));
+  const heavy = body.map(({ text }) => heavyCommand(text, false)).findLast(Boolean) ??
+    (waiting ? body.map(({ text }) => heavyCommand(text, true)).findLast(Boolean) : undefined);
+  if (heavy) {
+    const shown = flat(preview(heavy));
+    const folder = [...cd].length <= 32 ? cd : `${limit(cd.slice(0, -4), 28)} && `;
+    const other = body.length > 1 ? ` · +${body.length - 1} stmts` : '';
+    const main = folder + shown;
+    return limit([...main + other].length <= COMMAND_LIMIT ? main + other : main, COMMAND_LIMIT);
+  }
+  if (statements.length <= 1) return limit(preview(first?.text ?? safe), COMMAND_LIMIT);
+  const last = body.filter(({ text }) => !/^(?:done|fi|esac|\})$/.test(text)).at(-1)?.text ?? body.at(-1)?.text;
+  if (!last) return limit(preview(safe), COMMAND_LIMIT);
+  if (body.length === 1) return limit(cd + preview(last), COMMAND_LIMIT);
+  const count = ` · ${statements.length} stmts`;
+  return `${limit(cd + preview(last), COMMAND_LIMIT - count.length)}${count}`;
 }
 
 const preferred = ['query', 'pattern', 'path', 'filePath', 'url', 'name', 'action', 'id', 'title', 'label', 'text', 'command'];
@@ -111,7 +192,7 @@ export function summarizeStep(tool: string, inputs?: unknown, worktree?: string,
   const name = maskSecrets(tool);
   let detail: string | undefined;
   switch (tool) {
-    case 'bash': return limit(commandPreview(str('command') ?? '', home), 60) || name;
+    case 'bash': return summarizeCommand(str('command') ?? '', home) || name;
     case 'read': case 'edit': case 'write': detail = path('path', 'filePath'); break;
     case 'grep': case 'find': detail = maskSecrets(str('pattern') ?? '') || path('path'); break;
     case 'ls': detail = path('path'); break;

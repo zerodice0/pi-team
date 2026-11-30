@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { join, resolve } from 'node:path';
 import { lstatSync, realpathSync } from 'node:fs';
-import { registerMailbox } from './mailbox.ts';
+import { registerMailbox, send } from './mailbox.ts';
 import { participant } from './participant.ts';
 import { imageDisabled, readPresets, registerModels, type Presets } from './presets.ts';
 import { getTeam, root, writeJson, type Team } from './registry.ts';
@@ -35,6 +35,19 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
   trackRun(pi, team, state.row);
   registerModels(pi, presets, state.routed, { skipOrchestrator: main });
   registerMailbox(pi, state.owner, state.update);
+  // Native progress only reaches the subagents widget. The child's regular Pi tool event also
+  // carries the successful call and its full input, so relay it through the normal team mailbox.
+  pi.on('tool_result', e => {
+    if (e.toolName !== 'contact_supervisor' || e.isError || e.input.reason !== 'progress_update' || typeof e.input.message !== 'string') return;
+    const owner = state.owner();
+    if (!owner) return;
+    try {
+      send(owner, { to: 'lead', subject: 'Progress update', body: e.input.message });
+      return { content: [...e.content, { type: 'text', text: 'Also queued as team mail to the lead.' }] };
+    } catch (error) {
+      return { content: [...e.content, { type: 'text', text: `Not sent as team mail: ${error instanceof Error ? error.message : String(error)} Use team_send if the lead needs to act.` }] };
+    }
+  });
   memberCompaction(pi);
   skillGate(pi);
   widget(pi);

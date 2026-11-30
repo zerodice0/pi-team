@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { visibleWidth, type OverlayOptions, type TuiMouseEvent } from '@earendil-works/pi-tui';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { status, teamLabel } from './board.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
@@ -121,8 +121,14 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   const save = () => { try { writeJson(positionFile, { v: 2, offsetX: options.offsetX ?? 0, offsetY: options.offsetY ?? DEFAULT_Y }); } catch { /* position is a convenience */ } };
   let session: string | undefined;
   const mine = (d: Info) => ownTeam(d.team, { team: current, session });
-  const rank = (d: Info) => mine(d) ? 0 : d.state === 'done' ? 2 : 1;
-  const teamBlock = (d: Info, inner: number, now: number) => teamLines(d, inner, now, mine(d) ? 'detail' : 'summary',
+  const local = (d: Info) => {
+    if (mine(d)) return true;
+    if (d.team.kind === 'main' || d.state === 'done') return false;
+    const path = relative(d.team.worktree, cwd);
+    return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  };
+  const rank = (d: Info) => local(d) ? 0 : d.state === 'done' ? 2 : 1;
+  const teamBlock = (d: Info, inner: number, now: number) => teamLines(d, inner, now, local(d) ? 'detail' : 'summary',
     data.filter(t => t.team.kind === 'main').map(t => t.team.id));
   // Heartbeats rewrite lead.json and members every two seconds without changing what the panel shows.
   // Ask for a frame only when the drawn content changes; pi still calls render() on every frame it draws.

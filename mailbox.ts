@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
 import { join } from 'node:path';
 import { mainLeadLive } from './main-team.ts';
+import { displayedTask } from './step.ts';
 import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
 
 export type Address = { team: string; key: string };
@@ -290,7 +291,7 @@ export function registerPeerTool(pi: ExtensionAPI, getOwner: () => Address | und
       const a = requireOwner(getOwner);
       const now = Date.now();
       // Keep only the fields needed to identify peers and see what they are doing; omit full results.
-      const identity = (p: Participant) => ({ key: p.key, state: p.state, task: p.task });
+      const identity = (p: Participant) => ({ key: p.key, state: p.state, task: displayedTask(p.task, p.role) });
       const brief = (p: Participant) => ({ ...identity(p), role: p.role, ...(p.model ? { model: p.model.split('/').pop() } : {}),
         ...(isLive(p) ? { tool: p.tool, step: p.step, stepFor: stepSeconds(p, now) } : {}),
         ...(p.error ? { error: p.error.replace(/\s+/g, ' ').slice(0, 200) } : {}) });

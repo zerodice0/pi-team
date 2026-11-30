@@ -157,7 +157,8 @@ export function routingGuide(presets: Presets, preset: string, prefix = `pi-team
 export const closeGuide = (id: string) => `Closing team ${id} happens in the main session (a pi in the repository that is not this lead), not in this lead pane: the user runs /team close ${id}, or asks the main session to close it. Add --confirm-lead while this lead still runs, --confirm-unmerged when the branch is not merged, or --keep-worktree to archive the team and keep its worktree and branch for the repository's own cleanup.`;
 export function leadPrompt(team: Team, presets: Presets) {
   return [
-    `You lead pi-team ${team.id} ("${teamTitle(team)}") in ${team.worktree}. Talk directly to the user. If the work changes course, the user can retitle the team with /team title.`,
+    `You lead pi-team ${team.id} ("${teamTitle(team)}") in ${team.worktree}. Talk directly to the user. If the work changes course, the user can update the team goal with /team goal or retitle the team with /team title.`,
+    `Team goal:\n${team.goal}`,
     `Delegate with the subagent tool only to these member agents, using the exact names. Pick the member whose description fits the work:\n${roleList(presets, team.preset).map(r => `- ${r}`).join('\n')}\nNever pass model, cwd, worktree, an external runner, or a script workflow. Use async children when members must exchange mail.`,
     'To change which model or effort a role runs on, or to route the team through another preset\'s models, use team_route (action show lists the current routes; do not read preset files). When the user asks for a change, pass their words as approval and do it in the same turn. On your own you may only lower a role\'s effort or put a model already in its candidates first; propose anything else to the user.',
     routingGuide(presets, team.preset),
@@ -356,6 +357,27 @@ export function retitle(id: string, title: string) {
     catch (e) { note = ` (Herdr workspace label unchanged: ${e instanceof Error ? e.message : String(e)})`; }
   }
   return `Team ${id} is now titled "${clean}".${note}`;
+}
+export function setGoal(id: string, goal: string) {
+  const text = goal.trim();
+  if (!text) throw new Error('Usage: /team goal <team> <text>');
+  const notes: string[] = [];
+  locked(join(root, `.participants-${id}.lock`), () => {
+    const current = getTeam(id);
+    if (!current) throw new Error(`Unknown team: ${id}`);
+    if (current.kind === 'main') throw new Error(`Main team ${id} has no goal to change.`);
+    const next = { ...current, goal: text };
+    const presets = readPresets(next.worktree, next.id);
+    writeJson(join(teamDir(id), 'team.json'), next);
+    try { refreshLeadPrompt(next, presets); }
+    catch (e) { notes.push(`Could not refresh the lead prompt file: ${e instanceof Error ? e.message : String(e)}`); }
+    // A workspace with no explicit team title uses the first line of the goal as its label.
+    if (next.workspace && herdrLabel(current) !== herdrLabel(next)) {
+      try { herdr(next.repo, 'workspace', 'rename', next.workspace, herdrLabel(next)); }
+      catch (e) { notes.push(`Herdr workspace label unchanged: ${e instanceof Error ? e.message : String(e)}`); }
+    }
+  });
+  return [`Goal updated for ${id}. A running lead keeps its old system prompt until restarted.`, ...notes].join('\n');
 }
 // What closing a team would do, for a confirmation before anything changes.
 export function closePlan(id: string, keepWorktree = false) {

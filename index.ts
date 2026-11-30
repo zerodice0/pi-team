@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { aliasHints, defaultTarget, delegate, readTargets, resolveTarget, showAliases, startNamed, type TeamTargets } from './aliases.ts';
 import { board, status, widget } from './board.ts';
-import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, roleList, splitGoal, syncHerdrLabel } from './lifecycle.ts';
+import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, setGoal, roleList, splitGoal, syncHerdrLabel } from './lifecycle.ts';
 import { applyMainCache, cacheNotice, cacheReport, shellCache } from './cache.ts';
 import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTeams, usageLine } from './disk.ts';
 import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
@@ -199,8 +199,17 @@ function snapshots(pi: ExtensionAPI, team: Team) {
   });
   pi.on('session_shutdown', () => { clearInterval(timer); cancelReply?.(); });
 }
-function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active: Map<string, Registration>) {
-  const pending = new Map<string, string>();
+function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active: Map<string, Registration>, reopened: () => void) {
+  const pending = new Map<string, string | undefined>();
+  const isMemberLaunch = (payload: unknown) => {
+    const agent = (payload as { agent?: unknown } | undefined)?.agent;
+    return typeof agent === 'string' && agent.startsWith(`pi-team.${team.preset}-`) && agent.endsWith(`.team-${team.id}`);
+  };
+  const offAsync = pi.events.on('subagent:async-started', event => { if (isMemberLaunch(event)) reopened(); });
+  const offForeground = pi.events.on('task:subagent:lifecycle', event => {
+    if ((event as { status?: unknown } | undefined)?.status === 'started' && isMemberLaunch(event)) reopened();
+  });
+  pi.on('session_shutdown', () => { offAsync(); offForeground(); });
   pi.on('tool_call', e => {
     if (e.toolName !== 'subagent') return;
     const input = e.input as Record<string, unknown>;
@@ -211,6 +220,7 @@ function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active:
     // A resumed child keeps its team agent, model, tools and worktree; the member extension checks them again.
     if (input.action === 'resume' && input.agent === undefined) {
       if (['agent', 'model', 'cwd', 'worktree', 'runner', 'profile', 'machine', 'tasks', 'chain', 'script', 'extensions', 'subagentOnlyExtensions'].some(k => Object.hasOwn(input, k) || Object.hasOwn(options, k))) return block('Resume a team member with only its run id and a message.');
+      pending.set(e.toolCallId, undefined);
       return;
     }
     const prefix = `pi-team.${team.preset}-`;
@@ -229,7 +239,9 @@ function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active:
     pending.set(e.toolCallId, role);
     input.agent = scopedAgent(team, role);
   });
-  pi.on('tool_result', e => { if (e.toolName === 'subagent') pending.delete(e.toolCallId); });
+  pi.on('tool_result', e => {
+    if (e.toolName === 'subagent' && pending.delete(e.toolCallId) && !e.isError) reopened();
+  });
   pi.on('agent_settled', () => pending.clear());
 }
 // Notes for a session that is not a lead.
@@ -261,8 +273,8 @@ export function startNotes(ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>
 }
 const closeFlags = ['--confirm-lead', '--confirm-unmerged', '--keep-worktree'];
 // Completions for /team: the subcommand, then team IDs, presets or fixed words where an argument takes one.
-const leadVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'send', 'title', 'done', 'clean', 'cache', 'close'];
-const mainVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'send', 'title', 'clean', 'cache', 'main', 'start', 'delegate', 'alias', 'collect', 'resume', 'close'];
+const leadVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'send', 'title', 'goal', 'done', 'clean', 'cache', 'close'];
+const mainVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'send', 'title', 'goal', 'clean', 'cache', 'main', 'start', 'delegate', 'alias', 'collect', 'resume', 'close'];
 export function teamCompletions(prefix: string, lead: boolean, cwd: string): AutocompleteItem[] | null {
   const words = prefix.split(/\s+/);
   const last = words.pop() ?? '';
@@ -277,7 +289,7 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
     const ids = () => teams().filter(t => verb === 'stats' || t.kind !== 'main').map(t => t.id);
     const presetNames = () => Object.keys(presetCatalog(cwd).presets);
     if (words.length === 1) {
-      if (['close', 'resume', 'collect', 'clean', 'title'].includes(verb) && !(lead && verb !== 'clean')) return pick(ids());
+      if (['close', 'resume', 'collect', 'clean', 'title', 'goal'].includes(verb) && !(lead && verb !== 'clean')) return pick(ids());
       if (verb === 'panel') return pick(['on', 'off', 'reset']);
       if (verb === 'preset') return pick(['show', 'use', 'reset']);
       if (verb === 'main') return pick([...presetNames(), 'off']);
@@ -401,7 +413,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     snapshots(pi, team);
     herdrStatus(pi, team);
     pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
-    guardDelegation(pi, team, presets, registerRoleAgents(pi, team, presets));
+    guardDelegation(pi, team, presets, registerRoleAgents(pi, team, presets), lead.reopened);
     if (orchestrator.tools || orchestrator.readOnly) pi.on('session_start', () => {
       const allowed = orchestrator.tools && new Set([...orchestrator.tools, 'subagents_enable', 'subagent', 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', 'team_route']);
       const available = allowed ? pi.getAllTools().map(t => t.name).filter(t => allowed.has(t)) : pi.getActiveTools();
@@ -489,11 +501,12 @@ export default async function piTeam(pi: ExtensionAPI) {
         }
         return show(ctx, await routeCommand(pi, ctx, verb, args.replace(/(?:^|\s)--text(?=\s|$)/, ' '), target, leadLevelRef));
       }
-      if (verb === 'title') {
-        // A lead retitles its own team; the main session names the team first.
+      if (verb === 'title' || verb === 'goal') {
+        // A lead edits its own team; the main session names the team first.
         const m = team ? /^([\s\S]+)$/.exec(args.trim()) : /^(\S+)\s+([\s\S]+)$/.exec(args.trim());
-        if (!m) throw new Error(team ? 'Usage: /team title <title>' : 'Usage: /team title <team> <title>');
-        const output = team ? retitle(team.id, m[1]) : retitle(m[1], m[2]);
+        if (!m) throw new Error(`Usage: /team ${verb} ${team ? '' : '<team> '}<${verb === 'title' ? 'title' : 'text'}>`);
+        const change = verb === 'title' ? retitle : setGoal;
+        const output = team ? change(team.id, m[1]) : change(m[1], m[2]);
         refresh(); return show(ctx, output);
       }
       if (verb === 'send') {
@@ -557,7 +570,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | done [summary]' : ' | title <team> <title> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }

@@ -66,9 +66,10 @@ export async function applyModel(pi: ExtensionAPI, ctx: ExtensionContext, t: Rou
 export function applyPreset(ctx: ExtensionContext, t: RouteTarget, preset: string | null, actor?: RouteActor) {
   if (t.self === 'main') throw new Error('In main mode, switch presets with /team main <preset>.');
   const clear = { model: undefined, level: undefined, models: undefined, preset: undefined };
+  const leadNote = 'The lead keeps its session model.';
   if (!preset) {
     for (const role of Object.keys(t.roles)) setOverride(t.scope, role, clear);
-    return [record(t, 'all roles: back to the team preset\'s models', actor)];
+    return [leadNote, record(t, 'all roles: back to the team preset\'s models', actor)];
   }
   const catalog = presetCatalog(t.cwd);
   const source = catalog.presets[preset];
@@ -83,7 +84,7 @@ export function applyPreset(ctx: ExtensionContext, t: RouteTarget, preset: strin
     if (!candidates(source[role].models, ctx.modelRegistry).length) notes.push(`${role}: no ${preset} candidate is signed in here; the role cannot run until one is`);
   }
   const extra = Object.keys(source).filter(r => !Object.hasOwn(t.roles, r));
-  return [record(t, `member roles: ${preset} models${kept.length ? ` (kept the team preset for ${kept.join(', ')})` : ''}; the lead keeps its session model`, actor), ...notes,
+  return [leadNote, record(t, `member roles: ${preset} models${kept.length ? ` (kept the team preset for ${kept.join(', ')})` : ''}`, actor), ...notes,
     ...(extra.length ? [`${preset} roles this team does not have (not added): ${extra.join(', ')}`] : [])];
 }
 export const levelOf = (candidate: string) => candidate.split(':').pop() as ThinkingLevel;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { maskSecrets, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
+import { displayedTask, isRevivalNotice, maskSecrets, resumedTaskLabel, revivalFollowUp, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
 
 const masks: [string, string][] = [
   ['flutter run --dart-define=API_KEY=short-secret', 'flutter run --dart-define=API_KEY=***'],
@@ -34,6 +34,15 @@ const masks: [string, string][] = [
   ['export "DB_PASSWORD=two words"', 'export "DB_PASSWORD=***"'],
   ['git status --short && flutter test -j 4', 'git status --short && flutter test -j 4'],
   ['DEBUG=1 run --format=json --color blue', 'DEBUG=1 run --format=json --color blue'],
+  ['E=$HOME/workspace/development/worktrees/pi-team', 'E=$HOME/workspace/development/worktrees/pi-team'],
+  ['E=${REPO_ROOT}/workspace/development/worktrees/pi-team', 'E=${REPO_ROOT}/workspace/development/worktrees/pi-team'],
+  ['paths /home/tester/workspace/team/very_long_source_name.ts ~/workspace/development/worktrees/pi-team ./workspace/development/worktrees/pi-team',
+    'paths /home/tester/workspace/team/very_long_source_name.ts ~/workspace/development/worktrees/pi-team ./workspace/development/worktrees/pi-team'],
+  ['path workspace/development/worktrees/pi-team', 'path workspace/development/worktrees/pi-team'],
+  ['token ABCDEFGHIJKLMNOPQRSTUV/zyxwvutsrqponmlkjihg', 'token ***'],
+  ['token abcd/abcdefghijklmnopqrstuvwxyz0123456789=', 'token ***'],
+  ['token abcd/abcdefghijklmnop+qrstuvwxyz0123456789', 'token ***'],
+  ['API_TOKEN=$HOME/workspace/development/worktrees/pi-team', 'API_TOKEN=***'],
 ];
 for (const [raw, masked] of masks) assert.equal(maskSecrets(raw), masked, raw);
 
@@ -43,6 +52,23 @@ const command = (command: string) => summarizeStep('bash', { command }, worktree
 assert.equal(command(`cd ${worktree} && flutter test test/presentation -j 4`), 'cd ~/…/team-panel && flutter test test/presentation -j 4');
 assert.equal(command(`cd "${home}/workspace/very long folder/team panel" && sleep 90`), 'cd "~/…/team panel" && sleep 90');
 assert.equal(command('git status --short'), 'git status --short');
+assert.equal(command(`cd ${worktree} && E=$HOME/workspace/development/worktrees/pi-team; C=4\nflutter test test/presentation -j 4`),
+  'cd ~/…/team-panel && flutter test test/presentation -j 4');
+assert.equal(command(`cd ${worktree} && echo 'quoted; code';\necho ready`), 'cd ~/…/team-panel && echo ready · 3 stmts');
+assert.equal(command('one=1; two="a;b"; printf done'), 'printf done · 3 stmts');
+assert.equal(command('while test -f flag; do sleep 3; done'), 'sleep 3 · +2 stmts');
+assert.equal(command('flutter test first; flutter test second'), 'flutter test second · +1 stmts');
+assert.equal(command('make -n; while test -f flag; do sleep 3; done'), 'make -n · +3 stmts');
+assert.equal(command('echo "make -n"; echo ok'), 'echo ok · 2 stmts');
+assert.equal(command('echo setup; pytest -k "test a or b"; echo end'), 'pytest -k "test a or b" · +2 stmts');
+assert.equal(command('E=$HOME/workspace/development/worktrees/pi-team'), 'E=$HOME/workspace/development/worktrees/pi-team');
+assert.equal(command('cat <<EOF\npretend script\nmake -n\nEOF'), 'cat <<EOF pretend script make -n EOF');
+for (const heavy of ['flutter build apk', 'flutter run -d test', 'env CONFIG=yes xcodebuild -project app', './gradlew assemble',
+  'gradle build', 'dart test unit', 'npm run test:integration', 'pnpm build', 'yarn test', 'cargo build --release',
+  'cargo test unit', 'go test ./...', 'make -n all', 'docker build -t app .']) {
+  const shown = heavy.replace(/^env CONFIG=yes /, '');
+  assert.equal(command(`echo setup && ${heavy}`), `${shown} · +1 stmts`, heavy);
+}
 const padding = `run ${'x '.repeat(22)}--token=`;
 assert.equal(command(`${padding}short-secret-value sleep 90`), `${padding}***…`);
 assert.equal(summarizeStep('read', { path: `${worktree}/src/view.ts` }, worktree), 'read src/view.ts');
@@ -63,4 +89,20 @@ assert.equal(sessionTaskLabel('pi-team.claude-task.team-panel: Rotate 0123456789
 assert.equal(taskLabel('Fix API_TOKEN=privatevalue first', 'Backup brief'), 'Fix API_TOKEN=*** first');
 assert.equal(taskLabel(undefined, '# Goal\n\n## Scope'), undefined);
 assert.equal([...taskLabel(undefined, '한'.repeat(150))!].length, 80);
-console.log(`Passed ${masks.length} masking cases and 21 step/label assertions.`);
+const notice = 'You are reviving a previous subagent conversation.';
+const followUp = '  Keep this indentation.\nFollow-up:\nSecond section.\n';
+const header = `${notice}\n\nOriginal run: fixture\nOriginal agent: pi-team.claude-task\nOriginal session file: /tmp/original.jsonl\n\nUse the stored session context as background. Answer the orchestrator's follow-up below. Do not assume the original child session is still running.\n\nFollow-up:\n`;
+assert.equal(revivalFollowUp(`Task: ${header}${followUp}`), followUp);
+assert.equal(revivalFollowUp(`${header.replace('Original session file: /tmp/original.jsonl\n', '').replaceAll('\n', '\r\n')}${followUp}`), followUp);
+assert.equal(revivalFollowUp(`Task: ${notice}\n\nFollow-up:\nnot the transport wrapper`), undefined);
+assert.equal(isRevivalNotice(`${notice} Original run: fixture Original agent: task`), true);
+assert.equal(isRevivalNotice(`${notice}\nThis is an ordinary task, not a revival wrapper.`), false);
+assert.equal(taskLabel(undefined, `Task: ${header}${followUp}`), undefined);
+assert.equal(displayedTask(notice, 'task'), 'task');
+assert.equal(resumedTaskLabel('task', 'Previous row task', 'pi-team.claude-task: Original label', 'Original brief'), 'Previous row task');
+assert.equal(resumedTaskLabel('task', notice, 'pi-team.claude-task: Original label', 'Original brief'), 'Original label');
+assert.equal(resumedTaskLabel('task', undefined, undefined, '## Goal\nOriginal brief'), 'Original brief');
+assert.equal(resumedTaskLabel('task', notice, undefined, '', `pi-team.claude-task: ${notice}`), 'task');
+assert.equal(resumedTaskLabel('task', undefined, undefined, '', 'pi-team.claude-task: Keep this indentation.', followUp), 'task');
+assert.equal(resumedTaskLabel('task', undefined, undefined, '', 'pi-team.claude-task: Original label', followUp), 'Original label');
+console.log(`Passed ${masks.length} masking cases and all step/label assertions.`);

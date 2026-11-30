@@ -3,12 +3,12 @@ import { Editor, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent }
 import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
-import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, modelName, oneLine, pad, row, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
+import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, live, modelName, oneLine, pad, row, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
 import { clipText, getLead, git, goalDetail, isLive, leadState, ledger, mailLabeler, members, ownTeam, readJson, scopedTeams, worthShowing, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
 import { subagentFeed } from './subagents.ts';
-import { maskSecrets } from './step.ts';
+import { displayedTask, maskSecrets } from './step.ts';
 
 // Surfaces show the title; the ID, preset and alias appear only where an address is needed (board).
 export const teamLabel = (t: Team) => `${teamIcon(t)} ${teamTitle(t)}`;
@@ -32,7 +32,8 @@ export function status(t: Team) {
   const direct = members(t.id);
   const merged = new Map(snapshot?.members.map(m => [m.key, m]) ?? []);
   for (const m of direct) if (m.at >= (merged.get(m.key)?.at ?? 0)) merged.set(m.key, m);
-  const rows = [...merged.values()].map((m): Participant => ['idle', 'working', 'waiting'].includes(m.state) && !isLive(m) ? { ...m, state: 'stopped' } : m);
+  const rows = [...merged.values()].map((m): Participant => ({ ...m, task: displayedTask(m.task, m.role),
+    state: live.has(m.state) && !isLive(m) ? 'stopped' : m.state }));
   const events = ledger(t.id);
   const sent = events.filter(e => e.event === 'sent');
   const prefix = `pi-team.${t.preset}-`;
@@ -46,7 +47,8 @@ export function status(t: Team) {
     if (registered && Math.abs((registered.startedAt ?? 0) - (entry.startedAt ?? 0)) <= 30_000) matched.add(registered.key);
     else pending.push({ role, ...entry });
   }
-  return { team: t, state: leadState(lead, t.createdAt), lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending };
+  const state = lead?.state === 'done' && (pending.length || rows.some(p => live.has(p.state))) ? 'working' : leadState(lead, t.createdAt);
+  return { team: t, state, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;
 const home = process.env.HOME ?? '';
@@ -367,8 +369,8 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
     const active = scopedTeams(ctx.cwd, viewer).here.filter(worthShowing).map(status);
     const teamText = active.map(d => {
       const t = d.team;
-      const finished = d.rows.filter(p => ['done', 'failed', 'stopped'].includes(p.state)).length;
-      return `${teamIcon(t)} ${clipText(teamTitle(d.team), 24)}${t.kind === 'main' ? ` (${t.preset})` : ''} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${finished}/${d.rows.length}${t.kind !== 'main' || d.sent.length ? ` ✉${d.sent.length}` : ''}`}`;
+      const { working, finished } = headline(d);
+      return `${teamIcon(t)} ${clipText(teamTitle(d.team), 24)}${t.kind === 'main' ? ` (${t.preset})` : ''} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length}${t.kind !== 'main' || d.sent.length ? ` ✉${d.sent.length}` : ''}`}`;
     }).join(' · ');
     // Until the main team has members it is not listed, so the preset alone says main mode is on.
     const preset = active.some(d => d.team.kind === 'main' && ownTeam(d.team, viewer)) ? undefined : mainPreset;

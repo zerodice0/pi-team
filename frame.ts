@@ -82,7 +82,7 @@ export function diffShort(diff: string) {
 }
 // One reading of a team's state for every surface: the lead may sit idle while its members work.
 export function headline(d: Info) {
-  const working = d.rows.filter(p => p.state === 'working' || p.state === 'waiting').length + d.pending.length;
+  const working = d.rows.filter(p => live.has(p.state)).length + d.pending.length;
   const finished = d.rows.filter(p => !live.has(p.state)).length;
   const main = d.team.kind === 'main';
   const state = working && (main || d.state === 'idle' || d.state === 'working') ? 'working' : d.state;

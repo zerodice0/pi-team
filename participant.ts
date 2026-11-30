@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { diffStat, errorCode, getLead, getTeam, isLive, locked, members, mkdir, RegistryLockBusy, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
 import { recordFailure } from './presets.ts';
 import { mainLeadLive, processIdentity } from './main-team.ts';
-import { childTaskText, maskSecrets, pathPreview, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
+import { childTaskText, isRevivalNotice, maskSecrets, pathPreview, resumedTaskLabel, revivalFollowUp, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
 
 // Intercom can replace the display name with a routing ID. Recover an explicit label from the
 // launch call in Pi's linked parent session, but never guess between same-role, same-brief calls.
@@ -56,6 +56,7 @@ export interface ParticipantRuntime {
   row(): Participant | undefined;
   owner(): { team: string; key: string } | undefined;
   update(state: Participant['state']): void;
+  reopened(): void;
   routed(model: string, didFallback: boolean, level?: string): void;
 }
 
@@ -73,6 +74,8 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
   let stopped = false;
   let finished = false;
   let initialBrief: string | undefined;
+  let oldSessionName: string | undefined;
+  let oldBrief: string | undefined;
   let taskResolved = lead;
   type ActiveTool = Pick<Participant, 'tool' | 'path' | 'step' | 'stepSince'>;
   const activeTools = new Map<string, ActiveTool>();
@@ -156,7 +159,7 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
         path = join(teamDir(next.id), 'lead.json');
       } else {
         const rows = members(next.id);
-        previous = rows.find(m => m.sessionId === sessionId);
+        previous = rows.find(m => m.sessionId === sessionId) ?? (sessionFile ? rows.find(m => m.sessionFile === sessionFile) : undefined);
         if (isLive(previous)) throw new Error(`This member session is already running: ${previous!.key}`);
         const max = maxForRole?.(partRole);
         if (max && rows.filter(m => m.role === partRole && isLive(m)).length >= max) throw new Error(`${partRole}: maximum ${max} concurrent members.`);
@@ -174,11 +177,16 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
       const now = Date.now();
       finished = false;
       initialBrief = undefined;
-      taskResolved = lead || !!previous?.task;
+      taskResolved = lead || (!!previous?.task?.trim() && !isRevivalNotice(previous.task));
+      oldSessionName = !taskResolved ? ctx.sessionManager.getSessionName() : undefined;
+      oldBrief = !taskResolved ? ctx.sessionManager.getBranch().flatMap(e => e.type === 'message' && e.message.role === 'user'
+        ? [typeof e.message.content === 'string' ? e.message.content : e.message.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('\n')] : [])
+        .find(text => text.trim() && !isRevivalNotice(text)) : undefined;
+      const task = taskResolved ? previous?.task : previous ? resumedTaskLabel(partRole, previous.task, oldSessionName, oldBrief) : undefined;
       row = { key, role: partRole, sessionId, sessionFile, pid: process.pid, at: now, startedAt: now,
         processIdentity: lead && next.kind === 'main' ? processIdentity(process.pid) : undefined, state: 'idle', tokens: previous?.tokens ?? 0,
         model: lastModel ?? (ctx.model && `${ctx.model.provider}/${ctx.model.id}`), level: lastLevel ?? pi.getThinkingLevel(), fallback,
-        task: previous?.task, sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
+        task, sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
       diff(); persist(true);
     });
     if (lead && !timer) timer = setInterval(() => {
@@ -200,9 +208,17 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     // pi-subagents sets the child session name during before_agent_start, not at session_start.
     if (!taskResolved && row && team && initialBrief !== undefined) {
       const manager = ctx.sessionManager;
-      const agent = team.kind === 'main' ? `pi-team.${row.role}` : `pi-team.${team.preset}-${row.role}`;
-      row.task = sessionTaskLabel(manager.getSessionName(), initialBrief) ?? taskLabel(parentTaskLabel(manager.getHeader()?.parentSession ?? (team.kind === 'main' ? getLead(team.id)?.sessionFile : undefined),
-        row.sessionFile, agent, `${agent}.team-${team.id}`, initialBrief), initialBrief);
+      const { role, sessionFile } = row;
+      const agent = team.kind === 'main' ? `pi-team.${role}` : `pi-team.${team.preset}-${role}`;
+      const parent = manager.getHeader()?.parentSession ?? (team.kind === 'main' ? getLead(team.id)?.sessionFile : undefined);
+      const scopedAgent = `${agent}.team-${team.id}`;
+      const fromLaunch = (brief: string) => parentTaskLabel(parent, sessionFile, agent, scopedAgent, brief);
+      if (isRevivalNotice(initialBrief)) {
+        const label = oldBrief ? fromLaunch(oldBrief) : undefined;
+        row.task = resumedTaskLabel(row.role, label ? taskLabel(label, '') : undefined, oldSessionName, oldBrief, manager.getSessionName(), revivalFollowUp(initialBrief));
+      } else {
+        row.task = sessionTaskLabel(manager.getSessionName(), initialBrief) ?? taskLabel(fromLaunch(initialBrief), initialBrief);
+      }
       taskResolved = true;
       initialBrief = undefined;
     }
@@ -279,5 +295,11 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     }
   };
   pi.on('session_shutdown', stop);
-  return { start, stop, row: () => row, owner: () => row && team ? { team: team.id, key: row.key } : undefined, update, routed };
+  return { start, stop, row: () => row, owner: () => row && team ? { team: team.id, key: row.key } : undefined, update, routed,
+    reopened: () => {
+      if (!lead || !finished) return;
+      finished = false;
+      if (row?.state === 'done') update('working');
+    },
+  };
 }

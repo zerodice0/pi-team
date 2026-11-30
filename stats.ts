@@ -2,6 +2,8 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { commandStart, shellStatements, shellWords } from './shell.ts';
+import { isRevivalNotice } from './step.ts';
 import { getTeam, mkdir, namePattern, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
 import { mainTeamId } from './main-team.ts';
 
@@ -35,8 +37,9 @@ export interface RunStat {
   turns: number; tokens: { input: number; cacheRead: number; cacheWrite: number; output: number }; cost: number; maxContext: number;
   // Tool calls by name, without skill reads. Older records lack it.
   tools?: Record<string, number>;
+  coordinationBash?: number;
   // skip: the member's reason when it declared that no listed skill fits (skill_skip).
-  skills: { listed: string[]; listedChars: number; extra?: string[]; read: SkillRead[]; skip?: string; docs?: SkillDoc[] };
+  skills: { listed: string[]; listedChars: number; core?: string[]; extra?: string[]; read: SkillRead[]; skip?: string; docs?: SkillDoc[] };
   // Members only: headings the lead's brief left out, and headings missing from the member's final report.
   brief?: { chars: number; missing: string[] };
   // skills: listed skills the report's Checks section names, to compare with the reads on record.
@@ -68,13 +71,49 @@ const ended = (state: string) => state === 'done' || state === 'failed' || state
 // Briefs written before the standard form use other headings; judge missing headings only on briefs
 // that follow the form at all. A report is silent when the member left almost no final text.
 const inForm = (b?: { missing: string[] }) => !!b && b.missing.length < briefHeadings.length;
+const recordedBrief = (r: Pick<RunStat, 'task' | 'brief'>) => isRevivalNotice(r.task) ? undefined : r.brief;
 const silentReport = (r?: { chars: number }) => !!r && r.chars < 80;
 const formalReport = (r?: { chars: number; missing: string[] }) => !!r && !silentReport(r) && r.missing.length === 0;
 // pi-subagents and pi both list skills as <skill><name/><description/><location/></skill>.
 export function listedSkills(prompt: string) {
   const block = /<available_skills>[\s\S]*?<\/available_skills>/.exec(prompt)?.[0] ?? '';
   const entries = [...block.matchAll(/<skill>[\s\S]*?<name>([^<]+)<\/name>[\s\S]*?<location>([^<]+)<\/location>[\s\S]*?<\/skill>/g)];
-  return { chars: block.length, skills: entries.map(m => ({ name: m[1].trim(), dir: dirname(m[2].trim()) })) };
+  const skills = new Map(entries.map(m => [m[1].trim(), { name: m[1].trim(), dir: dirname(m[2].trim()) }]));
+  const add = (name: string, dir: string) => {
+    const home = process.env.HOME;
+    const resolved = home ? dir.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/)/, home) : dir;
+    if (!skills.has(name)) skills.set(name, { name, dir: resolved });
+  };
+  for (const instructions of prompt.matchAll(/<project_instructions\s+path="([^"]+)"\s*>([\s\S]*?)<\/project_instructions>/g)) {
+    if (!/^(?:AGENTS(?:\.override)?|CLAUDE)\.md$/i.test(basename(instructions[1]))) continue;
+    // Quoted paths can contain spaces. Unquoted paths end at whitespace or markdown punctuation.
+    const paths = /`([^`\r\n]+\/SKILL\.md)`|"([^"\r\n]+\/SKILL\.md)"|'([^'\r\n]+\/SKILL\.md)'|([^\s"'`()<>]+\/SKILL\.md)\b/g;
+    for (const path of instructions[2].matchAll(paths)) {
+      const dir = dirname(path[1] ?? path[2] ?? path[3] ?? path[4]);
+      const name = [...skills.values()].find(s => basename(s.dir) === basename(dir))?.name ?? basename(dir);
+      add(name, dir);
+    }
+  }
+  const core: string[] = [];
+  for (const m of prompt.matchAll(/^Core skill (\S+): this is how you work in this role, so follow it\. Its whole text is below; do not read its SKILL\.md again\. Its other files are in (.+); resolve its relative paths there\.$/gm)) {
+    core.push(m[1]);
+    add(m[1], m[2]);
+  }
+  return { chars: block.length, skills: [...skills.values()], core };
+}
+function recordListedSkills(stat: RunStat, prompt: string) {
+  const found = listedSkills(prompt);
+  stat.skills.listed = [...new Set([...stat.skills.listed, ...found.skills.map(s => s.name)])];
+  stat.skills.listedChars = Math.max(stat.skills.listedChars, found.chars);
+  if (found.core.length) stat.skills.core = [...new Set([...(stat.skills.core ?? []), ...found.core])];
+  if (stat.skills.extra) stat.skills.extra = stat.skills.extra.filter(name => !stat.skills.listed.includes(name));
+  return found.skills;
+}
+function recordBrief(stat: RunStat, text: string) {
+  if (stat.role !== 'orchestrator' && isRevivalNotice(text)) { stat.resumed = true; return; }
+  if (stat.task || (stat.role !== 'orchestrator' && stat.resumed)) return;
+  stat.task = text.replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (stat.role !== 'orchestrator') stat.brief = briefCheck(text);
 }
 // The folder name before SKILL.md names the skill, wherever it lives (skills/, managed-skills.archived-*/)
 // and however the path is written ($S/<name>/SKILL.md in a shell command counts too).
@@ -134,12 +173,53 @@ const skillRead = (tool: string, args: unknown) => {
   const a = args as { path?: unknown; command?: unknown } | undefined;
   return (tool === 'read' || tool === 'bash') && /SKILL\.md/.test(String(tool === 'read' ? a?.path ?? '' : a?.command ?? ''));
 };
-export const directWork = (tool: string, args: unknown) => workTools.has(tool) && !skillRead(tool, args);
-export const directCount = (r: { tools?: Record<string, number> }) => Object.entries(r.tools ?? {}).reduce((n, [t, c]) => n + (workTools.has(t) ? c : 0), 0);
-const directList = (r: { tools?: Record<string, number> }) => Object.entries(r.tools ?? {}).filter(([t]) => workTools.has(t)).sort((a, b) => b[1] - a[1]).map(([t, c]) => `${t} ${c}`).join(', ');
+const gitCoordination = new Set(['commit', 'add', 'merge', 'rebase', 'cherry-pick', 'push', 'tag', 'stash', 'worktree']);
+const gitValueOptions = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
+function leadCoordination(command: string) {
+  // Exempt only simple invocations. A substitution or redirection can do unrelated direct work.
+  const unquoted = command.replace(/'[^']*'/g, '').replace(/\\[\s\S]/g, '');
+  if (/\$\(|[`<>]/.test(unquoted)) return false;
+  const statements = shellStatements(command.replace(/\\\r?\n/g, ''));
+  if (statements[0]?.after === '&&' && /^cd\s/.test(statements[0].text) && shellWords(statements[0].text).length === 2) statements.shift();
+  return !!statements.length && statements.every(({ text }) => {
+    const words = shellWords(text);
+    const [program, ...args] = words.slice(commandStart(words)).map(w => w.value);
+    const name = program?.split('/').pop();
+    if (name === 'herdr_agent_messenger.py') return true;
+    if (name && /^python3(?:\.\d+)?$/.test(name)) {
+      while (['-B', '-E', '-I', '-s', '-S', '-u'].includes(args[0])) args.shift();
+      return (args[0] === '-m' && args[1] === 'ham') || args[0]?.split('/').pop() === 'herdr_agent_messenger.py';
+    }
+    if (name !== 'git') return false;
+    while (args[0]?.startsWith('-')) {
+      const flag = args.shift()!;
+      if (gitValueOptions.has(flag)) args.shift();
+      else if (!/^-(?:C|c).+|^--(?:git-dir|work-tree|namespace|config-env|super-prefix)=|^--(?:no-pager|paginate|no-replace-objects|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks)$/.test(flag)) return false;
+    }
+    const [verb, sub] = args;
+    const endOptions = args.indexOf('--');
+    const options = args.slice(1, endOptions >= 0 ? endOptions : undefined);
+    if (options.includes('--dry-run') || (['add', 'push'].includes(verb) && options.includes('-n')) ||
+        (verb === 'stash' && ['list', 'show'].includes(sub)) || (verb === 'worktree' && (sub === 'list' || (sub === 'prune' && options.includes('-n')))) ||
+        (verb === 'tag' && (!sub || options.some(o => /^(?:-l|--(?:list|contains|no-contains|merged|no-merged|points-at))(?:=|$)/.test(o))))) return false;
+    return gitCoordination.has(verb) || (verb === 'apply' && options.includes('--cached') && !options.includes('--check'));
+  });
+}
+export const directWork = (tool: string, args: unknown) => workTools.has(tool) && !skillRead(tool, args) &&
+  (tool !== 'bash' || !leadCoordination(String((args as { command?: string } | undefined)?.command ?? '')));
+type WorkCounts = Pick<RunStat, 'tools' | 'coordinationBash'>;
+const directCalls = (r: WorkCounts) => Object.entries(r.tools ?? {}).flatMap(([tool, count]): [string, number][] => {
+  const direct = tool === 'bash' ? count - (r.coordinationBash ?? 0) : count;
+  return workTools.has(tool) && direct > 0 ? [[tool, direct]] : [];
+});
+export const directCount = (r: WorkCounts) => directCalls(r).reduce((n, [, c]) => n + c, 0);
+const directList = (r: WorkCounts) => directCalls(r).sort((a, b) => b[1] - a[1]).map(([t, c]) => `${t} ${c}`).join(', ');
 const countTool = (stat: RunStat, tool: string, args: unknown) => {
   if (skillRead(tool, args)) return;
-  stat.tools = { ...stat.tools, [tool]: (stat.tools?.[tool] ?? 0) + 1 };
+  stat.tools ??= {};
+  stat.tools[tool] = (stat.tools[tool] ?? 0) + 1;
+  if (stat.role === 'orchestrator' && tool === 'bash' && leadCoordination(String((args as { command?: string } | undefined)?.command ?? '')))
+    stat.coordinationBash = (stat.coordinationBash ?? 0) + 1;
 };
 const textOf = (result: unknown) => {
   const content = (result as { content?: { type: string; text?: string }[] } | undefined)?.content;
@@ -155,6 +235,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     const p = row();
     if (!stat || !p) return;
     stat.key = p.key; stat.state = p.state; stat.endedAt = Date.now();
+    if (stat.resumed && !stat.task) stat.task = p.task;
     if (stat.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed);
     try { mkdir(statsDir); writeJson(file()!, stat); } catch { /* statistics never block the team */ }
   };
@@ -169,17 +250,12 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     // A resumed member reopens its session: keep counting on the same record.
     const previous = readJson<RunStat>(file()!);
     stat = previous ? { ...previous, resumed: true } : blank;
+    if (isRevivalNotice(stat.task)) { delete stat.brief; delete stat.task; }
   });
   pi.on('before_agent_start', event => {
     if (!stat) return;
-    const found = listedSkills(event.systemPrompt);
-    listed = found.skills;
-    stat.skills.listed = [...new Set([...stat.skills.listed, ...listed.map(s => s.name)])];
-    stat.skills.listedChars = Math.max(stat.skills.listedChars, found.chars);
-    if (!stat.task && event.messageType === 'user') {
-      stat.task = event.prompt.replace(/\s+/g, ' ').trim().slice(0, 240);
-      if (stat.role !== 'orchestrator') stat.brief = briefCheck(event.prompt);
-    }
+    listed = recordListedSkills(stat, event.systemPrompt);
+    if (event.messageType === 'user') recordBrief(stat, event.prompt);
   });
   pi.on('turn_end', event => {
     if (!stat || event.message.role !== 'assistant') return;
@@ -264,13 +340,14 @@ export function statsReport(stats: RunStat[], only?: string) {
     lines.push('', `${role}: ${runs.length} runs (${Object.entries(states).map(([s, n]) => `${n} ${s}`).join(', ')}) · avg ${Math.round(avg(runs.map(r => r.turns)))} turns · max context ${k(avg(runs.map(r => r.maxContext)))} · cache read ${k(avg(runs.map(r => r.tokens.cacheRead)))} · $${avg(runs.map(r => r.cost)).toFixed(2)}/run · skill list ${k(avg(runs.map(r => r.skills.listedChars)))} chars${role === 'orchestrator' && runs.some(r => r.tools) ? ` · direct work ${Math.round(avg(runs.filter(r => r.tools).map(directCount)))}/run` : ''}`);
     const listed = uses.filter(u => u.listed).sort((a, b) => b.read / b.listed - a.read / a.listed || a.name.localeCompare(b.name));
     const read = listed.filter(u => u.read);
-    const unread = listed.filter(u => !u.read).map(u => u.name);
+    const core = new Set(runs.flatMap(r => r.skills.core ?? []));
+    const unread = listed.filter(u => !u.read && !core.has(u.name)).map(u => u.name);
     if (read.length) lines.push(`  read (runs read/listed): ${read.map(u => `${u.name} ${u.read}/${u.listed}`).join(', ')}`);
     if (unread.length) lines.push(`  never read: ${unread.length} of ${listed.length} listed skills (${unread.slice(0, 6).join(', ')}${unread.length > 6 ? ', …' : ''})`);
-    const retire = listed.filter(u => u.listed >= MIN_RUNS && u.read === 0).map(u => u.name);
+    const retire = listed.filter(u => u.listed >= MIN_RUNS && u.read === 0 && !core.has(u.name)).map(u => u.name);
     const adopted = listed.filter(u => u.listed >= MIN_RUNS && u.read / u.listed >= 0.5).map(u => u.name);
     const assign = uses.filter(u => u.unlisted > 0).map(u => `${u.name} (${u.unlisted} runs, ${k(u.readChars / Math.max(1, u.read))} chars)`);
-    const briefed = runs.filter(r => r.brief);
+    const briefed = runs.filter(recordedBrief);
     const formed = briefed.filter(r => inForm(r.brief));
     const gaps = formed.flatMap(r => r.brief!.missing).reduce<Record<string, number>>((m, h) => (m[h] = (m[h] ?? 0) + 1, m), {});
     if (briefed.length) lines.push(`  briefs in the standard form: ${formed.length}/${briefed.length}${Object.keys(gaps).length ? `; missing ${Object.entries(gaps).map(([h, n]) => `${h} ${n}/${formed.length}`).join(', ')}` : ''}`);
@@ -301,14 +378,10 @@ function fromSession(team: Team, p: Participant): RunStat | undefined {
     const m = e.message;
     if (m.role === 'system') {
       const prompt = typeof m.content === 'string' && m.content ? m.content : Object.values(m.sections ?? {}).join('\n');
-      const found = listedSkills(prompt);
-      listed = found.skills;
-      stat.skills.listed = [...new Set([...stat.skills.listed, ...listed.map(s => s.name)])];
-      stat.skills.listedChars = Math.max(stat.skills.listedChars, found.chars);
-    } else if (m.role === 'user' && !stat.task) {
-      const text = typeof m.content === 'string' ? m.content : (m.content ?? []).map((c: any) => c.text ?? '').join(' ');
-      stat.task = text.replace(/\s+/g, ' ').trim().slice(0, 240);
-      if (p.role !== 'orchestrator') stat.brief = briefCheck(text);
+      listed = recordListedSkills(stat, prompt);
+    } else if (m.role === 'user') {
+      const text = typeof m.content === 'string' ? m.content : (m.content ?? []).map((c: any) => c.text ?? '').join('\n');
+      recordBrief(stat, text);
     } else if (m.role === 'assistant' && m.usage) {
       const u = m.usage;
       stat.turns++;
@@ -328,6 +401,7 @@ function fromSession(team: Team, p: Participant): RunStat | undefined {
       recordAccess(stat, read.access, read.turn, (m.content ?? []).reduce((n: number, c: any) => n + (c.text?.length ?? 0), 0));
     }
   }
+  if (stat.resumed && !stat.task && !isRevivalNotice(p.task)) stat.task = p.task;
   if (p.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed);
   return stat.turns ? stat : undefined;
 }
@@ -377,17 +451,18 @@ export function retroReport(teamId: string, all = loadStats()) {
     `${runs.length} runs · $${total.toFixed(2)} · ${runs.reduce((n, r) => n + r.turns, 0)} turns · cache read ${k(runs.reduce((n, r) => n + r.tokens.cacheRead, 0))}`, '', '## Runs'];
   for (const r of [...runs].sort((a, b) => a.startedAt - b.startedAt)) {
     const read = [...new Set(r.skills.read.map(x => x.name))];
-    const unread = r.skills.listed.filter(n => !read.includes(n)).length;
+    const unread = r.skills.listed.filter(n => !read.includes(n) && !r.skills.core?.includes(n)).length;
+    const brief = recordedBrief(r);
     // Skills the run only ever read in part: the rest of the file, and what it points to, went unseen.
     const partly = read.filter(n => r.skills.read.filter(x => x.name === n).every(x => x.partial));
     // A signal to check, not a verdict: the report may name a skill to say it did not apply.
-    const unbacked = (r.report?.skills ?? []).filter(n => !r.skills.read.some(x => x.name === n && !x.partial));
+    const unbacked = (r.report?.skills ?? []).filter(n => !r.skills.core?.includes(n) && !r.skills.read.some(x => x.name === n && !x.partial));
     // Skills read whole whose folder holds documents, none of which the run opened whole. A signal:
     // SKILL.md decides which documents a task needs, and some tasks need none.
     const undocumented = read.filter(n => !partly.includes(n) && !(r.skills.docs ?? []).some(d => d.name === n && !d.partial))
       .map(n => ({ n, docs: Math.max(0, ...r.skills.read.filter(x => x.name === n).map(x => x.docs ?? 0)) })).filter(x => x.docs > 0);
     const flags = [
-      r.brief ? !inForm(r.brief) ? 'brief not in the standard form' : r.brief.missing.length ? `brief missing ${r.brief.missing.join(', ')}` : '' : '',
+      brief ? !inForm(brief) ? 'brief not in the standard form' : brief.missing.length ? `brief missing ${brief.missing.join(', ')}` : '' : '',
       r.report ? silentReport(r.report) ? 'no report' : !formalReport(r.report) ? 'report not in the standard form' : '' : '',
       r.skills.extra?.length ? `looked up unlisted ${r.skills.extra.join(', ')}` : '',
       r.skills.skip ? `declared no skill fits: ${r.skills.skip}` : '',
@@ -403,13 +478,14 @@ export function retroReport(teamId: string, all = loadStats()) {
   for (const role of roles) {
     const mine = runs.filter(r => r.role === role);
     const past = others.filter(r => r.role === role);
-    if (mine.length > 1) notes.push(`${role} ran ${mine.length} times in this team: check whether resuming one member would have avoided rereading (${mine.map(r => k(r.maxContext)).join(', ')} max context).`);
+    if (mine.length > 1) notes.push(role === 'orchestrator' ? `The lead used ${mine.length} sessions in this team.`
+      : `${role} ran ${mine.length} times in this team: check whether resuming one member would have avoided rereading (${mine.map(r => k(r.maxContext)).join(', ')} max context).`);
     if (past.length >= 3) {
       const ratio = avg(mine.map(r => r.cost)) / Math.max(1e-9, avg(past.map(r => r.cost)));
       if (ratio >= 2 || ratio <= 0.5) notes.push(`${role} cost ${ratio.toFixed(1)}x its average over ${past.length} runs in other teams.`);
     }
     const listed = [...new Set(mine.flatMap(r => r.skills.listed))];
-    const never = listed.filter(n => !mine.some(r => r.skills.read.some(x => x.name === n)));
+    const never = listed.filter(n => !mine.some(r => r.skills.core?.includes(n) || r.skills.read.some(x => x.name === n)));
     if (never.length >= 5) notes.push(`${role} carried ${never.length} skills it never read (${never.slice(0, 5).join(', ')}, …): see /team stats ${role} before trimming the role.`);
   }
   // A lead's own reads, searches and commands each re-read its whole context. Small work is its own;
@@ -418,8 +494,8 @@ export function retroReport(teamId: string, all = loadStats()) {
     notes.push(`The lead (${r.key}) ran ${directCount(r)} direct work calls (${directList(r)}) over ${r.turns} turns with up to ${k(r.maxContext)} context: past small work, hand the job to the member whose field fits (or resume one) with what you found so far; builds, tests and long logs always go to a member.`);
   }
   const silent = runs.filter(r => silentReport(r.report));
-  if (silent.length) notes.push(`Ended without a report: ${silent.map(r => `${r.key} (${r.state}${inForm(r.brief) && r.brief!.missing.includes('Limits') ? ', brief had no Limits' : ''})`).join(', ')}.`);
-  const briefed = runs.filter(r => r.brief);
+  if (silent.length) notes.push(`Ended without a report: ${silent.map(r => `${r.key} (${r.state}${inForm(recordedBrief(r)) && r.brief!.missing.includes('Limits') ? ', brief had no Limits' : ''})`).join(', ')}.`);
+  const briefed = runs.filter(recordedBrief);
   const outside = briefed.filter(r => !inForm(r.brief));
   if (outside.length) notes.push(`${outside.length} of ${briefed.length} briefs were not in the standard form.`);
   const gaps = [...new Set(briefed.filter(r => inForm(r.brief)).flatMap(r => r.brief!.missing))];
