@@ -151,6 +151,7 @@ export function pidLive(pid: number) {
   try { process.kill(pid, 0); return true; }
   catch (e) { if (errorCode(e) === 'ESRCH') return false; throw e; }
 }
+export class RegistryLockBusy extends Error {}
 const lockDelay = new Int32Array(new SharedArrayBuffer(4));
 // Synchronous, short critical sections only. The owner is written before publishing the lock.
 export function locked<T>(path: string, fn: () => T, retries = 50): T {
@@ -163,9 +164,9 @@ export function locked<T>(path: string, fn: () => T, retries = 50): T {
       catch (e) {
         if (errorCode(e) !== 'EEXIST') throw e;
         if (attempt === retries) {
-          const pid = Number(readText(path));
+          const pid = retries ? Number(readText(path)) : 0;
           const remedy = pid && !pidLive(pid) ? ' The owner is gone; remove this stale lock after checking that no related Pi session is active.' : '';
-          throw new Error(`Registry lock busy: ${path}.${remedy}`);
+          throw new RegistryLockBusy(`Registry lock busy: ${path}.${remedy}`);
         }
         Atomics.wait(lockDelay, 0, 0, 10);
       }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { canPruneMainTeam, mainLeadLive, mainTeamId, processIdentity } from './main-team.ts';
 import { hasParticipantRow } from './subagents.ts';
 import { mainHistory } from './main-board.ts';
+import { occupiedSlots, reservationActive } from './main.ts';
 import { namePattern, ownTeam, teamScope, type Participant, type Team } from './registry.ts';
 
 const session = '01234567-89ab-7def-8abc-0123456789ab';
@@ -82,4 +83,23 @@ test('main Messages matches stored foreground reports and background notices to 
     ['Background', 'Brief for pi-team.scout', 'done', 'Finished scout.'],
     ['Foreground', 'Brief for pi-team.task', 'done', 'Finished task.'],
   ]);
+});
+
+test('completed children release their slots in an otherwise active async run', () => {
+  const row = (i: number, state: Participant['state'], runId = 'sample') => ({ role: 'task', key: `task-${i}`, state,
+    pid: state === 'working' ? process.pid : 0, sessionFile: `/sessions/${runId}/run-${i}/session.jsonl` });
+  const launched = { runId: 'sample', counts: new Map([['task', 3]]) };
+  assert.equal(occupiedSlots('task', [], [launched]), 3);
+  assert.equal(occupiedSlots('task', [row(0, 'done'), row(1, 'working')], [launched]), 2);
+  assert.equal(occupiedSlots('task', [row(0, 'done'), row(1, 'working'), row(2, 'failed')], [launched]), 1);
+  assert.equal(occupiedSlots('task', [row(1, 'done', 'other')], [launched]), 3);
+});
+
+test('dead local runners release reservations even when status still says running', () => {
+  assert.equal(reservationActive({ status: 'running', pid: 12 }, () => false), false);
+  assert.equal(reservationActive({ status: 'running', pid: 12 }, pid => pid === 12), true);
+  assert.equal(reservationActive({ status: 'complete', pid: 12 }, () => true), false);
+  assert.equal(reservationActive({ status: 'running', pid: 12, bootId: 'old' }, () => true, { bootId: 'new' }), false);
+  assert.equal(reservationActive({ status: 'running', pid: 12, pidNamespaceScope: 'other' }, () => false, { pidNamespaceScope: 'local' }), true);
+  assert.equal(reservationActive({ status: 'queued' }, () => false), true);
 });

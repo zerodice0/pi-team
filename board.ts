@@ -8,6 +8,7 @@ import { clipText, getLead, git, goalDetail, isLive, leadState, ledger, mailLabe
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
 import { subagentFeed } from './subagents.ts';
+import { maskSecrets } from './step.ts';
 
 // Surfaces show the title; the ID, preset and alias appear only where an address is needed (board).
 export const teamLabel = (t: Team) => `${teamIcon(t)} ${teamTitle(t)}`;
@@ -139,7 +140,7 @@ function roster(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): 
   const recent = d.sent.slice(-5);
   if (recent.length) {
     lines.push(blank, { left: [['  '], ['RECENT MESSAGES', 'dim']] });
-    for (const e of recent) lines.push({ left: [['  '], [`${label(e.from)} → ${label(e.to)}`, 'name'], ['  '], [oneLine(e.subject ?? e.body ?? ''), 'label']], right: [[clock(e.at), 'label']] });
+    for (const e of recent) lines.push({ left: [['  '], [`${label(e.from)} → ${label(e.to)}`, 'name'], ['  '], [oneLine(maskSecrets(e.subject ?? e.body ?? '')), 'label']], right: [[clock(e.at), 'label']] });
   }
   return lines;
 }
@@ -151,8 +152,8 @@ function messages(d: Info, inner: number, label: ReturnType<typeof mailLabeler>)
     for (const [i, { message: e, state }] of group.entries()) {
       const indent = i ? '      ' : '  ';
       const [word, tone] = delivery[state] ?? [state, 'label'];
-      lines.push({ left: [[indent], [`${label(e.from)} → ${label(e.to)}`, 'name', true], ...(e.subject ? [['  '], [oneLine(e.subject), 'name']] as Segment[] : [])], right: [[word, tone], [`  ${clock(e.at)}`, 'label']] });
-      for (const text of wrap(oneLine(e.body ?? ''), inner - indent.length - 2, 3)) lines.push({ left: [[`${indent}  `], [text, 'label']] });
+      lines.push({ left: [[indent], [`${label(e.from)} → ${label(e.to)}`, 'name', true], ...(e.subject ? [['  '], [oneLine(maskSecrets(e.subject)), 'name']] as Segment[] : [])], right: [[word, tone], [`  ${clock(e.at)}`, 'label']] });
+      for (const text of wrap(oneLine(maskSecrets(e.body ?? '')), inner - indent.length - 2, 3)) lines.push({ left: [[`${indent}  `], [text, 'label']] });
     }
   }
   return lines.length ? lines : [{ left: [['  '], ['No messages yet.', 'label']] }];
@@ -161,7 +162,7 @@ function messages(d: Info, inner: number, label: ReturnType<typeof mailLabeler>)
 function summary(d: Info, inner: number): Line[] {
   const text = findSummary(d.team.id);
   if (!text) return [{ left: [['  '], ['No summary yet. The lead writes one with team_report.', 'label']] }];
-  return text.replace(/\r/g, '').split('\n').flatMap(raw => {
+  return maskSecrets(text).replace(/\r/g, '').split('\n').flatMap(raw => {
     const line = raw.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ').replace(/\t/g, '  ');
     const heading = /^#{1,6}\s+(.*)$/.exec(line);
     if (heading) return [{ left: [['  '], [heading[1], 'title', true]] }];

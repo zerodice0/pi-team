@@ -27,7 +27,9 @@ export function processIdentity(pid: number) {
   if (process.platform === 'linux') {
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (fields[0] === 'Z') return undefined;
+      const start = fields[19];
       const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
       if (start && boot) return `${boot}:${start}`;
     } catch { /* Use ps if procfs is unavailable. */ }

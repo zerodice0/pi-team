@@ -3,12 +3,13 @@ import { Type } from 'typebox';
 import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
 import { join } from 'node:path';
-import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, readJson, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
+import { mainLeadLive } from './main-team.ts';
+import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
 
 export type Address = { team: string; key: string };
 interface Message {
   v: 1; id: string; team: string; from: string; to: string; replyTo?: string; subject?: string;
-  body: string; refs?: string[]; hops: number; sentAt: number; mainLeads?: string[];
+  body: string; refs?: string[]; hops: number; sentAt: number; mainLeads?: string[]; listener?: string;
 }
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 function ulid(at: number) {
@@ -21,6 +22,14 @@ const idPattern = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const mailbox = (team: string, key: string) => join(teamDir(team), 'inbox', key);
 const address = (a?: Address) => a ? `${a.key}@${a.team}` : 'main';
 const senderTeam = (m: Message) => m.from.includes('@') ? m.from.split('@')[1] : undefined;
+export function fromMainSession(mail: { from?: string; mainLeads?: readonly string[] }, lookup = getTeam) {
+  if (mail.from === 'main') return true;
+  if (!mail.from?.startsWith('lead@')) return false;
+  const id = mail.from.slice(5);
+  if (!namePattern.test(id)) return false;
+  if (mail.mainLeads?.includes(id)) return true;
+  try { return lookup(id)?.kind === 'main'; } catch { return false; }
+}
 function transition(m: Message, event: LedgerEntry['event'], reason?: string) {
   const { id, from, to, replyTo, subject, body } = m;
   const entry = { event, at: Date.now(), id, from, to, replyTo, subject, body: event === 'sent' ? body : undefined, reason, mainLeads: m.mainLeads };
@@ -59,16 +68,45 @@ function storedMessages(owner: Address) {
 function history(team: string) {
   const events = ledger(team);
   const states = new Map<string, LedgerEntry>();
-  for (const event of events) if (event.id) states.set(event.id, event);
-  return { events, states };
+  const delivered = new Set<string>();
+  for (const event of events) if (event.id) {
+    if (event.event === 'delivered') {
+      delivered.add(event.id);
+      const old = states.get(event.id)?.event;
+      if (old === 'closed' || old === 'replied') continue;
+    }
+    states.set(event.id, event);
+  }
+  return { events, states, delivered };
+}
+const MAIN_WINDOW_MS = 24 * 60 * 60_000;
+export function teamMailCount(events: readonly Pick<LedgerEntry, 'event' | 'at'>[], main: boolean, now: number) {
+  return events.filter(e => e.event === 'sent' && (!main || e.at > now - MAIN_WINDOW_MS)).length;
+}
+interface MainListener { token: string; pid: number; startedAt: number }
+const mailLock = join(root, '.mail.lock');
+const listenerPath = (team: string, lead: Pick<Participant, 'pid' | 'startedAt'>) =>
+  join(teamDir(team), 'inbox', `.lead-listener-${lead.pid}-${lead.startedAt}.json`);
+function listenerFor(team: string, session?: string) {
+  const lead = getLead(team);
+  if (!lead || !Number.isSafeInteger(lead.pid) || !Number.isSafeInteger(lead.startedAt) || lead.state === 'stopped') return;
+  const listener = readJson<MainListener>(listenerPath(team, lead));
+  return listener && lead.pid === listener.pid && lead.startedAt === listener.startedAt && mainLeadLive(lead, session) ? listener : undefined;
 }
 export function send(sender: Address | undefined, p: Send) {
   if (!p.body.trim() || Buffer.byteLength(p.body) > 4096) throw new Error('Message body must be 1–4096 UTF-8 bytes.');
   if (p.replyTo && !idPattern.test(p.replyTo)) throw new Error('Invalid replyTo ID.');
-  return locked(join(root, '.mail.lock'), () => {
+  return locked(mailLock, () => {
     if (sender && !getTeam(sender.team)) throw new Error('Your team is closed.');
-    const dest = recipients(sender, p.to);
-    if (!dest.length) throw new Error('There are no recipients.');
+    const targets = recipients(sender, p.to);
+    if (!targets.length) throw new Error('There are no recipients.');
+    const peers = new Map(targets.map(d => [d, getTeam(d.team)]));
+    const listeners = new Map<Address, MainListener | undefined>();
+    for (const [d, team] of peers) if (d.key === 'lead' && team?.kind === 'main') listeners.set(d, listenerFor(d.team, team.session));
+    const offline = (d: Address) => listeners.has(d) && !listeners.get(d);
+    const unavailable = (d: Address) => `Main lead ${address(d)} is not listening; mail was not delivered.`;
+    const dest = targets.filter(d => !offline(d));
+    if (!dest.length) throw new Error(unavailable(targets[0]));
     const src = sender?.team;
     const parent = p.replyTo && sender ? storedMessages(sender).find(m => m.id === p.replyTo) : undefined;
     if (p.replyTo && (!parent || dest.length !== 1 || address(dest[0]) !== parent.from)) throw new Error('Replies must target the original sender of a message in your inbox.');
@@ -87,13 +125,17 @@ export function send(sender: Address | undefined, p: Send) {
       : (readJson<number[]>(mainRate) ?? []).filter(at => at > now - 60_000);
     if (recent.length + dest.length > 20) throw new Error('Sender limit is 20 messages per minute.');
     for (const [team, { events }] of scope) {
-      if (events.filter(e => e.event === 'sent').length + dest.filter(d => team === src || d.team === team).length > 500) throw new Error(`Team ${team} message limit is 500.`);
+      const main = getTeam(team)?.kind === 'main';
+      if (teamMailCount(events, main, now) + dest.filter(d => team === src || d.team === team).length > 500) {
+        throw new Error(`Team ${team} message limit is 500${main ? ' per 24 hours' : ''}.`);
+      }
     }
     if (!sender) writeJson(mainRate, [...recent, ...dest.map(() => now)]);
-    return dest.map(d => {
+    return targets.map(d => {
+      if (offline(d)) return { to: address(d), state: 'undelivered', reason: unavailable(d) };
       const mainLeads = [sender, d].flatMap(a => a?.key === 'lead' && getTeam(a.team)?.kind === 'main' ? [a.team] : []);
       const message: Message = { v: 1, id: ulid(now), team: d.team, from, to: address(d), replyTo: p.replyTo, subject: p.subject, body: p.body,
-        refs: p.refs, hops, sentAt: now, ...(mainLeads.length ? { mainLeads } : {}) };
+        refs: p.refs, hops, sentAt: now, listener: listeners.get(d)?.token, ...(mainLeads.length ? { mainLeads } : {}) };
       transition(message, 'sent');
       if (d.key !== 'lead' && !members(d.team).some(m => m.key === d.key && isLive(m))) {
         transition(message, 'undelivered', 'Member is not live.');
@@ -130,37 +172,93 @@ function deadlock(owner: Address) {
     return true;
   });
 }
-export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | undefined, received?: () => void, ownsInbox?: () => boolean) {
+export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | undefined, available?: () => void, mainLead?: () => Participant | undefined) {
   let drain: (() => void) | undefined;
+  let reconcile: ((aborted: boolean) => void) | undefined;
   let close: (() => void) | undefined;
-  const stop = () => { close?.(); close = drain = undefined; };
+  let lease: MainListener | undefined;
+  let listeningTeam: string | undefined;
+  const stop = () => {
+    const cleanup = close;
+    close = drain = reconcile = undefined;
+    lease = listeningTeam = undefined;
+    cleanup?.();
+  };
   const start = (ctx: ExtensionContext) => {
-    stop();
     const a = getOwner();
+    const lead = mainLead?.();
+    if (a && lease && listeningTeam === a.team && lease.startedAt === lead?.startedAt) return;
+    stop();
     if (!a) return;
     const dir = mailbox(a.team, a.key);
     mkdir(dir);
+    const listener = mainLead ? locked(mailLock, () => {
+      const row = getLead(a.team);
+      if (!row || row.pid !== process.pid || row.startedAt === undefined || row.startedAt !== lead?.startedAt) return;
+      const next = { token: randomBytes(16).toString('hex'), pid: row.pid, startedAt: row.startedAt };
+      const path = listenerPath(a.team, next);
+      writeJson(path, next, false);
+      // Other leases belong to older owners. Their filename cannot name the new lease.
+      const inbox = join(teamDir(a.team), 'inbox');
+      for (const name of names(inbox)) if (/^\.lead-listener-\d+-\d+\.json$/.test(name) && join(inbox, name) !== path) remove(join(inbox, name));
+      return next;
+    }) : undefined;
+    if (mainLead && !listener) return;
+    lease = listener;
+    listeningTeam = a.team;
+    const ownsListener = () => {
+      if (!listener) return true;
+      const row = getLead(a.team);
+      return row?.pid === listener.pid && row.startedAt === listener.startedAt &&
+        readJson<MainListener>(listenerPath(a.team, listener))?.token === listener.token;
+    };
     const seen = new Set<string>();
-    drain = () => {
+    const queued = new Set<string>();
+    const announced = new Set<string>();
+    let settled: boolean | undefined;
+    const scan = () => {
+      if (!ownsListener()) return;
       const pending = names(dir).sort().filter(n => !seen.has(n) && n.endsWith('.json') && idPattern.test(n.slice(0, -5)));
-      if (!pending.length) return;
-      locked(join(root, '.mail.lock'), () => {
-        if (ownsInbox && !ownsInbox()) return;
-        const { states } = history(a.team);
+      if (!pending.length) { settled = undefined; return; }
+      locked(mailLock, () => {
+        if (!ownsListener()) return;
+        // Check entries, not the queue or a message event emitted before Pi persists it. Looking
+        // across the session tree also prevents redelivery after navigating off an entered branch.
+        const entered = new Set(ctx.sessionManager.getEntries().flatMap(e => e.type === 'custom_message' && e.customType === 'pi-team-mail'
+          ? [(e.details as { id?: string } | undefined)?.id] : []));
+        const { states, delivered } = history(a.team);
         for (const filename of pending) {
           const m = readJson<Message>(join(dir, filename));
           if (!m) continue;
-          if (states.get(m.id)?.event === 'sent') {
-            pi.sendMessage({ customType: 'pi-team-mail', content: renderMessage(m), display: true, details: m },
-              ctx.isIdle() && a.key !== 'lead' ? { deliverAs: 'nextTurn' } : { deliverAs: 'steer', triggerTurn: a.key === 'lead' });
+          const state = states.get(m.id)?.event;
+          if (!state || delivered.has(m.id) || state === 'undelivered') { seen.add(filename); continue; }
+          if (entered.has(m.id)) {
             transition(m, 'delivered');
-            received?.();
+            seen.add(filename);
+            queued.delete(m.id);
+            continue;
           }
-          seen.add(filename);
+          if (listener && m.listener !== listener.token) {
+            transition(m, 'undelivered', 'The main lead stopped listening before delivery.');
+            seen.add(filename);
+            continue;
+          }
+          if (state === 'closed') { seen.add(filename); continue; }
+          if (queued.has(m.id) && settled === undefined) continue;
+          const retryAfterAbort = queued.has(m.id) && settled === true;
+          // An abort may have cleared the steer queue. Recover the message without starting a
+          // new turn against the user's intent; it is present when the user next prompts.
+          pi.sendMessage({ customType: 'pi-team-mail', content: renderMessage(m), display: true, details: m },
+            { deliverAs: 'steer', triggerTurn: !retryAfterAbort && (a.key === 'lead' || !ctx.isIdle()) });
+          queued.add(m.id);
+          if (!announced.has(m.id)) { announced.add(m.id); available?.(); }
         }
+        settled = undefined;
       });
     };
-    const safeDrain = () => { try { drain?.(); } catch (e) { if (ctx.hasUI) ctx.ui.notify(String(e), 'warning'); else console.error(e); } };
+    const safeDrain = () => { try { scan(); } catch (e) { if (ctx.hasUI) ctx.ui.notify(String(e), 'warning'); else console.error(e); } };
+    drain = safeDrain;
+    reconcile = aborted => { settled = aborted; safeDrain(); };
     let watcher: ReturnType<typeof watch> | undefined;
     try {
       watcher = watch(dir, { persistent: false }, safeDrain);
@@ -168,8 +266,15 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
     } catch { /* Delivery can still use the fallback timer if filesystem watching is unavailable. */ }
     const timer = setInterval(safeDrain, 1000).unref();
     const initial = setTimeout(safeDrain, 0).unref();
-    close = () => { watcher?.close(); clearInterval(timer); clearTimeout(initial); };
+    close = () => {
+      watcher?.close(); clearInterval(timer); clearTimeout(initial);
+      // Unpublish immediately even if the shared mail lock is busy. A newer process has
+      // a different filename, and pending mail cannot move between listener tokens.
+      if (listener) remove(listenerPath(a.team, listener));
+    };
   };
+  pi.on('turn_end', () => { drain?.(); });
+  pi.on('agent_settled', e => { reconcile?.(e.aborted); });
   pi.on('session_shutdown', stop);
   return { start, stop, drain: () => drain?.() };
 }
@@ -270,7 +375,7 @@ export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | unde
         };
         const abort = () => finish('Wait cancelled.');
         cancelWait = () => finish('Session ended.');
-        waiter = () => { if (lastDelivery > baseline) finish('New team mail delivered.'); };
+        waiter = () => { if (lastDelivery > baseline) finish('New team mail is available.'); };
         const timer = setInterval(() => {
           if (Date.now() >= started + seconds * 1000) return finish('Wait timed out.');
           try {

@@ -2,6 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { visibleWidth, type OverlayOptions, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import { join } from 'node:path';
 import { status, teamLabel } from './board.ts';
+import { fromMainSession } from './mailbox.ts';
+import { maskSecrets } from './step.ts';
 import { activity, clip, divider, edge, fg, glyph, headline, live, modelName, oneLine, row, spin, SPIN_MS, wrap, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
@@ -58,9 +60,10 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   }];
   const goal = wrap(goalDetail(d.team), inner - 2, d.state === 'done' ? 1 : 2);
   lines.push(...goal.map(text => ({ left: [['  '], [text, 'name']] as Segment[] })));
+  const isFollowUp = (e: Info['sent'][number]) => e.to === `lead@${d.team.id}` && fromMainSession(e);
+  const followUp = d.sent.findLast(isFollowUp);
+  if (followUp?.body) lines.push({ left: [['  + ', 'dim'], [oneLine(maskSecrets(followUp.body)), 'label']] });
   if (d.state === 'done' || mode === 'summary') return lines;
-  const followUp = d.sent.filter(e => e.from === 'main' && e.to === `lead@${d.team.id}`).at(-1);
-  if (followUp?.body) lines.push({ left: [['  + ', 'dim'], [oneLine(followUp.body), 'label']] });
   const people: { p: Parameters<typeof memberLine>[0]; state: string }[] = [
     ...(d.lead ? [{ p: { ...d.lead, key: 'lead' }, state: d.state }] : []),
     ...rows.filter(p => live.has(p.state)).map(p => ({ p, state: p.state })),
@@ -80,10 +83,10 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   }), ...tail];
   if (members.length) lines.push(...members);
   else lines.push({ left: [['    '], ['lead has not started yet', 'label']] });
-  const mail = d.sent.filter(e => e.from !== 'main').at(-1);
+  const mail = d.sent.findLast(e => !isFollowUp(e));
   if (mail) {
     const label = mailLabeler(d.events, listedMainIds);
-    lines.push({ left: [['  ✉ ', 'dim'], [`${label(mail.from)} → ${label(mail.to)}`, 'label'], ['  '], [oneLine(mail.subject ?? mail.body ?? ''), 'label']] });
+    lines.push({ left: [['  ✉ ', 'dim'], [`${label(mail.from)} → ${label(mail.to)}`, 'label'], ['  '], [oneLine(maskSecrets(mail.subject ?? mail.body ?? '')), 'label']] });
   }
   return lines;
 }

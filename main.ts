@@ -1,8 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { join } from 'node:path';
-import { readdirSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
-import { getLead, getTeam, hostPreset, isLive, members, readJson, remove, root, setHostPreset, teamDir, writeJson } from './registry.ts';
+import { getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, teamDir, writeJson, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
 import { mainRecord, mainTeamId, pruneMainTeams } from './main-team.ts';
 import { participant } from './participant.ts';
@@ -22,6 +22,35 @@ const overflow = /context(?:[ _-]window| length)|too long|maximum context|prompt
 // says not to delegate unless the user asks. Turning main mode on is that request, so main mode
 // keeps subagent (and the tools pi-subagents declares with it) active.
 const delegationTools = ['subagent', 'subagent_supervisor', 'bg_wait', 'team_peers', 'team_send'];
+
+interface LaunchReservation { counts: Map<string, number>; runId?: string; dir?: string }
+export function occupiedSlots(role: string, rows: readonly Pick<Participant, 'role' | 'sessionFile' | 'key' | 'pid' | 'state'>[],
+  reservations: readonly LaunchReservation[], live = isLive) {
+  const registered = rows.filter(r => r.role === role);
+  return registered.filter(live).length + reservations.reduce((sum, launch) => {
+    const matched = launch.runId ? registered.filter(r => runHasSession(launch.runId!, r.sessionFile)).length : 0;
+    return sum + Math.max(0, (launch.counts.get(role) ?? 0) - matched);
+  }, 0);
+}
+type AsyncRunStatus = { status?: string; pid?: number; bootId?: string; pidNamespaceScope?: string };
+export function reservationActive(status: AsyncRunStatus | undefined, probe: (pid: number) => boolean,
+  local: { bootId?: string; pidNamespaceScope?: string } = {}) {
+  if (!status) return true; // Startup can precede the first readable status file.
+  if (status.status && status.status !== 'running' && status.status !== 'queued') return false;
+  if (status.pidNamespaceScope && status.pidNamespaceScope !== local.pidNamespaceScope) return true;
+  if (status.bootId && local.bootId && status.bootId !== local.bootId) return false;
+  return !status.pid || probe(status.pid);
+}
+const linuxText = (read: () => string) => { try { return read().trim(); } catch { return undefined; } };
+const localRunScope = process.platform === 'linux' ? {
+  pidNamespaceScope: linuxText(() => readlinkSync('/proc/self/ns/pid')),
+  bootId: linuxText(() => readFileSync('/proc/sys/kernel/random/boot_id', 'utf8')),
+} : {};
+const runnerLive = (pid: number) => {
+  if (!pidLive(pid)) return false;
+  const stat = process.platform === 'linux' ? linuxText(() => readFileSync(`/proc/${pid}/stat`, 'utf8')) : undefined;
+  return !stat || stat[stat.lastIndexOf(')') + 2] !== 'Z';
+};
 
 // After the session model's request finally failed, offer the next candidate from models() and wait
 // for the user. Shared by main mode and team leads, which both run on a fixed physical model: an
@@ -76,11 +105,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   let roles: string[] = [];
   const lead = participant(pi, undefined, () => 'orchestrator', true);
   const owner = () => preset ? lead.owner() : undefined;
-  const inbox = mailboxReceiver(pi, owner, undefined, () => {
-    const a = owner();
-    const row = a && getLead(a.team);
-    return !!row && row.pid === process.pid && row.startedAt === lead.row()?.startedAt;
-  });
+  const inbox = mailboxReceiver(pi, owner, undefined, lead.row);
   // Children inherit this, so their routers read this session's overrides (/team effort, /team model).
   let key = '';
   const active = new Map<string, Registration>();
@@ -150,9 +175,8 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     try { remove(scopePath({ main: key })); } catch { /* nothing to drop */ }
     if (preset) pi.appendEntry(entryType, { preset: null });
     preset = undefined;
-    inbox.stop();
-    mailMode(false);
-    lead.stop();
+    try { inbox.stop(); }
+    finally { mailMode(false); lead.stop(); }
   }
   // Offer the next orchestrator candidate after the main model's request finally failed.
   const offerFallback = fallbackOffer(pi, () => preset ? load()[preset]?.orchestrator.models : undefined, 'main model');
@@ -207,9 +231,8 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     ].filter(Boolean).join('\n\n');
   });
   type Launch = { agent?: string; model?: unknown; options?: Launch; tasks?: Launch[]; chain?: (Launch & { parallel?: Launch[] })[] };
-  type Reservation = { counts: Map<string, number>; runId?: string; dir?: string };
-  const launching = new Map<string, Reservation>();
-  const background = new Map<string, Reservation>();
+  const launching = new Map<string, LaunchReservation>();
+  const background = new Map<string, LaunchReservation>();
   pi.on('tool_call', event => {
     if (event.toolName !== 'subagent') return;
     const input = event.input as Launch & { action?: string };
@@ -237,22 +260,17 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
       for (const [role, n] of inGroup) counts.set(role, Math.max(counts.get(role) ?? 0, n));
     }
     if (!counts.size) return;
-    const rows = members(mainTeamId(key)).filter(isLive);
+    const rows = members(mainTeamId(key));
     for (const [id, pending] of background) {
       try {
-        const state = pending.dir && readJson<{ status?: string }>(join(pending.dir, 'status.json'))?.status;
-        if (state && state !== 'running' && state !== 'queued') background.delete(id);
+        const status = pending.dir ? readJson<AsyncRunStatus>(join(pending.dir, 'status.json')) : undefined;
+        if (!reservationActive(status, runnerLive, localRunScope)) background.delete(id);
       } catch { /* Keep the reservation until pi-subagents confirms completion. */ }
     }
     for (const [role, n] of counts) {
       const max = presets[preset]?.[role]?.max;
       if (!max) continue;
-      const registered = rows.filter(r => r.role === role);
-      const pending = [...launching.values(), ...background.values()].reduce((sum, launch) => {
-        const matched = launch.runId ? registered.filter(r => runHasSession(launch.runId!, r.sessionFile)).length : 0;
-        return sum + Math.max(0, (launch.counts.get(role) ?? 0) - matched);
-      }, 0);
-      const running = registered.length + pending;
+      const running = occupiedSlots(role, rows, [...launching.values(), ...background.values()]);
       if (running + n > max) return { block: true, reason: `${role}: ${running} running or starting, limit ${max}; cannot start ${n} more. Wait for a member to finish or choose a different role.` };
     }
     launching.set(event.toolCallId, { counts });

@@ -4,6 +4,7 @@ import { Type } from 'typebox';
 import { effectiveModels, isLevel, parseModel, readOverrides, routeTable } from './overrides.ts';
 import { levels } from './presets.ts';
 import type { Team } from './registry.ts';
+import { fromMainSession } from './mailbox.ts';
 import { applyEffort, applyModel, applyPreset, cacheNote, routeRows, teamTarget, type RouteActor } from './routing.ts';
 
 // The lead's side of /team routes: it shows where each role's requests go and changes a role's model
@@ -21,10 +22,10 @@ const textOf = (content: Content) => typeof content === 'string' ? content : (co
 
 // What the user said to this lead: its user messages and the main session's mail.
 function userWords(ctx: ExtensionContext) {
-  const entries = ctx.sessionManager.getBranch() as { type: string; customType?: string; content?: Content; details?: { from?: string; body?: string }; message?: { role?: string; content?: Content } }[];
+  const entries = ctx.sessionManager.getBranch() as { type: string; customType?: string; content?: Content; details?: { from?: string; body?: string; mainLeads?: string[] }; message?: { role?: string; content?: Content } }[];
   return entries.flatMap(e => {
     if (e.type === 'message' && e.message?.role === 'user') return [textOf(e.message.content)];
-    if (e.type === 'custom_message' && e.customType === 'pi-team-mail' && e.details?.from === 'main') return [e.details.body ?? textOf(e.content)];
+    if (e.type === 'custom_message' && e.customType === 'pi-team-mail' && e.details && fromMainSession(e.details)) return [e.details.body ?? textOf(e.content)];
     return [];
   });
 }

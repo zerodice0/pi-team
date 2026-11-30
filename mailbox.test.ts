@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { mainMailTools, recipients } from './mailbox.ts';
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { fromMainSession, mainMailTools, recipients, teamMailCount } from './mailbox.ts';
 import { mailLabeler, type Team } from './registry.ts';
+import { approvedBy } from './lead-route.ts';
 
 const a = 'm-123456789abc-123456';
 const b = 'm-123456789abd-654321';
@@ -66,4 +67,35 @@ test('loader-first and main-mode-first share one registration and expose only th
     events.get('session_start')!();
     assert.deepEqual(active, ['read']);
   }
+});
+
+test('main sender recognition accepts plain and recorded main leads, not worktree leads or members', () => {
+  const lookup = registry.getTeam;
+  assert.ok(fromMainSession({ from: 'main' }, lookup));
+  assert.ok(fromMainSession({ from: `lead@${a}` }, lookup));
+  assert.ok(fromMainSession({ from: `lead@${a}`, mainLeads: [a] }, () => undefined));
+  assert.ok(!fromMainSession({ from: `task-1@${a}`, mainLeads: [a] }, lookup));
+  assert.ok(!fromMainSession({ from: 'lead@work-a', mainLeads: [a] }, lookup));
+  assert.ok(!fromMainSession({ from: `lead@${a}` }, () => undefined));
+});
+
+test('route approval accepts the quoted main-mode delegation but not the same words from a member', () => {
+  const body = 'Set the task effort to medium for the smoke check.';
+  const withMailFrom = (from: string) => ({ sessionManager: { getBranch: () => [
+    { type: 'custom_message', customType: 'pi-team-mail', details: { from, body, mainLeads: [a] } },
+  ] } }) as unknown as ExtensionContext;
+  assert.ok(approvedBy(withMailFrom(`lead@${a}`), body));
+  assert.ok(approvedBy(withMailFrom('main'), body));
+  assert.ok(!approvedBy(withMailFrom(`task-1@${a}`), body));
+  assert.ok(!approvedBy(withMailFrom('lead@work-a'), body));
+});
+
+test('main team cap counts only sends in the last day; worktree cap still counts all sends', () => {
+  const day = 86_400_000;
+  const now = 2 * day;
+  const old = { event: 'sent' as const, at: now - day };
+  const newMail = { event: 'sent' as const, at: now - day + 1 };
+  const events = [...Array(500).fill(old), newMail, { event: 'delivered' as const, at: now }];
+  assert.equal(teamMailCount(events, true, now), 1);
+  assert.equal(teamMailCount(events, false, now), 501);
 });

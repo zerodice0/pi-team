@@ -458,7 +458,11 @@ export function findSummary(id: string) {
 export function threads(events: LedgerEntry[]) {
   const sent = new Map<string, LedgerEntry>();
   const state = new Map<string, LedgerEntry>();
-  for (const e of events) if (e.id) { if (e.event === 'sent') sent.set(e.id, e); state.set(e.id, e); }
+  for (const e of events) if (e.id) {
+    if (e.event === 'sent') sent.set(e.id, e);
+    const old = state.get(e.id)?.event;
+    if (e.event !== 'delivered' || (old !== 'closed' && old !== 'replied')) state.set(e.id, e);
+  }
   const groups = new Map<string, { message: LedgerEntry; state: LedgerEntry['event'] }[]>();
   for (const [id, message] of sent) {
     let parent = id;

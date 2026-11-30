@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { diffStat, errorCode, getLead, getTeam, isLive, locked, members, mkdir, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
+import { diffStat, errorCode, getLead, getTeam, isLive, locked, members, mkdir, RegistryLockBusy, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
 import { recordFailure } from './presets.ts';
 import { mainLeadLive, processIdentity } from './main-team.ts';
 import { childTaskText, maskSecrets, pathPreview, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
@@ -83,6 +83,13 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     row.step = active?.step;
     row.stepSince = active?.stepSince;
   };
+  let leadContext: ExtensionContext | undefined;
+  let reportedWriteError = false;
+  const warnWrite = (e: unknown) => {
+    if (reportedWriteError || !leadContext) return;
+    reportedWriteError = true;
+    warn(leadContext, `pi-team: could not write lead status: ${String(e)}`);
+  };
   const ownsLead = (current?: Participant) => !!row && current?.pid === row.pid && current.startedAt === row.startedAt;
   const persist = (inLock = false) => {
     if (!row || !path || !team) return;
@@ -91,10 +98,12 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     const write = () => {
       try { writeJson(file, point, false); } catch (e) { if (errorCode(e) !== 'ENOENT' || getTeam(id)) throw e; }
     };
-    if (lead && team.kind === 'main' && !inLock) {
-      // The last process to claim the lead row wins; earlier writers must not take it back.
-      locked(join(root, `.participants-${id}.lock`), () => { if (ownsLead(getLead(id))) write(); }, 0);
-    } else write();
+    if (inLock || !lead) { write(); return; }
+    try {
+      // The last process to claim the main lead row wins. On contention, the next write carries the state.
+      if (team.kind === 'main') locked(join(root, `.participants-${id}.lock`), () => { if (ownsLead(getLead(id))) write(); }, 0);
+      else write();
+    } catch (e) { if (!(e instanceof RegistryLockBusy)) warnWrite(e); }
   };
   const update = (state: Participant['state']) => {
     if (!row || stopped) return;
@@ -112,7 +121,6 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     try { row.diff = diffStat(team.worktree, team.baseCommit); }
     catch (e) { row.diff = `unavailable: ${String(e)}`; }
   };
-  let reportedHeartbeat = false;
   let reportedTakeover = false;
   const warn = (ctx: ExtensionContext, message: string) => {
     try { if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`); }
@@ -121,6 +129,7 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
   const start = (ctx: ExtensionContext, next: Team, prepare?: () => void) => {
     const partRole = role();
     if (!partRole) return;
+    if (lead) leadContext = ctx;
     const sessionId = ctx.sessionManager.getSessionId();
     const sessionFile = ctx.sessionManager.getSessionFile();
     locked(join(root, `.participants-${next.id}.lock`), () => {
@@ -174,11 +183,7 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     });
     if (lead && !timer) timer = setInterval(() => {
       try { if (row) row.level = pi.getThinkingLevel(); diff(); persist(); }
-      catch (e) {
-        if (reportedHeartbeat) return;
-        reportedHeartbeat = true;
-        warn(ctx, `pi-team: lead heartbeat failed: ${String(e)}`);
-      }
+      catch (e) { warnWrite(e); }
     }, 2_000).unref();
   };
   if (initialTeam) pi.on('session_start', (_event, ctx) => start(ctx, initialTeam));
