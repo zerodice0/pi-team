@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -50,13 +50,16 @@ function parentTaskLabel(parent: string | undefined, child: string | undefined, 
 }
 
 export interface ParticipantRuntime {
+  start(ctx: ExtensionContext, team: Team, prepare?: () => void): void;
   row(): Participant | undefined;
   owner(): { team: string; key: string } | undefined;
   update(state: Participant['state']): void;
   routed(model: string, didFallback: boolean, level?: string): void;
 }
 
-export function participant(pi: ExtensionAPI, team: Team, role: () => string | undefined, lead = false, maxForRole?: (role: string) => number | undefined): ParticipantRuntime {
+export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, role: () => string | undefined, lead = false, maxForRole?: (role: string) => number | undefined): ParticipantRuntime {
+  let team: Team | undefined;
+  let cwd = '';
   let row: Participant | undefined;
   let path: string | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -79,7 +82,7 @@ export function participant(pi: ExtensionAPI, team: Team, role: () => string | u
     row.stepSince = active?.stepSince;
   };
   const persist = () => {
-    if (!row || !path) return;
+    if (!row || !path || !team) return;
     row.at = Date.now();
     try { writeJson(path, row, false); } catch (e) { if (errorCode(e) !== 'ENOENT' || getTeam(team.id)) throw e; }
   };
@@ -95,26 +98,28 @@ export function participant(pi: ExtensionAPI, team: Team, role: () => string | u
     if (row) { row.model = model; row.level = level; row.fallback = didFallback; row.routedAt = Date.now(); persist(); }
   };
   const diff = () => {
-    if (!row || !lead) return;
+    if (!row || !team || !lead || team.kind === 'main') return;
     try { row.diff = diffStat(team.worktree, team.baseCommit); }
     catch (e) { row.diff = `unavailable: ${String(e)}`; }
   };
-  pi.on('session_start', (_event, ctx) => {
+  const start = (ctx: ExtensionContext, next: Team, prepare?: () => void) => {
     const partRole = role();
     if (!partRole) return;
     const sessionId = ctx.sessionManager.getSessionId();
     const sessionFile = ctx.sessionManager.getSessionFile();
-    stopped = false;
-    locked(join(root, `.participants-${team.id}.lock`), () => {
-      if (!getTeam(team.id)) throw new Error(`Team ${team.id} is closed.`);
+    locked(join(root, `.participants-${next.id}.lock`), () => {
+      prepare?.();
+      if (!getTeam(next.id)) throw new Error(`Team ${next.id} is closed.`);
+      if (row?.sessionId === sessionId && team?.id === next.id && !stopped) return;
       let key = 'lead';
       let previous: Participant | undefined;
       if (lead) {
-        const existing = getLead(team.id);
-        if (isLive(existing)) throw new Error(`Team ${team.id} already has a live lead (PID ${existing!.pid}).`);
-        path = join(teamDir(team.id), 'lead.json');
+        const existing = getLead(next.id);
+        if (isLive(existing)) throw new Error(`Team ${next.id} already has a live lead (PID ${existing!.pid}).`);
+        if (next.kind === 'main' && existing?.sessionId === sessionId) previous = existing;
+        path = join(teamDir(next.id), 'lead.json');
       } else {
-        const rows = members(team.id);
+        const rows = members(next.id);
         previous = rows.find(m => m.sessionId === sessionId);
         if (isLive(previous)) throw new Error(`This member session is already running: ${previous!.key}`);
         const max = maxForRole?.(partRole);
@@ -124,28 +129,39 @@ export function participant(pi: ExtensionAPI, team: Team, role: () => string | u
           const n = rows.filter(m => m.role === partRole).reduce((max, m) => Math.max(max, Number(m.key.slice(partRole.length + 1))), 0);
           key = `${partRole}-${n + 1}`;
         }
-        mkdir(join(teamDir(team.id), 'members'));
-        path = join(teamDir(team.id), 'members', `${key}.json`);
+        mkdir(join(teamDir(next.id), 'members'));
+        path = join(teamDir(next.id), 'members', `${key}.json`);
       }
+      team = next;
+      cwd = ctx.cwd;
+      stopped = false;
       const now = Date.now();
       finished = false;
       initialBrief = undefined;
       taskResolved = lead || !!previous?.task;
       row = { key, role: partRole, sessionId, sessionFile, pid: process.pid, at: now, startedAt: now, state: 'idle', tokens: previous?.tokens ?? 0,
-        model: lastModel, level: lastLevel, fallback, task: previous?.task, sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
+        model: lastModel ?? (ctx.model && `${ctx.model.provider}/${ctx.model.id}`), level: lastLevel ?? pi.getThinkingLevel(), fallback,
+        task: previous?.task, sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
       diff(); persist();
     });
-    if (lead) timer = setInterval(() => { diff(); persist(); }, 2_000).unref();
+    if (lead && !timer) timer = setInterval(() => { if (row) row.level = pi.getThinkingLevel(); diff(); persist(); }, 2_000).unref();
+  };
+  if (initialTeam) pi.on('session_start', (_event, ctx) => start(ctx, initialTeam));
+  pi.on('model_select', event => {
+    if (!lead || !row) return;
+    row.model = `${event.model.provider}/${event.model.id}`;
+    row.level = pi.getThinkingLevel();
+    persist();
   });
   pi.on('before_agent_start', e => {
     if (!taskResolved && row && e.messageType === 'user') initialBrief ??= e.prompt;
   });
   pi.on('agent_start', (_e, ctx) => {
     // pi-subagents sets the child session name during before_agent_start, not at session_start.
-    if (!taskResolved && row && initialBrief !== undefined) {
+    if (!taskResolved && row && team && initialBrief !== undefined) {
       const manager = ctx.sessionManager;
-      const agent = `pi-team.${team.preset}-${row.role}`;
-      row.task = sessionTaskLabel(manager.getSessionName(), initialBrief) ?? taskLabel(parentTaskLabel(manager.getHeader()?.parentSession,
+      const agent = team.kind === 'main' ? `pi-team.${row.role}` : `pi-team.${team.preset}-${row.role}`;
+      row.task = sessionTaskLabel(manager.getSessionName(), initialBrief) ?? taskLabel(parentTaskLabel(manager.getHeader()?.parentSession ?? (team.kind === 'main' ? getLead(team.id)?.sessionFile : undefined),
         row.sessionFile, agent, `${agent}.team-${team.id}`, initialBrief), initialBrief);
       taskResolved = true;
       initialBrief = undefined;
@@ -169,12 +185,12 @@ export function participant(pi: ExtensionAPI, team: Team, role: () => string | u
     const stepSince = Date.now();
     const target = e.args?.path ?? e.args?.filePath ?? e.args?.saveDir;
     const active = { tool: maskSecrets(e.toolName), path: typeof target === 'string' ? pathPreview(target).slice(0, 240) : undefined,
-      step: summarizeStep(e.toolName, e.args, team.worktree, process.env.HOME), stepSince };
+      step: summarizeStep(e.toolName, e.args, cwd, process.env.HOME), stepSince };
     activeTools.set(e.toolCallId, active);
     showTool(active);
     if (['write', 'edit', 'bash'].includes(e.toolName)) row.sideEffects = true;
     if ((e.toolName === 'write' || e.toolName === 'edit') && typeof target === 'string') {
-      const file = pathPreview(relative(team.worktree, resolve(team.worktree, target)) || '.');
+      const file = pathPreview(relative(cwd, resolve(cwd, target)) || '.');
       const files = row.changedPaths ??= [];
       if (!files.includes(file)) files.push(file);
     }
@@ -192,13 +208,13 @@ export function participant(pi: ExtensionAPI, team: Team, role: () => string | u
     }
   });
   pi.on('agent_settled', e => {
-    if (!row) return;
+    if (!row || !team) return;
     activeTools.clear();
     showTool();
     if (e.aborted) { update(lead ? 'idle' : 'stopped'); return; }
     if (terminal?.stopReason === 'error') {
       row.error = maskSecrets(terminal.errorMessage ?? 'Provider request failed.');
-      if (!lead && row.model && terminal !== failure) {
+      if (!lead && row.model && terminal !== failure && getTeam(team.id)) {
         recordFailure(team.id, row.key, row.model, row.error, row.sideEffects);
         failure = terminal;
       }
@@ -210,13 +226,14 @@ export function participant(pi: ExtensionAPI, team: Team, role: () => string | u
     }
   });
   pi.on('session_shutdown', () => {
-    clearInterval(timer);
+    clearInterval(timer); timer = undefined;
     if (!row) return;
     activeTools.clear();
     showTool();
     if (row.state === 'done' || row.state === 'failed') { row.pid = 0; persist(); }
     else update('stopped');
     stopped = true;
+    if (!initialTeam) { row = undefined; team = undefined; }
   });
-  return { row: () => row, owner: () => row ? { team: team.id, key: row.key } : undefined, update, routed };
+  return { start, row: () => row, owner: () => row && team ? { team: team.id, key: row.key } : undefined, update, routed };
 }

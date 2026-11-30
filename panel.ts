@@ -1,12 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { visibleWidth, type OverlayOptions, type TuiMouseEvent } from '@earendil-works/pi-tui';
-import { isAbsolute, join, relative, sep } from 'node:path';
-import { realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { status, teamLabel } from './board.ts';
 import { activity, clip, divider, edge, fg, glyph, headline, live, modelName, oneLine, row, short, spin, SPIN_MS, wrap, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
-import { goalDetail, readJson, root, scopedTeams, stepSeconds, writeJson, type Participant } from './registry.ts';
+import { goalDetail, ownTeam, readJson, root, scopedTeams, stepSeconds, worthShowing, writeJson, type Participant } from './registry.ts';
 import { quietAsyncWidget, subagentFeed, subagentLines } from './subagents.ts';
 
 // A non-capturing side panel, so the user can keep typing while teams work.
@@ -48,7 +47,7 @@ function taskLine(p: PanelPerson, inner: number, now: number): Line | undefined 
   const task = p.task ? clip(p.task, inner - indent.length - visibleWidth(detail)) : '';
   return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']] };
 }
-export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'normal' | 'detail' | 'summary' = 'normal'): Line[] {
+export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail'): Line[] {
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   const { state, mark, tone, summary, summaryTone, finished } = headline(d);
   const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished`;
@@ -75,7 +74,7 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'norma
   else if (done.length) tail.push({ left: [['    '], [glyph.done[0], 'good'], [' '], [`${done.length} finished: ${done.map(p => p.key).join(', ')}`, 'label']] });
   const members = [...shown.flatMap(({ p, state }, i) => {
     const line = memberLine(p, state, i + 1, now);
-    const detail = mode === 'detail' && live.has(state) ? taskLine(p, inner, now) : undefined;
+    const detail = live.has(state) ? taskLine(p, inner, now) : undefined;
     return detail ? [line, detail] : [line];
   }), ...tail];
   if (members.length) lines.push(...members);
@@ -113,17 +112,18 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   const clampX = (x: number, cols: number) => Math.min(0, Math.max(-Math.max(0, cols - RIGHT - WIDTH), x));
   const clampY = (y: number, rows: number) => Math.min(maxY(rows), Math.max(0, y));
   const save = () => { try { writeJson(positionFile, { v: 2, offsetX: options.offsetX ?? 0, offsetY: options.offsetY ?? DEFAULT_Y }); } catch { /* position is a convenience */ } };
-  let workspaceTeam = current;
-  const rank = (d: Info) => d.team.id === workspaceTeam ? 0 : d.state === 'done' ? 2 : 1;
-  const teamBlock = (d: Info, inner: number, now: number) =>
-    teamLines(d, inner, now, workspaceTeam === undefined ? 'normal' : d.team.id === workspaceTeam ? 'detail' : 'summary');
+  let session: string | undefined;
+  let hasMainTeam = false;
+  const mine = (d: Info) => ownTeam(d.team, { team: current, session });
+  const rank = (d: Info) => mine(d) ? 0 : d.state === 'done' ? 2 : 1;
+  const teamBlock = (d: Info, inner: number, now: number) => teamLines(d, inner, now, mine(d) ? 'detail' : 'summary');
   // Heartbeats rewrite lead.json and members every two seconds without changing what the panel shows.
   // Ask for a frame only when the drawn content changes; pi still calls render() on every frame it draws.
   let terminalSize: { columns: number; rows: number } = { columns: 0, rows: 0 };
   let drawnWidth = WIDTH;
   let drawn = '';
   // This session's background subagents. A lead's members are already in its team block.
-  const feed = subagentFeed(pi, agent => !!current && agent.endsWith(`.team-${current}`), () => check());
+  const feed = subagentFeed(pi, agent => hasMainTeam && agent.startsWith('pi-team.') || !!current && agent.endsWith(`.team-${current}`), () => check());
   const check = () => {
     const now = Date.now();
     const next = JSON.stringify([loadError, elsewhere, inRepo, data.map(d => teamBlock(d, drawnWidth - 4, now)), subagentLines(feed.data(), drawnWidth - 4)]);
@@ -131,14 +131,10 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   };
   const load = () => {
     try {
-      const scope = scopedTeams(cwd);
-      const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
-      const folder = real(cwd);
-      workspaceTeam = current ?? scope.here.find(team => {
-        const rel = relative(real(team.worktree), folder);
-        return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
-      })?.id;
-      data = scope.here.map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
+      const viewer = { team: current, session };
+      const scope = scopedTeams(cwd, viewer);
+      hasMainTeam = scope.here.some(t => t.kind === 'main' && ownTeam(t, viewer));
+      data = scope.here.filter(worthShowing).map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
       elsewhere = scope.elsewhere.length;
       inRepo = !!scope.repo;
       loadError = undefined;
@@ -149,6 +145,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   const show = (ctx: ExtensionContext) => {
     visible = true;
     cwd = ctx.cwd;
+    session = ctx.sessionManager.getSessionId();
     load();
     feed.start();
     // While the panel is drawn (not when a small terminal hides it), pi-subagents' widget gives way.

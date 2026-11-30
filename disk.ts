@@ -1,7 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { getLead, isLive, readJson, teamDir, teams, writeJson, type Participant, type Team } from './registry.ts';
+import { getLead, isLive, readJson, requireWorktree, teamDir, teams, writeJson, type Participant, type Team } from './registry.ts';
 
 // A team worktree lives for days, and builds pile up in it: one Flutter team held 14 GB of build,
 // ios/DerivedData and .dart_tool. These helpers measure that, list the folders build tools recreate,
@@ -53,6 +53,7 @@ export const cachedUsage = (id: string) => readJson<DiskUsage>(cachePath(id));
 // is older than ten minutes. du over a 20 GB tree takes seconds, so it never runs in the draw path.
 const running = new Set<string>();
 export function diskUsage(team: Team, onUpdate?: () => void): DiskUsage | undefined {
+  if (team.kind === 'main') return undefined;
   const cached = cachedUsage(team.id);
   if ((!cached || Date.now() - cached.at > FRESH_MS) && !running.has(team.id) && exists(team.worktree)) {
     running.add(team.id);
@@ -68,6 +69,7 @@ export function diskUsage(team: Team, onUpdate?: () => void): DiskUsage | undefi
 const exists = (path: string) => { try { lstatSync(path); return true; } catch { return false; } };
 // Measure now, for an explicit command.
 export function measure(team: Team): DiskUsage {
+  requireWorktree(team, 'measure disk use for');
   const rel = candidates(team.worktree);
   const du = (args: string[]) => spawnSync('du', ['-sk', ...args], { encoding: 'utf8', maxBuffer: 16 << 20 }).stdout ?? '';
   const result = usage(team.worktree, rel, du([team.worktree]), rel.length ? du(rel.map(p => join(team.worktree, p))) : '');
@@ -75,6 +77,7 @@ export function measure(team: Team): DiskUsage {
   return result;
 }
 export function removeRebuildable(team: Team, dirs: { path: string }[]) {
+  requireWorktree(team, 'clean');
   for (const d of dirs) {
     const full = join(team.worktree, d.path);
     // The list came from this worktree; refuse anything that would leave it.
@@ -104,5 +107,5 @@ export function ago(ms: number) {
 // Open teams whose lead has been gone longer than a day: the ones that fill disks unnoticed.
 export const STALE_MS = Number(process.env.PI_TEAM_STALE_HOURS ?? 24) * 3_600_000;
 export function staleTeams() {
-  return teams().map(team => ({ team, offline: offlineFor(team) })).filter((t): t is { team: Team; offline: number } => t.offline !== undefined && t.offline >= STALE_MS);
+  return teams().filter(team => team.kind !== 'main').map(team => ({ team, offline: offlineFor(team) })).filter((t): t is { team: Team; offline: number } => t.offline !== undefined && t.offline >= STALE_MS);
 }

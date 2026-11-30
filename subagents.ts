@@ -77,7 +77,7 @@ export function subagentFeed(pi: ExtensionAPI, skip: (agent: string) => boolean,
       const reply = raw as { success?: boolean; data?: StatusData };
       done();
       if (reply.success && reply.data) {
-        const fleet = reply.data.fleet?.entries ?? [];
+        const fleet = (reply.data.fleet?.entries ?? []).filter(e => !skip(e.agent));
         data = {
           rows: rowsOf(reply.data.asyncSnapshot?.runs ?? [], skip, options.workflowSteps), fleet,
           tokens: fleet.reduce((sum, e) => sum + (e.tokens?.total ?? 0), 0),

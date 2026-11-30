@@ -84,15 +84,16 @@ export function diffShort(diff: string) {
 export function headline(d: Info) {
   const working = d.rows.filter(p => p.state === 'working' || p.state === 'waiting').length + d.pending.length;
   const finished = d.rows.filter(p => !live.has(p.state)).length;
-  const state = working && (d.state === 'idle' || d.state === 'working') ? 'working' : d.state;
+  const main = d.team.kind === 'main';
+  const state = working && (main || d.state === 'idle' || d.state === 'working') ? 'working' : d.state;
   const [mark, tone] = glyph[state] ?? ['?', 'label'];
   const summary = d.state === 'done' ? ['done', diffShort(d.diff)].filter(Boolean).join(' · ')
-    : d.state === 'stale' || (d.state === 'stopped' && !working) ? `lead offline ${ago(offlineFor(d.team, d.lead) ?? 0)}`
+    : !main && (d.state === 'stale' || (d.state === 'stopped' && !working)) ? `lead offline ${ago(offlineFor(d.team, d.lead) ?? 0)}`
     : d.state === 'starting' ? 'starting'
     : [working && `${working} working`, finished && `${finished} done`].filter(Boolean).join(' · ') || d.state;
   // A lead gone for a day is how teams end up forgotten with gigabytes of builds: make it stand out.
-  const away = d.state === 'stale' || d.state === 'stopped' ? offlineFor(d.team, d.lead) ?? 0 : 0;
-  const summaryTone: Tone = d.state === 'done' ? 'good' : away >= STALE_MS ? 'crit' : d.state === 'stale' ? 'warn' : 'label';
+  const away = !main && (d.state === 'stale' || d.state === 'stopped') ? offlineFor(d.team, d.lead) ?? 0 : 0;
+  const summaryTone: Tone = d.state === 'done' ? 'good' : away >= STALE_MS ? 'crit' : !main && d.state === 'stale' ? 'warn' : 'label';
   return { state, mark, tone, summary, summaryTone, working, finished };
 }
 

@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { aliasHints, defaultTarget, delegate, readTargets, resolveTarget, showAliases, startNamed, type TeamTargets } from './aliases.ts';
-import { mainBoard } from './main-board.ts';
 import { board, status, widget } from './board.ts';
 import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, roleList, splitGoal, syncHerdrLabel } from './lifecycle.ts';
 import { applyMainCache, cacheNotice, cacheReport, shellCache } from './cache.ts';
@@ -27,7 +26,7 @@ import { routesView } from './routes-view.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { repoSkills, skillCatalog, skillSize } from './skills.ts';
 import { backfillStats, directWork, loadStats, retroAsk, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
-import { errorCode, getLead, getTeam, git, hostPreset, isLive, members, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
+import { errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
 interface Registration { dispose(): void }
 interface RequiredExtensionAPI {
@@ -87,18 +86,21 @@ function watchDirectWork(pi: ExtensionAPI) {
     calls = [];
   });
 }
-function teamStatus(select?: string) {
-  if (!select) return teams().map(t => {
-    const info = status(t);
-    return { id: t.id, preset: t.preset, state: info.state, worktree: t.worktree, branch: t.branch, workspace: t.workspace, diff: info.diff,
-      members: info.rows.length, messages: info.sent.length };
-  });
+function teamStatus(ctx: ExtensionContext, select?: string) {
+  if (!select) {
+    const scope = scopedTeams(ctx.cwd, { session: ctx.sessionManager.getSessionId() });
+    return [...scope.here, ...scope.elsewhere].map(t => {
+      const info = status(t);
+      return { id: t.id, preset: t.preset, state: info.state, worktree: t.worktree, branch: info.team.branch, workspace: t.workspace,
+        diff: t.kind === 'main' ? undefined : info.diff, members: info.rows.length, messages: info.sent.length };
+    });
+  }
   const team = getTeam(select);
-  const summary = findSummary(select);
+  const summary = team?.kind === 'main' ? undefined : findSummary(select);
   if (!team && !summary) throw new Error(`No team or summary found for ${select}.`);
   if (!team) return { summary };
   const info = status(team);
-  return { team, state: info.state, lead: info.lead, members: info.rows, diff: info.diff, messages: info.sent.length, summary };
+  return { team: info.team, state: info.state, lead: info.lead, members: info.rows, diff: team.kind === 'main' ? undefined : info.diff, messages: info.sent.length, summary };
 }
 // Warn when a preset would not run on its first choices here, e.g. mix on a Claude-only host.
 function gapNote(ctx: ExtensionContext, targets: TeamTargets, cwd: string, input?: string) {
@@ -130,7 +132,7 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           parameters: Type.Object({ preset: Type.Optional(Type.String({ description: `Preset or alias. Omit it unless the user named one; the team then uses this host's default preset${hostPreset() ? ` (now ${hostPreset()})` : ''}.` })), title, name, base: Type.Optional(Type.String()), fromDirty: Type.Optional(Type.Boolean()), goal: Type.String(), icon: Type.Optional(Type.String({ description: 'One emoji that identifies the team, if the user asked for one.' })) }),
           async execute(_id, p, _signal, _update, ctx) { const result = startNamed(ctx.cwd, targets, { ...p, preset: p.preset ?? '' }); refresh(); return text(result + gapNote(ctx, targets, cwd, p.preset)); } });
         pi.registerTool({ name: 'team_status', label: 'Team status', description: 'Read active team registry or the selected team summary.', parameters: Type.Object({ team: Type.Optional(Type.String()) }),
-          async execute(_id, p) { return text(JSON.stringify(teamStatus(p.team))); } });
+          async execute(_id, p, _signal, _update, ctx) { return text(JSON.stringify(teamStatus(ctx, p.team))); } });
         pi.registerTool({ name: 'team_send', label: 'Send to team lead', description: 'Send a direct message to an exact lead@<team> address. For assigning work to a named team, use team_delegate instead, even if you know its address.', parameters: sendParams,
           async execute(_id, p) { return text(JSON.stringify(send(undefined, p))); } });
         pi.registerTool({ name: 'team_delegate', label: 'Delegate to a team', description: 'Use this for every request to assign work to a named team, including follow-up assignments. Pass the alias key or natural-language name even if you know an existing team ID. This tool selects the current team or starts one. A bare preset starts a new team. Ask the user before using fromDirty. Relay any lead launch command to the user.',
@@ -145,6 +147,8 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           description: 'Close a team the user asked you to close: archive its record and artifacts/, remove its worktree and delete its branch if merged. The user confirms in a dialog. confirmLead closes while the lead still runs, confirmUnmerged removes the worktree of an unmerged branch (the branch stays), keepWorktree archives the team but keeps the worktree and branch for the repository\'s own cleanup. Only when the user expressly asks; never to tidy up on your own.',
           parameters: Type.Object({ team: Type.String(), confirmLead: Type.Optional(Type.Boolean()), confirmUnmerged: Type.Optional(Type.Boolean()), keepWorktree: Type.Optional(Type.Boolean()) }),
           async execute(_id, p, _signal, _update, ctx) {
+            const target = getTeam(p.team);
+            if (target) requireWorktree(target, 'close');
             if (!ctx.hasUI) throw new Error(`Closing needs the user's confirmation in interactive pi. Ask the user to run /team close ${p.team}.`);
             const flags = [p.confirmLead && '--confirm-lead', p.confirmUnmerged && '--confirm-unmerged', p.keepWorktree && '--keep-worktree'].filter(Boolean).join(' ');
             const who = asker(ctx.cwd);
@@ -231,21 +235,21 @@ function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active:
 // Notes for a session that is not a lead.
 // - A plain `pi` in a team's worktree, or one that resumed the lead's session file, looks like the
 //   lead but runs as a main session: no lead.json, mail, lead prompt or team stats, and its
-//   pi-team.<role> agents are not team members. That is how a restarted lead went unnoticed.
+//   pi-team.<role> agents do not belong to that worktree team. That is how a restarted lead went unnoticed.
 // - On startup, open teams whose lead has been gone for a day, the ones that fill disks unnoticed.
 // The team whose lead session file this is, when that lead is not running.
 export function leadSessionOf(file?: string) {
   if (!file) return undefined;
-  return teams().find(t => { const lead = getLead(t.id); return lead?.sessionFile === file && !(isLive(lead) && lead.state !== 'stopped'); });
+  return teams().filter(t => t.kind !== 'main').find(t => { const lead = getLead(t.id); return lead?.sessionFile === file && !(isLive(lead) && lead.state !== 'stopped'); });
 }
 export function startNotes(ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>, reason: string): [string, 'warning' | 'info'][] {
   const notes: [string, 'warning' | 'info'][] = [];
   const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
   const cwd = real(ctx.cwd);
   const file = ctx.sessionManager.getSessionFile();
-  const all = teams();
+  const all = teams().filter(t => t.kind !== 'main');
   const own = all.find(t => real(t.worktree) === cwd || (file && getLead(t.id)?.sessionFile === file));
-  if (own) notes.push([`pi-team: this session is in team ${own.id}'s ${real(own.worktree) === cwd ? 'worktree' : 'lead session'} but is not running as its lead, so team mail, the lead prompt and team records are off, and pi-team.<role> agents here are not team members. Exit, then run /team resume ${own.id} from the main session.`, 'warning']);
+  if (own) notes.push([`pi-team: this session is in team ${own.id}'s ${real(own.worktree) === cwd ? 'worktree' : 'lead session'} but is not running as its lead, so team mail, the lead prompt and team records are off, and pi-team.<role> agents here do not belong to that worktree team. Exit, then run /team resume ${own.id} from the main session.`, 'warning']);
   if (reason !== 'startup' || own) return notes;
   const stale = staleTeams();
   for (const { team } of stale) diskUsage(team); // refresh sizes in the background for the board
@@ -270,7 +274,7 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
   try {
     if (!words.length) return pick(lead ? leadVerbs : mainVerbs);
     const [verb] = words;
-    const ids = () => teams().map(t => t.id);
+    const ids = () => teams().filter(t => verb === 'stats' || t.kind !== 'main').map(t => t.id);
     const presetNames = () => Object.keys(presetCatalog(cwd).presets);
     if (words.length === 1) {
       if (['close', 'resume', 'collect', 'clean', 'title'].includes(verb) && !(lead && verb !== 'clean')) return pick(ids());
@@ -293,15 +297,15 @@ export default async function piTeam(pi: ExtensionAPI) {
   if (mode && mode !== 'lead') throw new Error(`Unsupported PI_TEAM_ROLE: ${mode}`);
   const id = mode ? process.env.PI_TEAM_ID : undefined;
   const team = id ? getTeam(id) : undefined;
+  if (team) requireWorktree(team, 'launch a worktree lead for');
   if (mode && !team) throw new Error(`No registered team for PI_TEAM_ID=${id ?? ''}.`);
   const cwd = team?.worktree ?? process.cwd();
   const configCwd = team ? cwd : (() => { try { return git(cwd, ['rev-parse', '--show-toplevel']); } catch { return cwd; } })();
   const presets = readPresets(configCwd, team?.id);
   const targets = team ? undefined : readTargets(configCwd, presets);
-  const refresh = widget(pi, { mainPreset: () => main?.preset(), onClick: ctx => panel.toggle(ctx) });
+  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), onClick: ctx => panel.toggle(ctx) });
   const panel = teamPanel(pi, team?.id);
   const main = targets ? mainMode(pi, () => readPresets(configCwd), configCwd) : undefined;
-  const sessionBoard = team ? undefined : mainBoard(pi, () => main?.preset());
   // Main mode restores its preset in its own session_start, which runs before this one.
   if (main) pi.on('session_start', () => refresh());
   if (targets) {
@@ -448,7 +452,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (verb === 'board') {
         // In a lead, a reply to its own team is the user's next message to it: steer a running turn.
         const own = team ? (body: string) => { if (ctx.isIdle()) pi.sendUserMessage(body); else pi.sendUserMessage(body, { deliverAs: 'steer' }); } : undefined;
-        try { await board(ctx, team?.id, state?.owner(), own, sessionBoard); } finally { refresh(); }
+        try { await board(ctx, team?.id, state?.owner(), own); } finally { refresh(); }
         return;
       }
       if (verb === 'panel') return panel.command(args.trim(), ctx);
@@ -474,7 +478,7 @@ export default async function piTeam(pi: ExtensionAPI) {
           const list = (): RouteTarget[] => {
             if (team) return [teamTarget(team.id, true)];
             const own = main?.target(configCwd);
-            const ids = teams().map(t => t.id).sort((a, b) => Number(b === want) - Number(a === want));
+            const ids = teams().filter(t => t.kind !== 'main').map(t => t.id).sort((a, b) => Number(b === want) - Number(a === want));
             return [...(own && !want ? [{ ...own, current: main!.current(ctx) }] : []), ...ids.map(id => teamTarget(id)), ...(own && want ? [{ ...own, current: main!.current(ctx) }] : [])];
           };
           await routesView(pi, ctx, list, leadLevelRef);
@@ -522,7 +526,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         if (!id || /\s/.test(id)) throw new Error('Usage: /team resume <team>');
         const output = resumeLead(id); refresh(); return show(ctx, output);
       }
-      if (verb === 'cache' && !args.trim()) return show(ctx, cacheReport(ctx.sessionManager.getSessionFile(), team ? [team] : scopedTeams(ctx.cwd).here));
+      if (verb === 'cache' && !args.trim()) return show(ctx, cacheReport(ctx.sessionManager.getSessionFile(), team ? [team] : scopedTeams(ctx.cwd, { session: ctx.sessionManager.getSessionId() }).here));
       if (verb === 'clean') {
         const words = args.split(/\s+/).filter(Boolean);
         const yes = words.includes('--yes');
@@ -530,6 +534,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         if (!id || words.filter(w => w !== '--yes').length > 1) throw new Error('Usage: /team clean <team> [--yes]');
         const target = getTeam(id);
         if (!target) throw new Error(`Unknown team: ${id}`);
+        requireWorktree(target, 'clean');
         // A running member may be in the middle of a build that writes to these folders.
         const busy = members(id).filter(m => isLive(m) && m.state === 'working');
         if (busy.length) throw new Error(`Members are working (${busy.map(m => m.key).join(', ')}); clean after they finish.`);

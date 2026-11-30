@@ -2,7 +2,9 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { join } from 'node:path';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
-import { hostPreset, remove, root, setHostPreset } from './registry.ts';
+import { getLead, getTeam, hostPreset, isLive, remove, root, setHostPreset, teamDir, writeJson } from './registry.ts';
+import { mainRecord, pruneMainTeams } from './main-team.ts';
+import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
 import { routingGuide } from './lifecycle.ts';
@@ -70,6 +72,7 @@ function pruneOverrides() {
 export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
   let preset: string | undefined;
   let roles: string[] = [];
+  const lead = participant(pi, undefined, () => 'orchestrator', true);
   // Children inherit this, so their routers read this session's overrides (/team effort, /team model).
   let key = '';
   const active = new Map<string, Registration>();
@@ -96,6 +99,20 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
     if (!presets[name]) throw unknownPreset(cwd, name);
     return presets;
   };
+  function activate(presets: Presets, name: string, ctx: ExtensionContext) {
+    register(presets, name);
+    try {
+      const team = mainRecord(key, ctx.cwd, name);
+      lead.start(ctx, team, () => {
+        const existing = getTeam(team.id);
+        if (existing && (existing.kind !== 'main' || existing.session !== key)) throw new Error(`Team ID ${team.id} is already in use.`);
+        const priorLead = getLead(team.id);
+        if (isLive(priorLead) && priorLead!.pid !== process.pid) throw new Error(`Team ${team.id} already has a live lead (PID ${priorLead!.pid}).`);
+        writeJson(join(teamDir(team.id), 'team.json'), { ...team, createdAt: existing?.createdAt ?? team.createdAt });
+      });
+      preset = name;
+    } catch (e) { unregister(); preset = undefined; throw e; }
+  }
   async function use(name: string, ctx: ExtensionContext) {
     const presets = presetOf(name);
     const ready = candidates(presets[name].orchestrator.models, ctx.modelRegistry);
@@ -104,8 +121,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
     if (!pick) throw new Error(`No signed-in orchestrator candidate in ${name}: ${presets[name].orchestrator.models.join(', ')}.`);
     if (!await pi.setModel(pick.model)) throw new Error(`Cannot switch to ${pick.key}: no credentials.`);
     pi.setThinkingLevel(pick.level);
-    register(presets, name);
-    preset = name;
+    activate(presets, name, ctx);
     pi.appendEntry(entryType, { preset: name });
     const gaps = authGaps(presets[name], ctx.modelRegistry);
     return [`Main mode ${name}: ${pick.key}:${pick.level}${pick.index ? ' (first choice unavailable)' : ''}. Delegate with pi-team.<role>.`,
@@ -138,14 +154,15 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
     }
     const notify = (message: string, kind: 'info' | 'warning') => { if (ctx.hasUI) ctx.ui.notify(message, kind); else process.stderr.write(`${message}\n`); };
     try {
-      if (saved) { register(presetOf(saved), saved); preset = saved; return; } // the session restores its own model
+      pruneMainTeams(key);
+      if (saved) { activate(presetOf(saved), saved, ctx); return; } // the session restores its own model
       if (saved === null || (event.reason !== 'startup' && event.reason !== 'new')) return;
       const host = hostPreset();
       if (!host || process.argv.some(a => a === '--model' || a.startsWith('--model='))) return;
       notify(await use(host, ctx), 'info');
     } catch (e) { notify(`pi-team main mode: ${e instanceof Error ? e.message : String(e)}`, 'warning'); }
   });
-  pi.on('session_shutdown', unregister);
+  pi.on('session_shutdown', () => { unregister(); preset = undefined; });
   pi.on('agent_settled', (_event, ctx) => {
     if (preset && ctx.hasUI) void offerFallback(ctx).catch(e => ctx.ui.notify(`pi-team: ${String(e)}`, 'warning'));
   });

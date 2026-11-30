@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { start, type Start } from './lifecycle.ts';
 import { send } from './mailbox.ts';
-import { checkIcon, getLead, hostPreset, isLive, leadState, locked, namePattern, readJson, root, teams, type Team } from './registry.ts';
+import { checkIcon, getLead, getTeam, hostPreset, isLive, leadState, locked, namePattern, readJson, root, teams, type Team } from './registry.ts';
 import type { Presets } from './presets.ts';
 
 interface Alias { preset: string; names: string[]; description: string; base?: string; icon?: string }
@@ -66,7 +66,7 @@ export function aliasHints(targets: TeamTargets) {
 function currentTeams() {
   const current = new Map<string, Team>();
   for (const team of teams()) {
-    if (!team.alias) continue;
+    if (team.kind === 'main' || !team.alias) continue;
     const prior = current.get(team.alias);
     if (!prior || team.createdAt >= prior.createdAt) current.set(team.alias, team);
   }
@@ -96,6 +96,8 @@ export function startNamed(cwd: string, targets: TeamTargets, params: Start) {
   return start(cwd, { ...params, preset, base: params.base ?? alias?.base }, alias);
 }
 export function delegate(cwd: string, targets: TeamTargets, input: string, task: string, fromDirty = false, label: { title?: string; name?: string } = {}) {
+  const id = input.trim().toLowerCase();
+  if (namePattern.test(id) && getTeam(id)?.kind === 'main') throw new Error('A main team only takes delegations from its own session through subagent.');
   const { preset, alias } = resolveTarget(targets, input);
   if (!alias) return start(cwd, { preset, goal: task, fromDirty, title: label.title, name: label.name });
   return locked(join(root, `.alias-${alias.key}.lock`), () => {

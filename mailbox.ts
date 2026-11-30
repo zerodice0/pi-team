@@ -32,8 +32,10 @@ function recipients(sender: Address | undefined, to: string): Address[] {
   if (!sender || (sender.key === 'lead' && to.startsWith('lead@'))) {
     if (!to.startsWith('lead@')) throw new Error('The main session can only send to lead@<team>.');
     const dest = to.slice(5);
-    if (dest === '*' && sender) return teams().filter(t => t.id !== sender.team).map(t => ({ key: 'lead', team: t.id }));
-    if (!getTeam(dest) || dest === sender?.team) throw new Error(`No other team lead at ${to}.`);
+    if (dest === '*' && sender) return teams().filter(t => t.kind !== 'main' && t.id !== sender.team).map(t => ({ key: 'lead', team: t.id }));
+    const team = getTeam(dest);
+    if (team?.kind === 'main') throw new Error(`Main team ${dest} has no mailbox.`);
+    if (!team || dest === sender?.team) throw new Error(`No other team lead at ${to}.`);
     return [{ key: 'lead', team: dest }];
   }
   if (!sender || to.includes('@') || (sender.key === 'lead' && (to === 'lead' || to === '*'))) {
@@ -187,7 +189,7 @@ export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | unde
       const rows = members(a.team);
       return text(JSON.stringify({ self: a.key, team: a.team, lead: lead ? brief(lead) : 'not registered', live: rows.filter(isLive).map(brief),
         finished: rows.filter(m => !isLive(m)).map(identity),
-        ...(a.key === 'lead' ? { otherLeads: teams().filter(t => t.id !== a.team).map(t => address({ team: t.id, key: 'lead' })) } : {}) }));
+        ...(a.key === 'lead' ? { otherLeads: teams().filter(t => t.kind !== 'main' && t.id !== a.team).map(t => address({ team: t.id, key: 'lead' })) } : {}) }));
     } });
   pi.registerTool({ name: 'team_send', label: 'Send team message', description: 'Send to a peer address. Use replyTo with the received message ID for a threaded reply.', parameters: sendParams,
     async execute(_id, p) { return text(JSON.stringify(send(owner(), p))); } });

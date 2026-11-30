@@ -14,6 +14,7 @@ export function teamDir(team: string) {
 }
 export interface Team {
   id: string; preset: string; repo: string; worktree: string; branch: string; base: string; baseCommit: string;
+  kind?: 'main'; session?: string;
   baseBranch?: string; goal: string; createdAt: number; workspace?: string; pane?: string;
   /** Primary Herdr workspace that `herdr worktree create` opened for this repository on pi-team's behalf. */
   hostWorkspace?: string;
@@ -65,7 +66,8 @@ export function goalParts(goal: string) {
   // first is the title candidate (no closing period); sentence keeps it for showing the goal itself.
   return { first: first.replace(/[.。]$/u, ''), sentence: first, rest: [line, ...lines.slice(1)].filter(Boolean).join(' ') };
 }
-export const teamTitle = (t: Team) => t.title || clipText(goalParts(t.goal).first, TITLE_MAX) || t.id;
+export const teamTitle = (t: Team) => t.kind === 'main' ? `main · ${flat(t.branch || basename(t.worktree) || t.worktree)}`
+  : t.title || clipText(goalParts(t.goal).first, TITLE_MAX) || t.id;
 // The goal text to show under the title, without repeating a title taken from it.
 export function goalDetail(t: Team) {
   const { sentence, rest } = goalParts(t.goal);
@@ -172,6 +174,9 @@ export function locked<T>(path: string, fn: () => T): T {
   } finally { remove(owner); }
 }
 export const getTeam = (team: string) => readJson<Team>(join(teamDir(team), 'team.json'));
+export function requireWorktree(team: Team, action: string) {
+  if (team.kind === 'main') throw new Error(`Cannot ${action} main team ${team.id}: a main team ends with its session and has no worktree of its own.`);
+}
 export function teams() {
   return names(root).filter(n => namePattern.test(n) && n !== 'archive' && n !== 'vendor' && exists(join(root, n, 'team.json')))
     .map(n => getTeam(n)).filter((t): t is Team => !!t);
@@ -190,15 +195,29 @@ export function repoRoot(path: string) {
   repoCache.set(path, found);
   return found;
 }
-// Teams of the repository at cwd and the rest. A folder outside Git has no teams of its own, so
-// every team is elsewhere: a project folder without a repository used to show the progress of
-// another repository's team as if it were its own.
-export function scopedTeams(cwd: string, all = teams()) {
-  const here = repoRoot(cwd);
-  if (!here) return { repo: undefined, here: [] as Team[], elsewhere: all };
-  const mine = (t: Team) => (repoRoot(t.repo) ?? t.repo) === here;
-  return { repo: here, here: all.filter(mine), elsewhere: all.filter(t => !mine(t)) };
+export interface TeamViewer { session?: string; team?: string }
+export const ownTeam = (t: Team, viewer: TeamViewer) => t.kind === 'main'
+  ? !!viewer.session && t.session === viewer.session : t.id === viewer.team;
+
+export function teamScope(team: Team, viewer: TeamViewer, sameRepo: boolean, hasLiveMember: () => boolean) {
+  if (ownTeam(team, viewer)) return 'here';
+  if (team.kind === 'main') return sameRepo && hasLiveMember() ? 'here' : 'hidden';
+  return sameRepo ? 'here' : 'elsewhere';
 }
+
+export function scopedTeams(cwd: string, viewer: TeamViewer = {}, all = teams()) {
+  const repo = repoRoot(cwd);
+  const result = { repo, here: [] as Team[], elsewhere: [] as Team[] };
+  for (const t of all) {
+    const scope = teamScope(t, viewer, !!repo && (repoRoot(t.repo) ?? t.repo) === repo,
+      () => members(t.id).some(isLive));
+    if (scope !== 'hidden') result[scope].push(t);
+  }
+  return result;
+}
+// A main team exists from the moment main mode is on, in every main session. Until its lead has
+// delegated something it has nothing to show, so the panel and the status line leave it out.
+export const worthShowing = (t: Team) => t.kind !== 'main' || names(join(teamDir(t.id), 'members')).some(n => n.endsWith('.json'));
 export const getLead = (team: string) => readJson<Participant>(join(teamDir(team), 'lead.json'));
 export function members(team: string) {
   const dir = join(teamDir(team), 'members');

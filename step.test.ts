@@ -5,6 +5,10 @@ const masks: [string, string][] = [
   ['flutter run --dart-define=API_KEY=short-secret', 'flutter run --dart-define=API_KEY=***'],
   ['flutter run --dart-define="CONFIG=two words"', 'flutter run --dart-define="CONFIG=***"'],
   ['API_TOKEN=abc123secretvalue sleep 90', 'API_TOKEN=*** sleep 90'],
+  // Markdown code spans are how briefs and reports quote a command.
+  ['run `API_TOKEN=abc123secretvalue sleep 60; echo ok` once', 'run `API_TOKEN=*** sleep 60; echo ok` once'],
+  ['`API_TOKEN=abc123secretvalue` only applies to sleep', '`API_TOKEN=***` only applies to sleep'],
+  ['use `--api-key abc123` here', 'use `--api-key ***` here'],
   ["authCookie='two words' DEBUG=1 sleep 90", 'authCookie=*** DEBUG=1 sleep 90'],
   ['export PWD_FOR_APP=one\\ two; pwd', 'export PWD_FOR_APP=***; pwd'],
   ['do-it --Client-Secret=mypin --db-PaSsWoRd "two words" --ok 4', 'do-it --Client-Secret=*** --db-PaSsWoRd *** --ok 4'],

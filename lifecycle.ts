@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { generateAgents, imageDisabled, readPresets, unknownPreset, type Presets } from './presets.ts';
 import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
-import { appendLedger, checkIcon, cleanTitle, clipText, defaultIcon, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, members, mkdir, readText, root, teamDir, teamName, teams, teamTitle, writeAtomic, writeJson, type Team, type LedgerEntry } from './registry.ts';
+import { appendLedger, checkIcon, cleanTitle, clipText, defaultIcon, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, members, mkdir, readText, requireWorktree, root, teamDir, teamName, teams, teamTitle, writeAtomic, writeJson, type Team, type LedgerEntry } from './registry.ts';
 
 export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string }
 interface HerdrCreated { workspace: { workspace_id: string }; root_pane: { pane_id: string }; worktree: { path: string } }
@@ -14,7 +14,7 @@ const herdrLabel = (team: Team) => `${team.icon} ${clipText(teamTitle(team), 40)
 // The terminal title follows the Herdr workspace label. A lead brings it in line with the team's
 // title when it starts, so teams made before titles existed, or renamed meanwhile, catch up.
 export function syncHerdrLabel(team: Team) {
-  if (!team.workspace || process.env.HERDR_ENV !== '1') return;
+  if (team.kind === 'main' || !team.workspace || process.env.HERDR_ENV !== '1') return;
   const label = herdrLabel(team);
   const current = herdr<{ workspace?: { label?: string } }>(team.repo, 'workspace', 'get', team.workspace).workspace?.label;
   if (current !== label) herdr(team.repo, 'workspace', 'rename', team.workspace, label);
@@ -209,6 +209,7 @@ const shells = new Set(['fish', 'bash', 'zsh', 'sh', 'dash', 'ksh', 'tcsh', 'nu'
 export function resumeCommand(id: string, ignorePid?: number) {
   const team = getTeam(id);
   if (!team) throw new Error(`Unknown team: ${id}`);
+  requireWorktree(team, 'resume');
   const lead = getLead(id);
   if (isLive(lead) && lead!.state !== 'stopped' && lead!.pid !== ignorePid) throw new Error(`The lead of ${id} is already running (PID ${lead!.pid}).`);
   if (!exists(team.worktree)) throw new Error(`The worktree of ${id} is gone: ${team.worktree}`);
@@ -344,6 +345,7 @@ export function retitle(id: string, title: string) {
   const team = locked(join(root, `.participants-${id}.lock`), () => {
     const current = getTeam(id);
     if (!current) throw new Error(`Unknown team: ${id}`);
+    requireWorktree(current, 'retitle');
     const next = { ...current, title: clean };
     writeJson(join(teamDir(id), 'team.json'), next);
     return next;
@@ -360,6 +362,7 @@ export function closePlan(id: string, keepWorktree = false) {
   teamDir(id);
   const team = getTeam(id);
   if (!team) throw new Error(`Unknown team: ${id}`);
+  requireWorktree(team, 'close');
   const lead = getLead(id);
   const live = members(id).filter(isLive).map(m => m.key);
   const base = team.baseBranch ?? team.baseCommit;
@@ -383,6 +386,7 @@ export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boo
   return locked(join(root, `.participants-${id}.lock`), () => {
     const team = getTeam(id);
     if (!team) throw new Error(`Unknown team: ${id}`);
+    requireWorktree(team, 'close');
     const lead = getLead(id);
     if ((isLive(lead) || (!lead && team.workspace && Date.now() - team.createdAt < 10_000)) && !confirmLead) throw new Error('The lead is still live or starting. Exit it first, or explicitly confirm with --confirm-lead.');
     if (members(id).some(isLive)) throw new Error('Team members are still live.');

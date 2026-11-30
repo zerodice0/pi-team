@@ -27,10 +27,10 @@ function maskNamed(text: string): string {
     .replace(new RegExp(String.raw`("(?:--)?(?=[\w.-]+=)${namedSecret}=)(?:\\[\s\S]|[^"\\])*("|$)|('(?:--)?(?=[\w.-]+=)${namedSecret}=)[^']*('|$)`, 'gi'),
       (_match, double: string, _doubleName: string, dClose: string, single: string, _singleName: string, sClose: string) =>
         double ? `${double}***${dClose}` : `${single}***${sClose}`)
-    .replace(new RegExp(String.raw`(^|[\s;&|('"])(--)(?=[\w.-]+[= \t])${namedSecret}(=|[ \t]+)(${shellValue})?`, 'gi'),
+    .replace(new RegExp(String.raw`(^|[\s;&|('"\x60])(--)(?=[\w.-]+[= \t])${namedSecret}(=|[ \t]+)(${shellValue})?`, 'gi'),
       (match, boundary: string, prefix: string, name: string, delimiter: string, value?: string) =>
         value || delimiter === '=' ? `${boundary}${prefix}${name}${delimiter}***` : match)
-    .replace(new RegExp(String.raw`(^|[\s;&|('"{,])(?=[\w.-]+=)${namedSecret}=(${shellValue})?`, 'gi'), '$1$2=***');
+    .replace(new RegExp(String.raw`(^|[\s;&|('"{,\x60])(?=[\w.-]+=)${namedSecret}=(${shellValue})?`, 'gi'), '$1$2=***');
 }
 
 /** Redact before deriving any bounded preview of untrusted text. */

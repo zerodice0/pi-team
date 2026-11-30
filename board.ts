@@ -4,21 +4,26 @@ import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
 import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, modelName, oneLine, pad, row, short, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
-import { clipText, getLead, goalDetail, leadState, ledger, members, readJson, scopedTeams, teamDir, teamIcon, teams, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
+import { clipText, getLead, git, goalDetail, isLive, leadState, ledger, members, ownTeam, readJson, scopedTeams, worthShowing, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
-import { isLive, type MainBoard, type MainInfo, type MainRun } from './main-board.ts';
+import { mainHistory, type MainExchange } from './main-board.ts';
 
 // Surfaces show the title; the ID, preset and alias appear only where an address is needed (board).
 export const teamLabel = (t: Team) => `${teamIcon(t)} ${teamTitle(t)}`;
 export const teamIds = (t: Team) => [t.id, t.preset, t.alias && (t.aliasLabel ?? t.alias), t.description && oneLine(t.description)].filter(Boolean).join(' · ');
 
 export function status(t: Team) {
+  if (t.kind === 'main') {
+    let branch = '';
+    try { branch = git(t.worktree, ['branch', '--show-current']); } catch { /* No checkout to name. */ }
+    t = { ...t, branch };
+  }
   const lead = getLead(t.id);
   const snapshot = readJson<Snapshot>(join(teamDir(t.id), 'members.json'));
   const direct = members(t.id);
   const merged = new Map(snapshot?.members.map(m => [m.key, m]) ?? []);
   for (const m of direct) if (m.at >= (merged.get(m.key)?.at ?? 0)) merged.set(m.key, m);
-  const rows = [...merged.values()];
+  const rows = [...merged.values()].map((m): Participant => ['idle', 'working', 'waiting'].includes(m.state) && !isLive(m) ? { ...m, state: 'stopped' } : m);
   const events = ledger(t.id);
   const sent = events.filter(e => e.event === 'sent');
   const prefix = `pi-team.${t.preset}-`;
@@ -44,52 +49,20 @@ const delivery: Record<LedgerEntry['event'], [string, Tone]> = {
   undelivered: ['undelivered', 'crit'], fallback: ['fallback', 'warn'], route: ['route', 'ok'],
 };
 const blank: Line = { left: [] };
-const mainTitle = (d: MainInfo) => `main mode · ${oneLine(d.preset)}`;
-const mainCounts = (d: MainInfo) => [`${d.running} running`, ...(d.queued ? [`${d.queued} queued`] : []), `${d.finished} finished`, `${d.failed} failed`, ...(d.stopped ? [`${d.stopped} stopped`] : [])].join(' · ');
-const mainGlyph = (state: MainRun['state']) => glyph[state === 'running' ? 'working' : state === 'queued' ? 'starting' : state];
 const noRuns: Line = { left: [['  '], ['No member runs yet.', 'label']] };
-function mainCard(d: MainInfo, selected: boolean): Line[] {
-  const rail: Segment = selected ? ['▌ ', 'title'] : ['  '];
-  const [mark, tone] = d.running ? glyph.working : d.queued ? glyph.starting : d.failed ? glyph.failed : d.stopped ? glyph.stopped : d.finished ? glyph.done : glyph.idle;
-  return [
-    { left: [rail, [mark, tone], [' '], [mainTitle(d), 'name', true]], right: [['this session', 'label']] },
-    { left: [rail, ['  '], [mainCounts(d), 'label']] },
-    { left: [rail, ['  '], [oneLine(tilde(d.cwd)), 'label']] },
-  ];
-}
-function mainRoster(d: MainInfo, inner: number): Line[] {
-  if (!d.rows.length) return [noRuns];
-  const people = d.rows.map(r => ({
-    role: oneLine(r.agent.slice('pi-team.'.length)), label: oneLine(r.label), state: r.state,
-    now: r.state === 'running' ? oneLine(r.tool || 'thinking') : '—', model: oneLine(modelName(r.model, r.level)),
-    tokens: r.tokens?.toLocaleString('en-US') ?? '—',
-  }));
-  const wide = inner >= 80;
-  const size = (key: keyof typeof people[number], cap: number) => Math.min(cap, Math.max(key.length, ...people.map(r => visibleWidth(r[key]))));
-  const w = { role: size('role', wide ? 14 : 8), state: 9, now: size('now', wide ? 15 : 8), model: size('model', wide ? 22 : 14), tokens: size('tokens', wide ? 9 : 6) };
-  const gap = wide ? '  ' : ' ';
-  const label = Math.max(4, inner - w.role - w.state - w.now - w.model - w.tokens - 2 - gap.length * 5);
-  const cell = (text: string, width: number, tone: Tone, bold = false): Segment[] => [[pad(text, width), tone, bold], [gap]];
-  return [{ left: [['  '], ...cell('ROLE', w.role, 'dim'), ...cell('LABEL', label, 'dim'), ...cell('STATE', w.state, 'dim'), ...cell('NOW', w.now, 'dim'), ...cell('MODEL', w.model, 'dim'), ['TOKENS'.padStart(w.tokens), 'dim']] },
-    ...people.map((r): Line => {
-      const [mark, tone] = mainGlyph(r.state);
-      return { left: [['  '], ...cell(r.role, w.role, 'name', true), ...cell(r.label, label, 'label'), ...cell(`${mark} ${r.state}`, w.state, tone),
-        ...cell(r.now, w.now, r.state === 'running' ? 'name' : 'label'), ...cell(r.model, w.model, 'label'), [clip(r.tokens, w.tokens).padStart(w.tokens), 'label']] };
-    })];
-}
-function mainMessages(d: MainInfo, inner: number): Line[] {
-  if (!d.rows.length) return [noRuns];
+function mainMessages(history: MainExchange[], inner: number): Line[] {
+  if (!history.length) return [noRuns];
   const lines: Line[] = [];
   const body = (text: string, indent: string) => text.split('\n').filter(s => s.trim()).flatMap(s => wrap(oneLine(s), inner - indent.length, 2))
     .slice(0, 4).map((s): Line => ({ left: [[indent], [s, 'label']] }));
-  for (const r of [...d.rows].sort((a, b) => (b.endedAt ?? b.at) - (a.endedAt ?? a.at))) {
+  for (const r of history) {
     if (lines.length) lines.push(blank);
     const role = oneLine(r.agent.slice('pi-team.'.length));
-    const [, tone] = mainGlyph(r.state);
     lines.push({ left: [['  '], [`main → ${role}`, 'name', true], ['  '], [oneLine(r.label), 'name']], right: [['brief', 'label'], [`  ${clock(r.at)}`, 'label']] },
       ...body(r.task ?? 'No brief recorded.', '    '));
-    if (r.report || !isLive(r)) {
-      lines.push({ left: [['      '], [`${role} → main`, 'name', true]], right: [[r.state, tone], [`  ${r.endedAt ? clock(r.endedAt) : '—'}`, 'label']] },
+    if (r.outcome) {
+      const [, tone] = glyph[r.outcome];
+      lines.push({ left: [['      '], [`${role} → main`, 'name', true]], right: [[r.outcome, tone], [`  ${r.endedAt ? clock(r.endedAt) : '—'}`, 'label']] },
         ...body(r.report ?? 'No report recorded.', '        '));
     }
   }
@@ -97,25 +70,26 @@ function mainMessages(d: MainInfo, inner: number): Line[] {
 }
 // Teams view: one card per team. The selected card carries the gold rail and the only bright goal,
 // so the eye lands on it first; the others step back to label gray.
-function card(d: Info, selected: boolean, inner: number): Line[] {
+function card(d: Info, selected: boolean, inner: number, thisSession: boolean): Line[] {
   const rail: Segment = selected ? ['▌ ', 'title'] : ['  '];
   const { mark, tone, summary, summaryTone } = headline(d);
   const t = d.team;
   const goal = wrap(goalDetail(t), inner - 4, 2);
-  const diff = diffShort(d.diff) || (d.diff === 'not yet recorded' ? '' : oneLine(d.diff));
+  const main = t.kind === 'main';
+  const diff = main ? '' : diffShort(d.diff) || (d.diff === 'not yet recorded' ? '' : oneLine(d.diff));
   return [
-    { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: [[summary, summaryTone]] },
+    { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: thisSession ? [['this session', 'label'], [' · '], [summary, summaryTone]] : [[summary, summaryTone]] },
     ...goal.map(text => ({ left: [rail, ['  '], [text, selected ? 'name' : 'label']] as Segment[] })),
     { left: [rail, ['  '], [teamIds(t), 'label']] },
-    { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), count(d.sent.length, 'message'), diff].filter(Boolean).join(' · '), 'label']] },
-    { left: [rail, ['  '], [`${tilde(t.worktree)} · ${t.branch}`, 'label']] },
+    { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), !main && count(d.sent.length, 'message'), diff].filter(Boolean).join(' · '), 'label']] },
+    { left: [rail, ['  '], [[tilde(t.worktree), !main && t.branch].filter(Boolean).join(' · '), 'label']] },
     ...disk(d, rail),
   ];
 }
 // Worktree size from a cache refreshed in the background (du is too slow for a redraw), with a hint
 // when rebuildable outputs are large or the lead has been gone for a day.
 function disk(d: Info, rail: Segment): Line[] {
-  if (d.state === 'done') return [];
+  if (d.team.kind === 'main' || d.state === 'done') return [];
   const u = diskUsage(d.team);
   if (!u) return [{ left: [rail, ['  '], ['measuring disk use…', 'dim']] }];
   const away = offlineFor(d.team, d.lead);
@@ -141,7 +115,7 @@ function roster(d: Info, inner: number): Line[] {
   const widest = (pick: (r: Row) => string, head: string, cap: number) => Math.min(cap, Math.max(head.length, ...people.map(r => visibleWidth(pick(r)))));
   // Members are named after their role unless a role runs twice; drop the column when it adds nothing.
   const keyed = people.some(r => r.key !== r.role);
-  const w = { role: widest(r => r.role, 'ROLE', 18), key: keyed ? widest(r => r.key, 'MEMBER', 16) : 0, model: widest(r => r.model, 'MODEL', 22), state: 10, mail: widest(r => r.mail, 'MAIL', 7), tokens: widest(r => r.tokens, 'TOKENS', 9) };
+  const w = { role: widest(r => r.role, 'ROLE', 18), key: keyed ? widest(r => r.key, 'MEMBER', 16) : 0, model: widest(r => r.model, 'MODEL', 22), state: 10, mail: t.kind === 'main' ? 0 : widest(r => r.mail, 'MAIL', 7), tokens: widest(r => r.tokens, 'TOKENS', 9) };
   const fixed = 2 + w.role + (keyed ? w.key + 2 : 0) + w.state + w.model + w.mail + w.tokens + 10;
   // Size "now" to its content so the table stays one compact block on wide terminals.
   const now = Math.max(8, Math.min(inner - fixed, Math.max(24, widest(r => r.now, 'NOW', 60))));
@@ -191,24 +165,33 @@ function summary(d: Info, inner: number): Line[] {
 // Replies are written inside the board so the decisions it shows stay in view while the user answers.
 // Where the reply goes depends on the session: a lead's own team gets it as the user's own message
 // (`own`); any other team's lead gets it through the mailbox.
-export async function board(ctx: ExtensionContext, initial?: string, sender?: Address, own?: (body: string) => void, main?: MainBoard) {
+export async function board(ctx: ExtensionContext, initial?: string, sender?: Address, own?: (body: string) => void) {
   if (!ctx.hasUI) throw new Error('The team board requires interactive Pi.');
-  type Entry = MainInfo | (Info & { kind: 'team' });
-  const entryKey = (d?: Entry) => d?.kind === 'main' ? 'session' : d && `team:${d.team.id}`;
-  let onChange: (() => void) | undefined;
-  const session = main?.open(ctx, () => onChange?.());
+  const viewer = { session: ctx.sessionManager.getSessionId(), team: sender?.key === 'lead' ? sender.team : undefined };
+  const thisSession = (d: Info) => ownTeam(d.team, viewer);
+  const entryKey = (d?: Info) => d?.team.id;
+  let leaf: string | null | undefined;
+  let history: MainExchange[] | undefined;
+  const loadHistory = () => {
+    const nextLeaf = ctx.sessionManager.getLeafId();
+    if (!history || nextLeaf !== leaf) {
+      leaf = nextLeaf;
+      history = mainHistory(ctx.sessionManager.getBranch());
+    }
+    return history;
+  };
   // Teams of this session's repository (its main checkout or any of its worktrees); a toggles all.
   let all = false;
   let hidden = 0;
   let inRepo = true;
-  const load = (): Entry[] => {
-    const scope = scopedTeams(ctx.cwd);
+  const load = (): Info[] => {
+    const scope = scopedTeams(ctx.cwd, viewer);
     hidden = scope.elsewhere.length;
     inRepo = !!scope.repo;
-    const ownSession = session?.data();
-    return [...(ownSession ? [ownSession] : []), ...(all ? [...scope.here, ...scope.elsewhere] : scope.here).map(t => ({ ...status(t), kind: 'team' as const }))];
+    const listed = all ? [...scope.here, ...scope.elsewhere] : scope.here;
+    return listed.sort((a, b) => Number(ownTeam(b, viewer)) - Number(ownTeam(a, viewer))).map(status);
   };
-  const initialKey = initial && `team:${initial}`;
+  const initialKey = initial;
   let data = load();
   if (initialKey && !data.some(d => entryKey(d) === initialKey) && hidden) { all = true; data = load(); }
   const index = initialKey ? data.findIndex(d => entryKey(d) === initialKey) : -1;
@@ -235,6 +218,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
       if (!body || !id) return;
       const to = target(id);
       try {
+        if (data.find(d => d.team.id === id)?.team.kind === 'main') return;
         if (to === 'you') own!(body); else send(sender, { to, body });
         note = [`Sent to ${to === 'you' ? 'the lead (as your message)' : to}.`, 'good'];
         editor.addToHistory(body);
@@ -244,20 +228,12 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
       } catch (e) { note = [oneLine(e instanceof Error ? e.message : String(e)), 'crit']; }
       tui.requestRender();
     };
-    const update = (next: Entry[]) => {
+    const update = (next: Info[]) => {
       const id = entryKey(data[selected]);
       data = next;
       const index = data.findIndex(d => entryKey(d) === id);
       selected = index >= 0 ? index : Math.max(0, Math.min(selected, data.length - 1));
     };
-    onChange = () => {
-      try {
-        const ownSession = session?.data();
-        update([...(ownSession ? [ownSession] : []), ...data.filter(d => d.kind === 'team')]);
-      } catch (e) { refreshError = String(e); }
-      tui.requestRender();
-    };
-    session?.start();
     timer = setInterval(() => {
       try { update(load()); refreshError = undefined; } catch (e) { refreshError = String(e); }
       tui.requestRender();
@@ -271,9 +247,8 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         // A fixed height keeps the frame still while switching views and teams.
         const height = Math.max(12, Math.min(tui.terminal.rows - 2, 40));
         const header: Line[] = d && view ? (() => {
-          if (d.kind === 'main') return [{ left: [[mainTitle(d), 'name', true]], right: [['this session', 'label']] }, blank];
           const { mark, tone, summary: state, summaryTone } = headline(d);
-          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: [[state, summaryTone]] },
+          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: thisSession(d) ? [['this session', 'label'], [' · '], [state, summaryTone]] : [[state, summaryTone]] },
             ...(view === 1 ? wrap(goalDetail(d.team), inner - 2, 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []), blank];
         })() : [];
         // The reply box takes the bottom of the frame; the view above keeps scrolling.
@@ -289,18 +264,18 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         const noTeams: Line = { left: [['  '], [!inRepo && !all ? 'This folder is not a Git repository' : hidden && !all ? 'No teams in this repository' : 'No teams yet', 'name', true]] };
         if (!d) body = [noTeams, { left: [['  '], [hidden && !all ? `a shows ${count(hidden, 'team')} in other repositories` : '/team start [preset or alias] -- <goal>', 'label']] }];
         else if (view === 0) {
-          const cards = data.map((t, i) => t.kind === 'main' ? mainCard(t, i === selected) : card(t, i === selected, inner));
+          const cards = data.map((t, i) => card(t, i === selected, inner, thisSession(t)));
           body = cards.flatMap((c, i) => i ? [blank, ...c] : c);
-          if (d.kind === 'main' && data.length === 1 && hidden && !all) body.push(blank, noTeams);
           // Keep the whole selected card in view.
           const top = cards.slice(0, selected).reduce((n, c) => n + c.length + 1, 0);
           const bottom = top + cards[selected].length;
           begin = Math.max(0, Math.min(top, Math.max(bottom - room, Math.min(offset, top))));
           offset = begin;
         } else {
-          body = d.kind === 'main'
-            ? view === 1 ? mainRoster(d, inner) : view === 2 ? mainMessages(d, inner) : [{ left: [['  '], ['Main mode has no team summary.', 'label']] }]
-            : view === 1 ? roster(d, inner) : view === 2 ? messages(d, inner) : summary(d, inner);
+          if (view === 1) body = roster(d, inner);
+          else if (d.team.kind !== 'main') body = view === 2 ? messages(d, inner) : summary(d, inner);
+          else if (view === 2 && thisSession(d)) body = mainMessages(loadHistory(), inner);
+          else body = [{ left: [['  '], [view === 2 ? 'No messages for this main team.' : 'A main team has no summary.', 'label']] }];
           offset = Math.max(0, Math.min(offset, body.length - room));
           begin = offset;
         }
@@ -311,7 +286,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         const key = (k: string, what: string) => `${fg('name', k)} ${fg('label', what)}`;
         const keys = composing
           ? ` ${[key('enter', 'send'), key('shift+enter', 'new line'), key('pgup/pgdn', 'scroll'), key('esc', 'cancel')].join(fg('dim', '  '))} `
-          : ` ${[view === 0 ? key('↑↓', 'select') : key('↑↓', 'scroll'), view === 0 ? key('enter', 'open') : key('←→', 'team'), key('tab', 'view'), ...(d?.kind === 'main' ? [] : [key('s', 'reply')]), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
+          : ` ${[view === 0 ? key('↑↓', 'select') : key('↑↓', 'scroll'), view === 0 ? key('enter', 'open') : key('←→', 'team'), key('tab', 'view'), ...(d?.team.kind === 'main' ? [] : [key('s', 'reply')]), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
         return [
           edge(width, ['╭', '╮'], ` ${fg('title', 'pi-team board', true)}${hidden ? fg('label', all ? ' · all repositories' : inRepo ? ' · this repository' : ' · no repository') : ''} `, ` ${tabs} `),
           row(blank, width),
@@ -334,7 +309,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         if (matchesKey(key, 'escape')) { done(undefined); return; }
         const d = data[selected];
         if (key === 's') {
-          if (d?.kind === 'team') { composing = d.team.id; note = undefined; focus(); tui.requestRender(); }
+          if (d && d.team.kind !== 'main') { composing = d.team.id; note = undefined; focus(); tui.requestRender(); }
           return;
         }
         const move = (to: number) => { selected = Math.max(0, Math.min(data.length - 1, to)); offset = 0; };
@@ -360,26 +335,25 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
     };
   }, { overlay: true, overlayOptions: { width: '94%', minWidth: 60, anchor: 'center' } }).finally(() => {
     clearInterval(timer);
-    onChange = undefined;
-    session?.stop();
   });
 }
 // The line above the editor: main mode's preset and the repository's teams. Clicking it (pi-tui passes
 // mouse events only in fullscreen mode) runs onClick, which toggles the team panel.
-export function widget(pi: ExtensionAPI, options: { mainPreset?: () => string | undefined; onClick?: (ctx: ExtensionContext) => void } = {}) {
+export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: () => string | undefined; onClick?: (ctx: ExtensionContext) => void } = {}) {
   let ctx: ExtensionContext | undefined;
   let timer: NodeJS.Timeout | undefined;
   let before = '';
   let rerender: (() => void) | undefined;
   const refresh = () => {
     if (!ctx?.hasUI) return;
-    const active = scopedTeams(ctx.cwd).here;
+    const active = scopedTeams(ctx.cwd, { session: ctx.sessionManager.getSessionId(), team: options.team }).here.filter(worthShowing);
     const teamText = active.map(t => {
       const d = status(t);
       const finished = d.rows.filter(p => ['done', 'failed', 'stopped'].includes(p.state)).length;
-      return `${teamIcon(t)} ${clipText(teamTitle(t), 24)} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${finished}/${d.rows.length} ✉${d.sent.length}`}`;
+      return `${teamIcon(t)} ${clipText(teamTitle(d.team), 24)}${t.kind === 'main' ? ` (${t.preset})` : ''} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${finished}/${d.rows.length}${t.kind !== 'main' ? ` ✉${d.sent.length}` : ''}`}`;
     }).join(' · ');
-    const preset = options.mainPreset?.();
+    // Until the main team has members it is not listed, so the preset alone says main mode is on.
+    const preset = active.some(t => t.kind === 'main') ? undefined : options.mainPreset?.();
     const next = [preset && `team main: ${preset}`, teamText && `teams: ${teamText}`].filter(Boolean).join(' · ');
     if (next !== before) {
       if (!next) { ctx.ui.setWidget('pi-team', undefined); rerender = undefined; }

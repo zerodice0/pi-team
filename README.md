@@ -1,10 +1,12 @@
 # pi-team
 
-`pi-team`은 [pi](https://pi.dev) 1.6+ 확장입니다. 필요할 때만 서브에이전트 **팀**을 띄워 작업을 맡깁니다. 팀마다 다음이 따로 주어집니다.
+`pi-team`은 [pi](https://pi.dev) 1.6+ 확장입니다. 필요할 때만 서브에이전트 **팀**을 띄워 작업을 맡깁니다. `/team start`로 만든 팀마다 다음이 따로 주어집니다.
 
 - git worktree 하나와 branch `pi-team/<team>`
 - 사용자가 직접 대화하는 **팀장**(worktree에서 메인 모드처럼 도는 대화형 pi 세션: 실제 orchestrator 모델로 작은 일은 직접 하고 나머지는 팀원에게 맡김)
 - 팀장이 [pi-subagents](https://www.npmjs.com/package/pi-subagents)로 위임하는 역할별 팀원(task, scout, reviewer, vision, art-reviewer, image, modeler, animator 등)
+
+`/team main`을 켜면 메인 세션이 자기 팀의 팀장이 됩니다. 메인 팀에는 별도 worktree가 없지만, 팀장과 구성원의 상태 및 구성원의 실행 통계는 worktree 팀과 같은 방식으로 기록합니다.
 
 메인 pi 세션의 모델과 도구는 `/team main`을 실행하지 않는 한 바뀌지 않습니다. 설계 전문은 [`docs/DESIGN.md`](docs/DESIGN.md)에 있습니다.
 
@@ -13,10 +15,10 @@
 - **역할 → 모델 preset:** 팀원 역할은 virtual model(`team/<preset>.<role>`)로 등록되며, fallback 체인과 cooldown을 따라 모델을 고릅니다. preset은 상속 구조이므로, 새 모델이 나오면 모델 별칭 한 줄만 바꿉니다. 기본 preset은 `mix`, `advanced`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다.
 - **메인 모드(`/team main <preset>`):** 메인 세션이 preset의 orchestrator 모델로 실행되고, 역할별 agent(`pi-team.<role>`)에게 바로 위임합니다.
 - **서브에이전트 들여다보기:** 팀장 화면 아래의 pi-subagents FleetView에서, 입력창이 비어 있을 때 `↓`나 `←`를 누르면 실행 중인 구성원 목록이 열립니다. `/subagents-fleet`은 구성원의 대화·도구 기록을 실시간으로 보고, `s`로 지시를 보내고, `D`로 멈출 수 있는 inspector입니다. Herdr 안에서는 `H`로 구성원 대시보드를 옆 pane에 엽니다.
-- **팀 안 메시징:** 팀원끼리 파일 mailbox로 메시지를 주고받고, `replyTo`로 스레드를 잇습니다. 다른 팀과는 팀장끼리만 주고받습니다.
+- **팀 안 메시징:** worktree 팀은 파일 우편함으로 메시지를 주고받고 `replyTo`로 스레드를 잇습니다. 다른 worktree 팀과는 팀장끼리만 주고받습니다. 메인 팀에는 우편함이 없습니다.
 - **`/team board`:** 팀의 목표와 worktree, 구성원별 모델과 상태, 현재 사용 중인 도구, 메시지와 요약을 보여 주는 오버레이입니다. 이 세션에서 메인 모드로 위임한 작업과 구성원의 보고도 볼 수 있습니다.
-- **상태 줄 widget:** 편집창 위의 한 줄에 메인 모드 preset(`team main: mix`)과 이 저장소의 팀 진행 상황(`teams: …`)을 보여 줍니다. 메인 모드가 켜져 있으면 팀이 없어도 보입니다. fullscreen 모드에서는 이 줄을 누르면 팀 패널이 열리고 닫힙니다.
-- **팀 패널(`ctrl+shift+t`·`alt+t`):** 대화를 계속하면서 볼 수 있도록 화면 오른쪽에 떠 있는 패널입니다. 메인 checkout에서는 팀마다 진행 요약, 목표, 메인이 마지막으로 보낸 위임, 팀장과 팀원이 진행 중인 단계와 모델, 마지막 메시지를 보여 줍니다. 팀장 세션이나 팀 worktree 안에서는 해당 팀 구성원의 현재 단계 아래에 맡은 작업 이름과 현재 도구의 실행 경과 시간을 표시합니다. 같은 저장소의 다른 팀은 제목, 목표, 인원수만 표시합니다. 작업 이름과 단계에 포함된 토큰이나 비밀번호 등은 기록하기 전에 `***`로 가립니다. fullscreen 모드(pi 기본값)에서는 제목 줄을 마우스로 끌어 옮길 수 있고, 옮긴 위치는 기억합니다. 패널과 상태 줄 widget은 지금 세션의 저장소에 속한 팀만 보여 줍니다. 메인 checkout, 그 하위 폴더, 팀 worktree를 포함한 그 저장소의 모든 worktree는 Git의 공통 디렉터리로 같은 저장소로 판단합니다. 다른 저장소의 팀은 아래 테두리에 「+N in other repos」로 개수만 보여 줍니다. Git 저장소가 아닌 폴더에서는 팀을 보여 주지 않고 개수만 같은 자리에 보여 줍니다. 그 팀들은 `/team board`에서 `a`를 눌러야 보입니다. 팀 아래에는 이 세션의 백그라운드 subagent(`⋮ subagents`)를 실행마다 두 줄(하는 일과 모델, label·턴 수·경과 시간)로 보여 줍니다. 팀장 세션에서는 자기 팀 구성원을 빼고 보여 줍니다. 패널이 화면에 떠 있는 동안에는 화면 아래 pi-subagents의 async widget을 숨기고, 패널을 끄면 다시 보여 줍니다. 설정은 필요 없습니다.
+- **상태 줄 widget:** 편집창 위의 한 줄에 팀 진행 상황(`teams: …`)을 보여 주며, 메인 팀은 제목 옆에 preset을 표시합니다. fullscreen 모드에서는 이 줄을 누르면 팀 패널이 열리고 닫힙니다.
+- **팀 패널(`ctrl+shift+t`·`alt+t`):** 대화를 계속하면서 볼 수 있도록 화면 오른쪽에 떠 있는 패널입니다. 자기 팀의 실행 중인 구성원은 현재 단계와 모델, 맡은 작업 이름과 도구 실행 경과 시간을 두 줄로 보여 줍니다. 작업 이름과 단계에 포함된 토큰이나 비밀번호 등은 기록하기 전에 `***`로 가립니다. 다른 팀에는 제목과 목표, 인원수만 표시합니다. 목록에는 현재 저장소의 worktree 팀과 이 세션의 메인 팀이 나옵니다. 다른 세션의 메인 팀은 같은 Git 저장소에서 실행 중인 구성원이 있을 때만 나옵니다. Git 저장소가 아니어도 이 세션의 메인 팀은 볼 수 있습니다. 다른 저장소의 worktree 팀은 아래 테두리에 개수만 표시하며, `/team board`에서 `a`를 누르면 볼 수 있습니다. `⋮ subagents`에는 팀에 표시된 구성원을 제외한 이 세션의 백그라운드 서브에이전트가 나옵니다. 패널이 보이는 동안에는 pi-subagents의 async widget을 숨깁니다. fullscreen 모드에서는 제목 줄을 마우스로 끌어 옮길 수 있으며, 위치는 다음 실행에도 유지됩니다.
 - **Herdr 연동:** [Herdr](https://herdr.dev) 안에서 실행하면 팀마다 `herdr worktree create`로 workspace를 만들고 팀장을 실행합니다. Herdr 밖에서는 worktree만 만들고 팀장 실행 명령을 안내합니다.
 - **팀 별칭:** 「그래픽 팀에게 위임해 줘」처럼 자연어로 팀을 지정해 위임할 수 있습니다.
 - **팀 제목:** 패널, board, widget, Herdr는 팀 ID 대신 「🐙 폴더블 시뮬레이터 동작 검증」처럼 아이콘과 제목으로 팀을 보여 줍니다. 메인 모델은 팀을 만들 때 제목(`title`)과 영어 ID(`name`)를 함께 정하고, 제목이 없으면 목표의 첫 문장을 씁니다. `/team title`로 언제든 바꿀 수 있습니다.
@@ -52,15 +54,15 @@ export PI_CACHE_RETENTION=long
 | `/team start [preset or alias] [--title 제목] [--name X] [--base REF] [--icon 🎨] -- <목표>` | 팀을 만들고 팀장을 띄웁니다. preset을 생략하면 이 호스트의 기본 preset(`/team main <preset> --default`로 정한 값)을 쓰고, 기본값이 없으면 preset을 적으라고 안내합니다. 메인 모델의 `team_start`도 사용자가 preset을 말하지 않으면 생략합니다. `--title`은 다음 옵션 전까지의 단어를 모두 제목으로 씁니다. `--name`은 팀 ID(영어 한 단어, 소문자·하이픈으로 정리)입니다. |
 | `/team title <team> <제목>` | 팀 제목을 바꿉니다. 팀장 세션에서는 `/team title <제목>`입니다. ID, branch, 주소는 그대로이고 Herdr workspace 이름(터미널 창 제목)도 함께 바뀝니다. 팀장은 시작할 때마다 workspace 이름을 제목에 맞춥니다. |
 | `/team delegate <alias> -- <작업>` | 별칭에 해당하는 기존 팀에 작업을 보내고, 팀이 없으면 새로 만듭니다. |
-| `/team stats [role]` · `/team stats import` · `/team stats retro <team>` | 역할별 실행 기록(턴 수, 최대 문맥, 캐시 읽기, 비용)과 스킬 사용(목록에 실렸는지, 실제로 읽혔는지)을 보여 줍니다. `import`는 기록 기능이 생기기 전에 끝난 팀의 세션 파일에서 기록을 만듭니다(`--dry-run` 지원). `retro`는 한 팀의 회고 초안을 보여 줍니다. |
-| `/team board` | 상태판 overlay를 엽니다. 팀 패널과 같은 테두리와 색을 쓰며, 위쪽 테두리의 탭으로 Teams·Team·Messages·Summary를 고릅니다. `↑↓` 선택·스크롤, `PgUp`/`PgDn` 페이지 이동, `enter` 팀 열기, `←→` 다른 팀, `tab`/`shift+tab` 보기 전환, `s` 답장, `a` 다른 저장소의 팀까지 보기·현재 저장소만 보기, `esc` 닫기입니다. 처음에는 패널처럼 현재 저장소(worktree 포함)의 팀만 보여 줍니다. 메인 모드가 켜져 있거나 이 세션에 메인 모드 구성원의 실행 기록이 있으면, 저장소와 관계없이 목록 맨 위에 메인 모드 카드가 나타납니다. Team 탭에서 구성원의 실행 상태를, Messages 탭에서 위임한 작업과 구성원의 보고를 볼 수 있습니다. 메인 모드 카드에는 요약이나 답장 기능이 없습니다. 일반 팀을 선택하고 `s`를 누르면 보드 아래쪽에 입력란이 열리고 위쪽 화면은 그대로 보이므로, Summary의 결정 사항을 보면서 답할 수 있습니다(`PgUp`/`PgDn` 스크롤, `enter` 보내기, `esc` 취소). 팀장 세션에서 자기 팀에 쓴 답장은 팀장에게 직접 한 말로 들어가고, 메인 세션이나 다른 팀으로 쓴 답장은 그 팀장의 우편함으로 갑니다. |
+| `/team stats [role]` · `/team stats import` · `/team stats retro <team>` | 메인 팀과 worktree 팀의 역할별 실행 기록(턴 수, 최대 문맥, 캐시 읽기, 비용)과 스킬 사용(목록에 실렸는지, 실제로 읽혔는지)을 보여 줍니다. `import`는 기록 기능이 생기기 전에 끝난 팀의 세션 파일에서 기록을 만듭니다(`--dry-run` 지원). `retro`는 한 팀의 회고 초안을 보여 줍니다. |
+| `/team board` | 상태판 overlay를 엽니다. 팀 패널과 같은 테두리와 색을 쓰며, 위쪽 테두리의 탭으로 Teams·Team·Messages·Summary를 고릅니다. `↑↓` 선택·스크롤, `PgUp`/`PgDn` 페이지 이동, `enter` 팀 열기, `←→` 다른 팀, `tab`/`shift+tab` 보기 전환, `s` 답장, `a` 다른 저장소의 팀까지 보기·현재 저장소만 보기, `esc` 닫기입니다. 처음에는 팀 패널과 같은 범위의 팀을 보여 줍니다. 자기 팀에는 `this session`이 붙습니다. 메인 팀도 Team 탭에서 같은 구성원 목록을 볼 수 있습니다. 자기 메인 팀의 Messages 탭에는 이 세션에 남은 위임 내용과 구성원 보고가 나옵니다. 다른 메인 팀의 메시지는 볼 수 없으며 메인 팀에는 요약이나 답장 기능이 없습니다. 일반 팀을 선택하고 `s`를 누르면 보드 아래쪽에 입력란이 열리고 위쪽 화면은 그대로 보이므로, Summary의 결정 사항을 보면서 답할 수 있습니다(`PgUp`/`PgDn` 스크롤, `enter` 보내기, `esc` 취소). 팀장 세션에서 자기 팀에 쓴 답장은 팀장에게 직접 한 말로 들어가고, 메인 세션이나 다른 팀으로 쓴 답장은 그 팀장의 우편함으로 갑니다. |
 | `/team panel [on\|off\|reset]` · `ctrl+shift+t` · `alt+t` | 팀 패널을 켜거나 끕니다. 패널이 떠 있어도 입력은 그대로 할 수 있습니다. `reset`은 패널을 원래 위치로 되돌립니다. |
 | `/team send lead@<team> <내용>` | 팀장에게 메시지를 보냅니다. |
 | `/team collect <team>` | 팀 요약을 메인 세션으로 가져옵니다. 모델은 실행하지 않습니다. |
-| `/team close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]` | 메인 세션(팀이 없는 pi)에서만 실행합니다. 팀장 pane에서 입력하면 메인 세션에서 실행하라는 안내가 나옵니다. worktree를 정리합니다. 병합되지 않은 branch는 지우지 않습니다. worktree의 `artifacts/`는 팀 archive(`teams/archive/<team>/artifacts/`)로 옮겨 남기고, 그 밖의 커밋하지 않은 변경이 있으면 닫지 않습니다. `--confirm-lead`는 팀장이 아직 떠 있을 때, `--keep-worktree`는 저장소 자체 절차로 worktree와 branch를 지우는 경우에 팀 기록과 `artifacts/`만 archive로 옮기고 worktree·branch·변경을 그대로 둡니다. 사용자가 요청하면 메인 모델도 `team_close` 도구로 닫을 수 있으며, 이때는 무엇이 지워지는지 보여 주는 확인 창에서 사용자가 승인해야 합니다. 확인 창 제목은 요청한 세션으로 시작합니다(예: `[main session red-camel · kidori-incense-alchemist] Close team …`; 이름은 Herdr pane 별칭이고, Herdr 밖에서는 역할과 저장소만 나옵니다). 확인 창이 떠 있는 동안 세션이 끝나면(재시작, 업그레이드, 강제 종료) 닫기는 실행되지 않으며, 그 세션을 다시 열었을 때 「끝나지 않은 닫기 요청」을 팀 이름·시각과 함께 사용자와 메인 모델에게 알립니다. `/team` 하위 명령, 팀 ID, preset 이름과 close 옵션은 Tab으로 자동완성됩니다. |
+| `/team close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]` | worktree 팀을 메인 세션에서 닫습니다. 메인 팀에는 사용할 수 없습니다. 팀장 pane에서 입력하면 메인 세션에서 실행하라는 안내가 나옵니다. worktree를 정리합니다. 병합되지 않은 branch는 지우지 않습니다. worktree의 `artifacts/`는 팀 archive(`teams/archive/<team>/artifacts/`)로 옮겨 남기고, 그 밖의 커밋하지 않은 변경이 있으면 닫지 않습니다. `--confirm-lead`는 팀장이 아직 떠 있을 때, `--keep-worktree`는 저장소 자체 절차로 worktree와 branch를 지우는 경우에 팀 기록과 `artifacts/`만 archive로 옮기고 worktree·branch·변경을 그대로 둡니다. 사용자가 요청하면 메인 모델도 `team_close` 도구로 닫을 수 있으며, 이때는 무엇이 지워지는지 보여 주는 확인 창에서 사용자가 승인해야 합니다. 확인 창 제목은 요청한 세션으로 시작합니다(예: `[main session red-camel · kidori-incense-alchemist] Close team …`; 이름은 Herdr pane 별칭이고, Herdr 밖에서는 역할과 저장소만 나옵니다). 확인 창이 떠 있는 동안 세션이 끝나면(재시작, 업그레이드, 강제 종료) 닫기는 실행되지 않으며, 그 세션을 다시 열었을 때 「끝나지 않은 닫기 요청」을 팀 이름·시각과 함께 사용자와 메인 모델에게 알립니다. `/team` 하위 명령, 팀 ID, preset 이름과 close 옵션은 Tab으로 자동완성됩니다. |
 | `/team resume <team>` | 프로세스가 끝난 팀장(잠자기, 충돌, 닫힌 pane)을 마지막 세션으로 다시 띄웁니다. 팀 pane이 셸 프롬프트에 있으면 그 pane에서 실행하고, 다른 프로세스가 돌고 있으면 실행할 명령만 보여 줍니다. 팀장은 `PI_TEAM_ROLE=lead`와 `PI_TEAM_ID`가 있어야 팀장으로 뜨므로, 팀 pane에서 그냥 `pi`로 세션을 재개하면 팀장이 아니라 일반 메인 세션이 됩니다. 이렇게 시작한 세션에는 경고가 뜹니다. |
 | `/team cache` | 캐시 보존 설정과 최근 턴의 1시간 캐시 사용을 보여 줍니다(아래 「설치」의 캐시 설정 참고). |
-| `/team clean [team] [--yes]` | 팀을 연 채로 다시 만들 수 있는 빌드 산출물만 지웁니다. 대상은 Git이 무시하고 추적 파일이 없는 `build`, `.build`, `.dart_tool`, `DerivedData`, `Pods`, `node_modules`, `.gradle`, `.cxx`, `target`, `dist`, `.next`, `.turbo`, `.expo`, `.svelte-kit` 폴더입니다(깊이 4까지, `artifacts/` 제외). 목록과 크기를 보여 주고 확인을 받은 뒤 지웁니다. `config/app.env`처럼 무시되는 설정 파일은 건드리지 않습니다. 작업 중인 구성원이 있으면 거절합니다. 팀장 세션에서는 팀을 생략할 수 있습니다. |
+| `/team clean [team] [--yes]` | worktree 팀을 연 채로 다시 만들 수 있는 빌드 산출물만 지웁니다. 메인 팀에는 사용할 수 없습니다. 대상은 Git이 무시하고 추적 파일이 없는 `build`, `.build`, `.dart_tool`, `DerivedData`, `Pods`, `node_modules`, `.gradle`, `.cxx`, `target`, `dist`, `.next`, `.turbo`, `.expo`, `.svelte-kit` 폴더입니다(깊이 4까지, `artifacts/` 제외). 목록과 크기를 보여 주고 확인을 받은 뒤 지웁니다. `config/app.env`처럼 무시되는 설정 파일은 건드리지 않습니다. 작업 중인 구성원이 있으면 거절합니다. 팀장 세션에서는 팀을 생략할 수 있습니다. |
 | `/team main [<preset>\|off] [--default]` | 메인 모드를 켜거나 끄고, 인자가 없으면 상태를 보여 줍니다. `--default`는 이 호스트의 새 세션에 적용할 기본값을 저장하거나 지웁니다. 이 값은 preset 없이 `/team start`를 실행할 때의 기본 preset이기도 합니다. `main.json`의 캐시 설정은 그대로 둡니다. |
 | `/team routes [--team <id>] [--text]` | 라우터 설정 화면을 엽니다. 역할마다 다음 요청이 갈 모델·effort(NEXT), 예비 후보(FALLBACK), 지금 실행 중인 구성원의 모델(RUNNING)을 보여 주고, 임시 조정한 역할은 주황색입니다. 팀장(`orchestrator`) 줄은 팀장 세션의 실제 모델이며, 다른 세션에서는 볼 수만 있습니다. `↑↓` 역할, `←→` effort 한 단계, `m` 모델 고르기(이 호스트에서 로그인된 모델만), `r` 역할 되돌리기, `R` 전체 되돌리기, `tab` 대상 전환(메인 모드와 팀들), `esc` 닫기입니다. 바꾼 값은 바로 저장되어 다음 요청부터 적용됩니다. 실행 중인 구성원은 다음 요청에서 새 모델로 옮깁니다(이때 프롬프트 캐시를 한 번 새로 씁니다). `--text`나 print 모드에서는 표를 출력합니다. |
 | `/team effort <role\|all> <level\|reset> [--team <id>]` | 역할의 effort(thinking 수준)를 임시로 바꿉니다. preset 파일은 바꾸지 않으며 다음 요청부터 적용됩니다. 팀장 세션의 `orchestrator`와 메인 모드의 `orchestrator`는 그 세션의 thinking 수준 자체를 바꿉니다. 메인 세션에서 `--team`으로 팀장 effort를 바꿀 수는 없으며, 팀장 pane에서 바꿉니다. |
@@ -111,12 +113,13 @@ export PI_CACHE_RETENTION=long
 
 ### 메인 모드
 
-`/team main <preset>`은 메인 세션을 그 preset의 팀장처럼 씁니다.
+`/team main <preset>`을 켜면 세션마다 메인 팀 하나를 만들고, 메인 세션이 그 팀을 이끕니다. 팀 기록을 다시 열어도 ID가 바뀌지 않으며 preset을 바꾸면 기존 기록을 갱신합니다.
 
 - **모델 고정:** orchestrator 후보 가운데 로그인되어 있고 cooldown 중이 아닌 첫 실제 모델로 메인 모델을 바꾸고 사고 수준도 맞춥니다. virtual model이 아니므로 사고 수준 변경, pi의 캐시 데우기, prompt cache가 평소처럼 동작합니다.
-- **역할 위임:** 그 preset의 역할이 `pi-team.<role>` agent로 등록됩니다(예: `pi-team.task`, `pi-team.scout`). 메인 모델은 `subagent`로 이 agent에 위임하고, 자식은 `team/<preset>.<role>` 후보 순서대로 모델을 고릅니다. 파일을 쓰는 역할도 쓸 수 있으며, 팀과 달리 별도 worktree 없이 현재 저장소에서 작업합니다.
+- **역할 위임:** 그 preset의 역할이 `pi-team.<role>` agent로 등록됩니다(예: `pi-team.task`, `pi-team.scout`). 메인 모델은 `subagent`로 이 agent에 위임하고, 자식은 `team/<preset>.<role>` 후보 순서대로 모델을 고릅니다. 파일을 쓰는 역할도 쓸 수 있습니다. 메인 팀에는 별도 worktree가 없으며, 구성원은 메인 세션이 지정한 위치에서 작업합니다.
 - **실패 시 확인:** 메인 모델의 요청이 재시도 뒤에도 실패하면, 다음 orchestrator 후보로 바꿀지 묻습니다. 바꾸면 prompt cache를 잃어 다음 요청에서 대화 전체를 다시 보낸다는 점도 함께 알립니다. 사용 한도·속도 제한·과부하·인증 오류는 cooldown에 기록되어 팀에도 반영됩니다.
-- **세션 단위:** 설정은 세션에 저장되어 재개해도 유지됩니다. `/team main <preset> --default`는 이 호스트의 새 세션에 자동으로 적용하며, `--model`로 시작한 세션에는 적용하지 않습니다.
+- **세션 단위:** 설정은 세션에 저장되어 다시 열어도 유지됩니다. 메인 모드를 꺼도 팀 기록은 남습니다. `/team main <preset> --default`는 이 호스트의 새 세션에 자동으로 적용하며, `--model`로 시작한 세션에는 적용하지 않습니다.
+- **표시와 정리:** 메인 팀의 제목에는 현재 checkout의 브랜치가 나옵니다. 브랜치를 바꾸면 표시도 바뀌며, Git 저장소가 아니면 폴더 이름을 표시합니다. 메인 팀에는 별도 worktree나 병합 절차가 없고 `/team close`, `/team clean`, `/team resume`을 쓸 수 없습니다. 새 메인 세션이 시작될 때 팀장 프로세스가 끝난 다른 메인 팀 중 구성원 기록이 없거나 팀 생성 후 14일이 지난 팀의 기록을 정리합니다. 실행 통계는 지우지 않습니다.
 - **팀 전용 agent 차단:** `pi-team.<preset>-<role>` 형태의 agent는 팀 안에서만 실행되므로 메인 세션에서 호출하면 막고 `pi-team.<role>`을 안내합니다.
 - **팀장 모델 비노출:** 메인 세션의 `/model` 목록에는 `team/<preset>.orchestrator`가 나오지 않습니다. virtual model을 메인 모델로 쓰면 사고 수준이 무시되고 캐시 데우기가 꺼지며, 일반 서브에이전트가 모델을 찾지 못하기 때문입니다.
 

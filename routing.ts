@@ -17,6 +17,7 @@ export interface RouteTarget {
 export function teamTarget(id: string, self = false): RouteTarget {
   const team = getTeam(id);
   if (!team) throw new Error(`Unknown team: ${id}`);
+  if (team.kind === 'main') throw new Error('Manage main-team routing in its own session without --team.');
   const lead = getLead(id);
   return { scope: { team: id }, roles: readPresets(team.worktree, id)[team.preset], cwd: team.worktree, label: `${teamTitle(team)} (${id}, ${team.preset})`,
     self: self ? 'lead' : undefined, current: lead ? { model: lead.model, level: lead.level } : undefined };
