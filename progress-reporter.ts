@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, rmSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -7,6 +7,32 @@ import { DartReporter, type Counts } from './progress.ts';
 const READ_SIZE = 64 * 1024;
 const POLL_BUDGET = 1024 * 1024;
 const LINE_LIMIT = 1024 * 1024;
+const STALE_MS = 24 * 60 * 60 * 1_000;
+const PREFIX = 'pi-team-test-';
+const REPORT = 'report.jsonl';
+
+export function sweepStaleReporters(directory = tmpdir(), now = Date.now()) {
+  let names: string[];
+  try { names = readdirSync(directory); } catch { return; }
+  for (const name of names) {
+    const match = /^pi-team-test-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(name);
+    // Legacy directories carry no owner identity. Leave them rather than guessing whether a
+    // running session still needs them. A reused PID is also treated as alive conservatively.
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isSafeInteger(pid) || pid > 2 ** 31 - 1) continue;
+    const path = join(directory, name);
+    try {
+      const stat = lstatSync(path);
+      if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid()) || now - stat.mtimeMs <= STALE_MS) continue;
+      try { process.kill(pid, 0); continue; }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+      const report = lstatSync(join(path, REPORT), { throwIfNoEntry: false });
+      if (!report || now - report.mtimeMs > STALE_MS) rmSync(path, { recursive: true });
+    } catch { /* Another session may have cleaned it already. */ }
+  }
+}
+
 export class DartReporterFile {
   readonly path: string;
   private directory: string;
@@ -17,8 +43,8 @@ export class DartReporterFile {
   private discardLine = false;
   private buffer = Buffer.alloc(READ_SIZE);
   constructor() {
-    this.directory = mkdtempSync(join(tmpdir(), 'pi-team-test-'));
-    this.path = join(this.directory, 'report.jsonl');
+    this.directory = mkdtempSync(join(tmpdir(), `${PREFIX}${process.pid}-`));
+    this.path = join(this.directory, REPORT);
   }
 
   poll(final = false): Counts | undefined {

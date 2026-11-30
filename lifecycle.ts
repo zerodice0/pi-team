@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { generateAgents, imageDisabled, readPresets, unknownPreset, type Presets } from './presets.ts';
 import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
-import { appendLedger, checkIcon, cleanTitle, clipText, defaultIcon, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, readText, requireWorktree, root, teamDir, teamName, teams, teamTitle, writeAtomic, writeJson, type Team, type LedgerEntry } from './registry.ts';
+import { appendLedger, checkIcon, cleanGoal, cleanTitle, clipText, defaultIcon, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, readText, requireWorktree, root, teamDir, teamName, teams, teamTitle, writeAtomic, writeJson, type Team, type LedgerEntry } from './registry.ts';
 
 export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string }
 interface HerdrCreated { workspace: { workspace_id: string }; root_pane: { pane_id: string }; worktree: { path: string } }
@@ -359,24 +359,33 @@ export function retitle(id: string, title: string) {
   return `Team ${id} is now titled "${clean}".${note}`;
 }
 export function setGoal(id: string, goal: string) {
-  const text = goal.trim();
+  const text = cleanGoal(goal);
   if (!text) throw new Error('Usage: /team goal <team> <text>');
   const notes: string[] = [];
-  locked(join(root, `.participants-${id}.lock`), () => {
+  const lock = join(root, `.participants-${id}.lock`);
+  const { current, next } = locked(lock, () => {
     const current = getTeam(id);
     if (!current) throw new Error(`Unknown team: ${id}`);
     if (current.kind === 'main') throw new Error(`Main team ${id} has no goal to change.`);
     const next = { ...current, goal: text };
-    const presets = readPresets(next.worktree, next.id);
     writeJson(join(teamDir(id), 'team.json'), next);
-    try { refreshLeadPrompt(next, presets); }
-    catch (e) { notes.push(`Could not refresh the lead prompt file: ${e instanceof Error ? e.message : String(e)}`); }
-    // A workspace with no explicit team title uses the first line of the goal as its label.
-    if (next.workspace && herdrLabel(current) !== herdrLabel(next)) {
-      try { herdr(next.repo, 'workspace', 'rename', next.workspace, herdrLabel(next)); }
-      catch (e) { notes.push(`Herdr workspace label unchanged: ${e instanceof Error ? e.message : String(e)}`); }
-    }
+    return { current, next };
   });
+  try {
+    const presets = readPresets(next.worktree, next.id);
+    locked(lock, () => {
+      const latest = getTeam(id);
+      // Avoid overwriting a later edit, or recreating the prompt for a team that was closed.
+      if (latest?.goal === next.goal && latest.worktree === next.worktree && latest.preset === next.preset) refreshLeadPrompt(latest, presets);
+    });
+  } catch (e) { notes.push(`Could not refresh the lead prompt file: ${e instanceof Error ? e.message : String(e)}`); }
+  // A workspace with no explicit team title uses the first line of the goal as its label.
+  if (next.workspace && herdrLabel(current) !== herdrLabel(next)) {
+    try {
+      const latest = getTeam(id);
+      if (latest?.workspace === next.workspace && herdrLabel(latest) === herdrLabel(next)) herdr(next.repo, 'workspace', 'rename', next.workspace, herdrLabel(next));
+    } catch (e) { notes.push(`Herdr workspace label unchanged: ${e instanceof Error ? e.message : String(e)}`); }
+  }
   return [`Goal updated for ${id}. A running lead keeps its old system prompt until restarted.`, ...notes].join('\n');
 }
 // What closing a team would do, for a confirmation before anything changes.

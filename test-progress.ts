@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { findTestCommand, reporterInsertion, rewriteReporterCommand } from './progress-command.ts';
-import { testHistory, testHistoryKey } from './progress-history.ts';
-import { DartReporterFile } from './progress-reporter.ts';
+import { findTestCommand, rewriteReporterCommand } from './progress-command.ts';
+import { rejectedFileReporter, reporterGate } from './progress-compat.ts';
+import { testHistory, testHistoryKeyAt } from './progress-history.ts';
+import { DartReporterFile, sweepStaleReporters } from './progress-reporter.ts';
 import { OutputProgress, PROGRESS_TICK_MS, RESULT_MS, progressAt, visibleProgress, type OutputSnapshot, type TestProgress, type TestRunner } from './progress.ts';
-import { repoRoot } from './registry.ts';
 
 interface Running {
   command: string;
@@ -13,6 +13,8 @@ interface Running {
   estimate?: number;
   output: OutputProgress;
   reporter?: DartReporterFile;
+  reporterIdentity?: string;
+  reporterRejected?: boolean;
   snapshot: TestProgress;
 }
 
@@ -30,9 +32,9 @@ function outputSnapshot(value: unknown, final = false): OutputSnapshot | undefin
 
 // One tracker handles the row and above-editor widget, whether or not this session has an active
 // team. Each call has its own parsers, even when Pi executes sibling bash calls concurrently.
-export function trackTestProgress(pi: ExtensionAPI, changed: (event: 'start' | 'end' | 'timer') => void) {
+export function trackTestProgress(pi: ExtensionAPI, changed: (event: 'start' | 'end' | 'timer') => void,
+  history = testHistory(), gate = reporterGate) {
   const active = new Map<string, Running>();
-  const history = testHistory();
   let recent: TestProgress | undefined;
   let timer: NodeJS.Timeout | undefined;
   let expires: NodeJS.Timeout | undefined;
@@ -52,7 +54,7 @@ export function trackTestProgress(pi: ExtensionAPI, changed: (event: 'start' | '
   const create = (command: string, cwd: string, startedAt: number): Running | undefined => {
     const test = findTestCommand(command, cwd);
     if (!test) return;
-    const key = testHistoryKey(repoRoot(test.cwd) ?? test.cwd, command);
+    const key = testHistoryKeyAt(test.cwd, command);
     const estimate = history.lookup(key);
     const output = new OutputProgress(test.runner);
     return { command, runner: test.runner, startedAt, key, estimate, output,
@@ -79,18 +81,29 @@ export function trackTestProgress(pi: ExtensionAPI, changed: (event: 'start' | '
       if (run || wasTracked) changed('timer');
       syncTimer();
     }
-    if (!run || (run.runner !== 'dart test' && run.runner !== 'flutter test') || reporterInsertion(command) === undefined) return;
+    if (!run || (run.runner !== 'dart test' && run.runner !== 'flutter test')) return;
+    const identity = gate.lookup(command, ctx.cwd);
+    if (!identity) return;
     try {
       run.reporter = new DartReporterFile();
       const rewritten = rewriteReporterCommand(command, run.reporter.path);
-      if (rewritten) e.input.command = rewritten;
+      if (rewritten) {
+        run.reporterIdentity = identity;
+        e.input.command = rewritten;
+      }
     } catch { /* Fall back to the runner's regular console output. */ }
   });
+  const checkRejection = (run: Running, output?: OutputSnapshot) => {
+    if (run.reporterIdentity && !run.reporterRejected && output && rejectedFileReporter(output.text)) {
+      run.reporterRejected = true;
+      gate.reject(run.reporterIdentity);
+    }
+  };
   pi.on('tool_execution_update', e => {
     const run = active.get(e.toolCallId);
     if (!run) return;
     const partial = outputSnapshot(e.partialResult);
-    if (partial) run.output.update(partial);
+    if (partial) { checkRejection(run, partial); run.output.update(partial); }
   });
   pi.on('tool_execution_end', e => {
     const run = active.get(e.toolCallId);
@@ -98,19 +111,25 @@ export function trackTestProgress(pi: ExtensionAPI, changed: (event: 'start' | '
     active.delete(e.toolCallId);
     dropResult();
     const now = Date.now();
-    let counts;
-    try { counts = run.reporter?.poll(true) ?? run.output.finish(outputSnapshot(e.result, true)); }
+    const final = outputSnapshot(e.result, true);
+    checkRejection(run, final);
+    let reported;
+    try { reported = run.reporter?.poll(true); }
     finally { run.reporter?.dispose(); }
-    // The reporter can see a failure that was hidden by a pipe's exit code. Don't rewrite pipefail
-    // or otherwise change the original shell command's exit semantics to obtain a status.
-    const ok = !e.isError && counts.verdict !== false;
-    if (counts.completeCount && (ok || counts.verdict === false)) history.record(run.key, counts.done);
+    const counts = reported ?? run.output.finish(final);
+    // A pipe can hide the exit code. Trust observed failures, but do not invent a test result
+    // for an opaque run, or seed estimates from a failed or incomplete run.
+    const failed = e.isError || run.reporterRejected || counts.failed > 0 || counts.verdict === false;
+    const known = counts.verdict === true && (counts.done > 0 || (counts.countKnown && counts.completeCount));
+    const ok = failed ? false : known ? true : undefined;
+    if (ok && counts.completeCount) history.record(run.key, counts.done);
     recent = { ...progressAt(run.runner, counts, run.startedAt, now, run.estimate),
       finished: { ok, durationMs: e.durationMs ?? now - run.startedAt } };
     expires = setTimeout(() => { dropResult(); changed('timer'); }, RESULT_MS).unref();
     changed('end');
     syncTimer();
   });
+  pi.on('session_start', () => { sweepStaleReporters(); });
   pi.on('session_shutdown', () => {
     for (const run of active.values()) run.reporter?.dispose();
     active.clear();

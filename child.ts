@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { join, resolve } from 'node:path';
 import { lstatSync, realpathSync } from 'node:fs';
-import { registerMailbox, send } from './mailbox.ts';
+import { registerMailbox, sendProgressUpdate } from './mailbox.ts';
 import { participant } from './participant.ts';
 import { imageDisabled, readPresets, registerModels, type Presets } from './presets.ts';
 import { getTeam, root, writeJson, type Team } from './registry.ts';
@@ -43,8 +43,8 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
     const owner = state.owner();
     if (!owner) return;
     try {
-      send(owner, { to: 'lead', subject: 'Progress update', body: e.input.message });
-      return { content: [...e.content, { type: 'text', text: 'Also queued as team mail to the lead.' }] };
+      sendProgressUpdate(owner, e.input.message);
+      return { content: [...e.content, { type: 'text', text: 'Also queued for the lead without starting a turn.' }] };
     } catch (error) {
       return { content: [...e.content, { type: 'text', text: `Not sent as team mail: ${error instanceof Error ? error.message : String(error)} Use team_send if the lead needs to act.` }] };
     }

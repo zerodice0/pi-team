@@ -4,7 +4,14 @@ import { canPruneMainTeam, mainLeadLive, mainTeamId, processIdentity } from './m
 import { hasParticipantRow } from './subagents.ts';
 import { mainHistory } from './main-board.ts';
 import { occupiedSlots, reservationActive } from './main.ts';
-import { namePattern, ownTeam, teamScope, type Participant, type Team } from './registry.ts';
+import { cleanGoal, namePattern, ownTeam, teamScope, type Participant, type Team } from './registry.ts';
+
+test('team goals preserve multiple lines, strip control characters and have a bounded length', () => {
+  assert.equal(cleanGoal(' Start\r\n\n\x1bsecond\tline\u202e '), 'Start\n\n second line');
+  const long = cleanGoal('🙂'.repeat(8_000));
+  assert.equal([...long].length, 4096);
+  assert.ok(long.endsWith('…'));
+});
 
 const session = '01234567-89ab-7def-8abc-0123456789ab';
 const main: Team = { id: 'm-0123456789ab-6789ab', kind: 'main', session, preset: 'claude', repo: '/repo', worktree: '/repo',

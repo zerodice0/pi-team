@@ -39,13 +39,13 @@ function maskNamed(text: string): string {
 
 function maskOpaque(text: string) {
   return text.replace(opaque, (run: string, at: number) => {
-    if (!run.includes('/') || /[+=]/.test(run)) return '***';
-    // A relative path has at least one short component; padding and '+' are still base64 signals.
-    // An absolute path or a shell path prefix does not need a short component.
-    const prefix = text.slice(Math.max(0, at - 2), at);
-    const path = run.startsWith('/') || (/\$$/.test(prefix) && /^\w+\//.test(run)) ||
-      run.split('/').some(part => part.length > 0 && part.length <= 12);
-    return path ? run : '***';
+    // Inspect the whole shell-like word: the opaque run can start after `$`, `.` or `}`.
+    const before = /[\w./~${}+:-]*$/.exec(text.slice(0, at))?.[0] ?? '';
+    const after = /^[\w./~${}+:-]*/.exec(text.slice(at + run.length))?.[0] ?? '';
+    const word = before + run + after;
+    const path = /^(?:\/|~\/|\.\.?\/|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})\/)/.test(word) ||
+      /(?:^|\/)[\w-]+(?:\.[\w-]+)*\.[A-Za-z][A-Za-z0-9_-]*(?:\/|$)/.test(word);
+    return path && !/[+=]/.test(run) ? run : '***';
   });
 }
 

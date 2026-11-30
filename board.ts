@@ -48,7 +48,7 @@ export function status(t: Team) {
     if (registered && Math.abs((registered.startedAt ?? 0) - (entry.startedAt ?? 0)) <= 30_000) matched.add(registered.key);
     else pending.push({ role, ...entry });
   }
-  const state = lead?.state === 'done' && (pending.length || rows.some(p => live.has(p.state))) ? 'working' : leadState(lead, t.createdAt);
+  const state = lead?.state === 'done' && isLive(lead) && (pending.length || rows.some(p => live.has(p.state))) ? 'working' : leadState(lead, t.createdAt);
   return { team: t, state, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;

@@ -16,7 +16,7 @@ export interface TestProgress {
   lastFailure?: string;
   startedAt: number;
   updatedAt: number;
-  finished?: { ok: boolean; durationMs: number };
+  finished?: { ok?: boolean; durationMs: number };
 }
 
 export const PROGRESS_TICK_MS = 2_000;
@@ -40,8 +40,9 @@ export function formatProgress(p: TestProgress, now = Date.now()) {
   if (p.finished) {
     const skip = p.skipped ? ` · ${p.skipped} skipped` : '';
     const known = p.countKnown || p.done > 0;
-    if (p.finished.ok) return `${p.runner} ✓ ${known ? `${Math.max(0, p.done - p.failed - (p.skipped ?? 0))} passed${skip}` : 'passed'} · ${time}`;
-    return `${p.runner} ✗ ${p.failed ? `${p.failed} failed of ${p.done}${last}` : 'failed'}${skip} · ${time}`;
+    if (p.finished.ok === false) return `${p.runner} ✗ ${p.failed ? `${p.failed} failed of ${p.done}${last}` : 'failed'}${skip} · ${time}`;
+    if (p.finished.ok && known) return `${p.runner} ✓ ${Math.max(0, p.done - p.failed - (p.skipped ?? 0))} passed${skip} · ${time}`;
+    return `${p.runner} finished · ${time}`;
   }
   const noHistoryCounts = p.total === undefined;
   const amount = p.total && p.total > 0 ? `${p.done}/${p.totalIsEstimate ? '~' : ''}${p.total} (${percent(p.done, p.total)}%)`
@@ -110,7 +111,8 @@ export class DartReporter {
       this.hasCounts = true;
       this.counts.countKnown = true;
       this.counts.verdict = event.success === true;
-      this.counts.completeCount = event.success !== null; // The protocol uses null for an interrupted run.
+      // False can include a suite that failed to load; null indicates interruption.
+      this.counts.completeCount = this.counts.verdict && [...this.tests.values()].every(test => test.outcome !== undefined);
     }
   }
 
@@ -154,7 +156,7 @@ function dartStatus(c: Counts, line: string) {
   c.skipped = skip;
   c.countKnown = true;
   if (/^(?:All tests passed|Some tests failed)!/.test(label)) {
-    c.verdict = fail === 0;
+    c.verdict = fail === 0 && label.startsWith('All tests passed');
     c.completeCount = c.verdict;
   }
 }
@@ -198,7 +200,12 @@ function pytestLine(c: Counts, line: string) {
 
 function cargoParser(): RunnerParser {
   let baseDone = 0, baseFailed = 0, baseSkipped = 0, inBinary = false;
-  const beginBinary = (c: Counts) => { baseDone = c.done; baseFailed = c.failed; baseSkipped = c.skipped ?? 0; inBinary = true; };
+  const beginBinary = (c: Counts) => {
+    baseDone = c.done; baseFailed = c.failed; baseSkipped = c.skipped ?? 0;
+    inBinary = true;
+    c.completeCount = false;
+    if (c.verdict !== false) c.verdict = undefined;
+  };
   return { line(c, line) {
     if (/^\s*running \d+ tests?\s*$/.test(line)) { beginBinary(c); return; }
     const test = /^test (.+?)\s+\.\.\.\s+(ok|FAILED|ignored)(?:\s|,|$)/.exec(line);
@@ -220,6 +227,8 @@ function cargoParser(): RunnerParser {
       c.verdict = c.verdict !== false && summary[1] === 'ok';
       c.completeCount = c.verdict; // Cargo may stop before running later binaries after a failure.
       inBinary = false;
+    } else if (/^error(?:\[[A-Z0-9]+\])?:/.test(line)) {
+      c.verdict = false; c.completeCount = false;
     } else if (/^\s+[^\s].*--- FAILED$/.test(line)) c.lastFailure = failureLabel(line.replace(/--- FAILED$/, ''));
   } };
 }

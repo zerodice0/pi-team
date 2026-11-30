@@ -4,14 +4,14 @@ import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
 import { join } from 'node:path';
 import { mainLeadLive } from './main-team.ts';
-import { displayedTask } from './step.ts';
+import { displayedTask, maskSecrets } from './step.ts';
 import { formatProgress } from './progress.ts';
 import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, participantProgress, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
 
 export type Address = { team: string; key: string };
 interface Message {
   v: 1; id: string; team: string; from: string; to: string; replyTo?: string; subject?: string;
-  body: string; refs?: string[]; hops: number; sentAt: number; mainLeads?: string[]; listener?: string;
+  body: string; refs?: string[]; hops: number; sentAt: number; mainLeads?: string[]; listener?: string; passive?: true;
 }
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 function ulid(at: number) {
@@ -33,8 +33,8 @@ export function fromMainSession(mail: { from?: string; mainLeads?: readonly stri
   try { return lookup(id)?.kind === 'main'; } catch { return false; }
 }
 function transition(m: Message, event: LedgerEntry['event'], reason?: string) {
-  const { id, from, to, replyTo, subject, body } = m;
-  const entry = { event, at: Date.now(), id, from, to, replyTo, subject, body: event === 'sent' ? body : undefined, reason, mainLeads: m.mainLeads };
+  const { id, from, to, replyTo, subject, body, passive } = m;
+  const entry = { event, at: Date.now(), id, from, to, replyTo, subject, body: event === 'sent' ? body : undefined, reason, mainLeads: m.mainLeads, passive };
   log(m.team, entry);
   const src = senderTeam(m);
   if (src && src !== m.team && getTeam(src)) log(src, entry);
@@ -95,7 +95,10 @@ function listenerFor(team: string, session?: string) {
   const listener = readJson<MainListener>(listenerPath(team, lead));
   return listener && lead.pid === listener.pid && lead.startedAt === listener.startedAt && mainLeadLive(lead, session) ? listener : undefined;
 }
-export function send(sender: Address | undefined, p: Send) {
+export function sendProgressUpdate(sender: Address, body: string) {
+  return send(sender, { to: 'lead', subject: 'Progress update', body: maskSecrets(body) }, true);
+}
+export function send(sender: Address | undefined, p: Send, passive?: true) {
   if (!p.body.trim() || Buffer.byteLength(p.body) > 4096) throw new Error('Message body must be 1–4096 UTF-8 bytes.');
   if (p.replyTo && !idPattern.test(p.replyTo)) throw new Error('Invalid replyTo ID.');
   return locked(mailLock, () => {
@@ -122,10 +125,10 @@ export function send(sender: Address | undefined, p: Send) {
       if (state === 'closed' || state === 'undelivered') throw new Error('Cannot reply to a closed or undelivered message.');
     }
     const mainRate = join(root, 'main-rate.json');
-    const recent = sender
-      ? scope.get(sender.team)!.events.filter(e => e.event === 'sent' && e.at > now - 60_000 && e.from === from).map(e => e.at)
+    const recent = passive ? [] : sender
+      ? scope.get(sender.team)!.events.filter(e => e.event === 'sent' && !e.passive && e.at > now - 60_000 && e.from === from).map(e => e.at)
       : (readJson<number[]>(mainRate) ?? []).filter(at => at > now - 60_000);
-    if (recent.length + dest.length > 20) throw new Error('Sender limit is 20 messages per minute.');
+    if (!passive && recent.length + dest.length > 20) throw new Error('Sender limit is 20 messages per minute.');
     for (const [team, { events }] of scope) {
       const main = getTeam(team)?.kind === 'main';
       if (teamMailCount(events, main, now) + dest.filter(d => team === src || d.team === team).length > 500) {
@@ -137,7 +140,7 @@ export function send(sender: Address | undefined, p: Send) {
       if (offline(d)) return { to: address(d), state: 'undelivered', reason: unavailable(d) };
       const mainLeads = [sender, d].flatMap(a => a?.key === 'lead' && getTeam(a.team)?.kind === 'main' ? [a.team] : []);
       const message: Message = { v: 1, id: ulid(now), team: d.team, from, to: address(d), replyTo: p.replyTo, subject: p.subject, body: p.body,
-        refs: p.refs, hops, sentAt: now, listener: listeners.get(d)?.token, ...(mainLeads.length ? { mainLeads } : {}) };
+        refs: p.refs, hops, sentAt: now, listener: listeners.get(d)?.token, passive, ...(mainLeads.length ? { mainLeads } : {}) };
       transition(message, 'sent');
       if (d.key !== 'lead' && !members(d.team).some(m => m.key === d.key && isLive(m))) {
         transition(message, 'undelivered', 'Member is not live.');
@@ -250,8 +253,10 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
           const retryAfterAbort = queued.has(m.id) && settled === true;
           // An abort may have cleared the steer queue. Recover the message without starting a
           // new turn against the user's intent; it is present when the user next prompts.
+          // Pi appends passive mail immediately when idle or at the end of the current turn.
+          // Do not steer a running lead or start a turn just to read an update.
           pi.sendMessage({ customType: 'pi-team-mail', content: renderMessage(m), display: true, details: m },
-            { deliverAs: 'steer', triggerTurn: !retryAfterAbort && (a.key === 'lead' || !ctx.isIdle()) });
+            { deliverAs: 'steer', triggerTurn: !m.passive && !retryAfterAbort && (a.key === 'lead' || !ctx.isIdle()) });
           queued.add(m.id);
           if (!announced.has(m.id)) { announced.add(m.id); available?.(); }
         }

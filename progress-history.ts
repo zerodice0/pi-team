@@ -1,13 +1,29 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { locked, readJson, root, writeJson } from './registry.ts';
+import { git, locked, readJson, repoRoot, root, writeJson } from './registry.ts';
 import { normalizeTestCommand } from './progress-command.ts';
 
 interface Entry { key: string; total: number }
 const LIMIT = 200;
 export const progressHistoryFile = join(root, 'test-progress-history.json');
-export const testHistoryKey = (repo: string, command: string, injectedFile?: string) =>
-  createHash('sha256').update(repo).update('\0').update(normalizeTestCommand(command, injectedFile)).digest('hex');
+export const testHistoryKey = (repo: string, command: string, folder = '', injectedFile?: string) =>
+  createHash('sha256').update(repo).update('\0').update(folder.replace(/\/$/, '')).update('\0').update(normalizeTestCommand(command, injectedFile)).digest('hex');
+
+const folders = new Map<string, string>();
+export function testHistoryKeyAt(cwd: string, command: string) {
+  const repo = repoRoot(cwd);
+  if (!repo) return testHistoryKey(cwd, command);
+  let folder = folders.get(cwd);
+  if (folder === undefined) {
+    // Use the actual checkout prefix, not its distance from the common repository directory:
+    // linked worktrees usually live next to, rather than inside, the main checkout.
+    try { folder = git(cwd, ['rev-parse', '--show-prefix']); }
+    catch { return testHistoryKey(cwd, command); }
+    if (folders.size >= LIMIT) folders.delete(folders.keys().next().value!);
+    folders.set(cwd, folder);
+  }
+  return testHistoryKey(repo, command, folder);
+}
 
 function entries(file: string) {
   const data = readJson<unknown>(file);

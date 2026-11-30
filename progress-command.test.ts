@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { findTestCommand, normalizeTestCommand, rewriteReporterCommand } from './progress-command.ts';
-import { testHistory, testHistoryKey } from './progress-history.ts';
+import { testHistory, testHistoryKey, testHistoryKeyAt } from './progress-history.ts';
 
 const cases = [
   ['fvm flutter test -j 4 2>&1 | tail -4', 'fvm flutter test --file-reporter json:/tmp/reporter.jsonl -j 4 2>&1 | tail -4'],
@@ -71,7 +72,7 @@ test('history normalizes whitespace, preserves quoted filters and uses the same 
     const file = '/tmp/a space.jsonl';
     assert.equal(normalizeTestCommand(input), normalizeTestCommand(cmd));
     const key = testHistoryKey('/repo', cmd);
-    assert.equal(testHistoryKey('/repo', rewriteReporterCommand(input, file)!, file), key);
+    assert.equal(testHistoryKey('/repo', rewriteReporterCommand(input, file)!, '', file), key);
     assert.equal(history.lookup(key), undefined);
     history.record(key, 10);
     history.record(key, 12);
@@ -84,4 +85,41 @@ test('history normalizes whitespace, preserves quoted filters and uses the same 
     assert.equal(history.lookup(key), undefined);
     assert.equal(JSON.parse(readFileSync(path, 'utf8')).length, 200);
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('do not track attempts to find help, lists, versions or other tests that are not run', () => {
+  for (const command of [
+    'flutter test -h', 'fvm flutter test --help 2>&1 | tail -3', 'fvm dart test --version',
+    'dart test --list', 'cargo test --no-run', 'cargo +stable test -- --list', 'cargo test --version', 'cargo test -V',
+    'pytest --collect-only', 'uv run --with pytest pytest --collectonly', 'python -m pytest --co',
+    'pytest --fixtures', 'pytest --version', 'npx jest --listTests', 'jest --version',
+    'vitest list test/example.js', 'vitest -v', './gradlew test --dry-run', 'gradle test -m',
+    'gradle test --version', './gradlew help --task test', 'xcodebuild test -list', 'xcodebuild test -enumerate-tests',
+    'xcodebuild test -version', 'dart --version', 'flutter --version',
+  ]) {
+    assert.equal(findTestCommand(command, '/repo'), undefined, command);
+    assert.equal(rewriteReporterCommand(command, '/tmp/report.jsonl'), undefined, command);
+  }
+  assert.equal(findTestCommand('pytest -v -- test.py', '/repo')?.runner, 'pytest');
+  assert.equal(findTestCommand('jest list', '/repo')?.runner, 'jest');
+  assert.equal(findTestCommand('cargo test --no-run && pytest -q', '/repo')?.runner, 'pytest');
+});
+
+test('history separates sibling working folders but shares a folder across linked worktrees', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pi-progress-worktrees-')));
+  const repo = join(dir, 'repo'), linked = join(dir, 'linked');
+  const given = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+  try {
+    mkdirSync(join(repo, 'packages', 'a'), { recursive: true });
+    mkdirSync(join(repo, 'packages', 'b'));
+    given(repo, 'init');
+    given(repo, 'worktree', 'add', '--orphan', '-b', 'fixture-linked', linked);
+    const a = join(repo, 'packages', 'a'), alias = join(linked, 'packages', 'a');
+    mkdirSync(alias, { recursive: true });
+    const command = 'dart test';
+    assert.equal(testHistoryKeyAt(a, command), testHistoryKey(repo, command, 'packages/a'));
+    assert.equal(testHistoryKeyAt(a, command), testHistoryKeyAt(alias, command));
+    assert.notEqual(testHistoryKeyAt(a, command), testHistoryKeyAt(join(repo, 'packages', 'b'), command));
+    assert.notEqual(testHistoryKeyAt(a, command), testHistoryKeyAt(repo, command));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

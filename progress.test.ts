@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { DartReporterFile } from './progress-reporter.ts';
+import { DartReporterFile, sweepStaleReporters } from './progress-reporter.ts';
 import { DartReporter, emptyCounts, formatProgress, OutputProgress, progressAt, RESULT_MS, visibleProgress, type Counts } from './progress.ts';
 
 const progressCases = [
@@ -124,7 +126,7 @@ test('Dart counts completed file loads, skipped tests and errors without countin
   assert.equal(formatProgress(progressAt('flutter test', reporter.current()!, 0, 0), 2123), 'flutter test 1/2 files (50%) · 0 failed · 0:02');
   send(5);
   assert.deepEqual(reporter.current(), { done: 2, failed: 1, skipped: 1, filesTotal: 2, filesDone: 1, countKnown: true,
-    lastFailure: 'guard token=***', verdict: false, completeCount: true });
+    lastFailure: 'guard token=***', verdict: false, completeCount: false });
 });
 
 test('Dart console JSON ignores errors from a passing retry and does not count interrupted runs as complete', () => {
@@ -181,4 +183,29 @@ test('format exact, estimated, unknown, running and finished progress; mask and 
   assert.equal(visibleProgress(failure, 100 + RESULT_MS - 1), failure);
   assert.equal(visibleProgress(failure, 100 + RESULT_MS), undefined);
   assert.equal(formatProgress({ ...at({ done: 8025, failed: 0 }), finished: { ok: true, durationMs: 744000 } }), 'flutter test ✓ 8025 passed · 12:24');
+});
+
+test('reporter sweep skips active, recent, legacy and symlinked paths', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-progress-sweep-'));
+  const now = Date.now(), old = new Date(now - 25 * 60 * 60 * 1_000);
+  const make = (name: string, elapsed = true) => {
+    const path = join(dir, name);
+    mkdirSync(path);
+    if (elapsed) utimesSync(path, old, old);
+    return path;
+  };
+  try {
+    const gone = make('pi-team-test-2147483647-old123');
+    const active = make(`pi-team-test-${process.pid}-live12`);
+    const newer = make('pi-team-test-2147483647-new123', false);
+    const freshReport = make('pi-team-test-2147483647-report');
+    writeFileSync(join(freshReport, 'report.jsonl'), '\n');
+    utimesSync(freshReport, old, old);
+    const legacy = make('pi-team-test-old456');
+    const link = join(dir, 'pi-team-test-2147483647-link12');
+    symlinkSync(legacy, link);
+    sweepStaleReporters(dir, now);
+    assert.equal(existsSync(gone), false);
+    for (const kept of [active, newer, freshReport, legacy, link]) assert.equal(existsSync(kept), true, kept);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

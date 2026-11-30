@@ -48,6 +48,12 @@ export function cleanTitle(title: unknown) {
   const text = flat(title);
   return text ? clipText(text, 60) : undefined;
 }
+export function cleanGoal(goal: string) {
+  const text = goal.replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim();
+  const chars = [...text];
+  const max = 4096;
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : text;
+}
 // Goals are often whole briefs: skip heading-only lines such as "## 목표", markdown markers and labels.
 const goalLabel = /^(?:목표|목적|작업|과제|요약|goal|objective|task|summary)(?:\s*[:：]\s*|\s+|$)/iu;
 export function goalParts(goal: string) {
@@ -108,7 +114,7 @@ export interface Snapshot { at: number; members: Participant[]; fleet: FleetEntr
 export interface LedgerEntry {
   event: 'sent' | 'delivered' | 'replied' | 'closed' | 'undelivered' | 'fallback' | 'route';
   at: number; id?: string; from?: string; to?: string; replyTo?: string; subject?: string; body?: string;
-  model?: string; reason?: string; sideEffects?: boolean; until?: number; mainLeads?: string[];
+  model?: string; reason?: string; sideEffects?: boolean; until?: number; mainLeads?: string[]; passive?: true;
 }
 export function mkdir(path: string) { mkdirSync(path, { recursive: true, mode: 0o700 }); }
 export function errorCode(e: unknown) { return (e as NodeJS.ErrnoException)?.code; }
