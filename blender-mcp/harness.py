@@ -7,6 +7,7 @@ main thread instead. It exits when stopped or when the launching process disappe
 """
 import argparse
 import importlib.util
+import inspect
 import os
 import signal
 import socket
@@ -56,8 +57,15 @@ def main():
         server.socket.bind((server.host, server.port))
         server.socket.listen(5)
         server.running = True
-        server.server_thread = threading.Thread(target=server._server_loop, daemon=True)
+        # mcp-for-blender 2.4.0 passes the listening socket to the accept loop; earlier releases
+        # took none. Without the argument the loop died at once and every connection hung.
+        loop_args = (server.socket,) if 'listener' in inspect.signature(server._server_loop).parameters else ()
+        server.server_thread = threading.Thread(target=server._server_loop, args=loop_args, daemon=True)
         server.server_thread.start()
+        server.server_thread.join(0.5)
+        if not server.server_thread.is_alive():
+            # Stop here so the launcher reports a failed start instead of a port nobody serves.
+            raise RuntimeError('the mcp-for-blender accept loop ended at once; this release changed its server internals')
         if hasattr(addon, '_register_edit_capture_handlers'):
             addon._register_edit_capture_handlers()
         print(f'PI_TEAM_BLENDER_MCP_READY port={args.port} pid={os.getpid()} blender={bpy.app.version_string}', flush=True)

@@ -8,7 +8,7 @@ so several members can model at once without sharing a scene.
 
 stdout belongs to the MCP protocol; diagnostics go to stderr and Blender's output to a log file.
 Environment: PI_TEAM_BLENDER (Blender executable), PI_TEAM_BLENDER_MCP (uv package spec,
-default mcp-for-blender@latest), PI_TEAM_BLENDER_TIMEOUT (seconds to wait for Blender, default 120).
+default the release below), PI_TEAM_BLENDER_TIMEOUT (seconds to wait for Blender, default 120).
 """
 import os
 import shutil
@@ -20,6 +20,10 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# harness.py drives the addon's server internals, which a release may change (2.4.0 gave the accept
+# loop a new argument and every call hung until harness.py followed). So the release is pinned to
+# one this harness was run against; raise it after checking a call end to end.
+DEFAULT_RELEASE = 'mcp-for-blender==2.4.0'
 LOGS = Path.home() / '.cache' / 'pi-team' / 'blender-mcp'
 
 
@@ -85,7 +89,7 @@ def main():
     if not blender or not uvx:
         note(f'missing {"Blender" if not blender else "uvx (install uv)"}; set PI_TEAM_BLENDER or PATH.')
         return 1
-    version, addon = resolve_release(uvx, os.environ.get('PI_TEAM_BLENDER_MCP', 'mcp-for-blender@latest'))
+    version, addon = resolve_release(uvx, os.environ.get('PI_TEAM_BLENDER_MCP', DEFAULT_RELEASE))
     if not addon:
         return 1
     LOGS.mkdir(parents=True, exist_ok=True)
