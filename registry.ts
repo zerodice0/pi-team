@@ -88,11 +88,15 @@ export function checkIcon(icon: unknown, where: string) {
 export interface Participant {
   key: string; role: string; pid: number; sessionId: string; sessionFile?: string; at: number;
   startedAt?: number; waitSince?: number;
+  task?: string; step?: string; stepSince?: number;
   state: 'idle' | 'working' | 'waiting' | 'done' | 'failed' | 'stopped';
   model?: string; level?: string; fallback?: boolean; tool?: string; path?: string; tokens: number; sideEffects: boolean;
   // When the router last chose a model for this participant.
   routedAt?: number;
   result?: string; error?: string; diff?: string; changedPaths?: string[];
+}
+export function stepSeconds(p: Pick<Participant, 'step' | 'stepSince'>, now = Date.now()) {
+  return p.step && p.stepSince !== undefined ? Math.max(0, Math.floor((now - p.stepSince) / 1000)) : undefined;
 }
 export interface FleetEntry { key: string; agent: string; model?: string; startedAt?: number; tokens?: { total?: number } }
 export interface Snapshot { at: number; members: Participant[]; fleet: FleetEntry[] }

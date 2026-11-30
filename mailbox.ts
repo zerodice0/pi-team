@@ -3,7 +3,7 @@ import { Type } from 'typebox';
 import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
 import { join } from 'node:path';
-import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, names, readJson, root, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
+import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, names, readJson, root, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
 
 export type Address = { team: string; key: string };
 interface Message {
@@ -174,16 +174,19 @@ export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | unde
       for (const m of storedMessages(a)) if (states.get(m.id)?.event === 'sent') transition(m, 'undelivered', 'Member exited before delivery.');
     });
   });
-  pi.registerTool({ name: 'team_peers', label: 'Team peers', description: 'List your team addresses and live member states; leads may also see other leads.', parameters: Type.Object({}),
+  pi.registerTool({ name: 'team_peers', label: 'Team peers', description: 'List team addresses, assigned tasks and current steps with elapsed seconds. Leads may also see other lead addresses.', parameters: Type.Object({}),
     async execute() {
       const a = owner();
-      // States and addresses only: full rows carried every finished member's result, 14-25k characters a call.
-      const brief = (p: Participant) => ({ key: p.key, role: p.role, state: p.state, ...(p.model ? { model: p.model.split('/').pop() } : {}),
-        ...(p.tool && isLive(p) ? { tool: p.tool } : {}), ...(p.error ? { error: p.error.replace(/\s+/g, ' ').slice(0, 200) } : {}) });
+      const now = Date.now();
+      // Keep only the fields needed to identify peers and see what they are doing; omit full results.
+      const identity = (p: Participant) => ({ key: p.key, state: p.state, task: p.task });
+      const brief = (p: Participant) => ({ ...identity(p), role: p.role, ...(p.model ? { model: p.model.split('/').pop() } : {}),
+        ...(isLive(p) ? { tool: p.tool, step: p.step, stepFor: stepSeconds(p, now) } : {}),
+        ...(p.error ? { error: p.error.replace(/\s+/g, ' ').slice(0, 200) } : {}) });
       const lead = getLead(a.team);
       const rows = members(a.team);
       return text(JSON.stringify({ self: a.key, team: a.team, lead: lead ? brief(lead) : 'not registered', live: rows.filter(isLive).map(brief),
-        finished: rows.filter(m => !isLive(m)).map(m => `${m.key} ${m.state}`),
+        finished: rows.filter(m => !isLive(m)).map(identity),
         ...(a.key === 'lead' ? { otherLeads: teams().filter(t => t.id !== a.team).map(t => address({ team: t.id, key: 'lead' })) } : {}) }));
     } });
   pi.registerTool({ name: 'team_send', label: 'Send team message', description: 'Send to a peer address. Use replyTo with the received message ID for a threaded reply.', parameters: sendParams,

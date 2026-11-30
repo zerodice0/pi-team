@@ -1,11 +1,12 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import type { OverlayOptions, TuiMouseEvent } from '@earendil-works/pi-tui';
-import { join } from 'node:path';
+import { visibleWidth, type OverlayOptions, type TuiMouseEvent } from '@earendil-works/pi-tui';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { status, teamLabel } from './board.ts';
 import { activity, clip, divider, edge, fg, glyph, headline, live, modelName, oneLine, row, short, spin, SPIN_MS, wrap, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
-import { goalDetail, readJson, root, scopedTeams, writeJson } from './registry.ts';
+import { goalDetail, readJson, root, scopedTeams, stepSeconds, writeJson, type Participant } from './registry.ts';
 import { quietAsyncWidget, subagentFeed, subagentLines } from './subagents.ts';
 
 // A non-capturing side panel, so the user can keep typing while teams work.
@@ -27,7 +28,8 @@ const REFRESH_MS = 2000;
 const positionFile = join(root, 'panel.json');
 const KEY = 10;
 const MODEL = 17;
-function memberLine(p: { key: string; model?: string; level?: string; fallback?: boolean; tool?: string; path?: string; error?: string }, state: string, seed = 0, now = Date.now()): Line {
+type PanelPerson = Pick<Participant, 'key' | 'model' | 'level' | 'fallback' | 'tool' | 'path' | 'error' | 'task' | 'step' | 'stepSince'>;
+function memberLine(p: PanelPerson, state: string, seed = 0, now = Date.now()): Line {
   const [still, tone] = glyph[state] ?? ['?', 'label'];
   const mark = state === 'working' ? spin(seed, now) : still;
   const busy = state === 'working' || state === 'waiting';
@@ -37,16 +39,26 @@ function memberLine(p: { key: string; model?: string; level?: string; fallback?:
     right: [[clip(modelName(p.model, p.level), MODEL), p.fallback ? 'warn' : 'label']],
   };
 }
-export function teamLines(d: Info, inner: number, now = Date.now()): Line[] {
+function taskLine(p: PanelPerson, inner: number, now: number): Line | undefined {
+  const seconds = stepSeconds(p, now);
+  const elapsed = seconds === undefined ? undefined : `${seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ` : ''}${seconds >= 60 ? `${Math.floor(seconds / 60) % 60}m ` : ''}${seconds % 60}s`;
+  if (!p.task && !elapsed) return undefined;
+  const detail = elapsed ? p.task ? ` · ${elapsed}` : elapsed : '';
+  const indent = '      ';
+  const task = p.task ? clip(p.task, inner - indent.length - visibleWidth(detail)) : '';
+  return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']] };
+}
+export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'normal' | 'detail' | 'summary' = 'normal'): Line[] {
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
-  const { state, mark, tone, summary, summaryTone } = headline(d);
+  const { state, mark, tone, summary, summaryTone, finished } = headline(d);
+  const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished`;
   const lines: Line[] = [{
     left: [[state === 'working' ? spin(0, now) : mark, tone], [' '], [teamLabel(d.team), 'name', true]],
-    right: [[summary, summaryTone]],
+    right: [[mode === 'summary' ? counts : summary, summaryTone]],
   }];
   const goal = wrap(goalDetail(d.team), inner - 2, d.state === 'done' ? 1 : 2);
   lines.push(...goal.map(text => ({ left: [['  '], [text, 'name']] as Segment[] })));
-  if (d.state === 'done') return lines;
+  if (d.state === 'done' || mode === 'summary') return lines;
   const followUp = d.sent.filter(e => e.from === 'main' && e.to === `lead@${d.team.id}`).at(-1);
   if (followUp?.body) lines.push({ left: [['  + ', 'dim'], [oneLine(followUp.body), 'label']] });
   const people: { p: Parameters<typeof memberLine>[0]; state: string }[] = [
@@ -61,7 +73,11 @@ export function teamLines(d: Info, inner: number, now = Date.now()): Line[] {
   // With nothing live, finished members are the story; otherwise fold them into one line.
   if (done.length && people.length <= 1 && done.length <= LIVE_ROWS - shown.length) shown.push(...done.map(p => ({ p, state: p.state })));
   else if (done.length) tail.push({ left: [['    '], [glyph.done[0], 'good'], [' '], [`${done.length} finished: ${done.map(p => p.key).join(', ')}`, 'label']] });
-  const members = [...shown.map(({ p, state }, i) => memberLine(p, state, i + 1, now)), ...tail];
+  const members = [...shown.flatMap(({ p, state }, i) => {
+    const line = memberLine(p, state, i + 1, now);
+    const detail = mode === 'detail' && live.has(state) ? taskLine(p, inner, now) : undefined;
+    return detail ? [line, detail] : [line];
+  }), ...tail];
   if (members.length) lines.push(...members);
   else lines.push({ left: [['    '], ['lead has not started yet', 'label']] });
   const mail = d.sent.filter(e => e.from !== 'main').at(-1);
@@ -97,7 +113,10 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   const clampX = (x: number, cols: number) => Math.min(0, Math.max(-Math.max(0, cols - RIGHT - WIDTH), x));
   const clampY = (y: number, rows: number) => Math.min(maxY(rows), Math.max(0, y));
   const save = () => { try { writeJson(positionFile, { v: 2, offsetX: options.offsetX ?? 0, offsetY: options.offsetY ?? DEFAULT_Y }); } catch { /* position is a convenience */ } };
-  const rank = (d: Info) => d.team.id === current ? 0 : d.state === 'done' ? 2 : 1;
+  let workspaceTeam = current;
+  const rank = (d: Info) => d.team.id === workspaceTeam ? 0 : d.state === 'done' ? 2 : 1;
+  const teamBlock = (d: Info, inner: number, now: number) =>
+    teamLines(d, inner, now, workspaceTeam === undefined ? 'normal' : d.team.id === workspaceTeam ? 'detail' : 'summary');
   // Heartbeats rewrite lead.json and members every two seconds without changing what the panel shows.
   // Ask for a frame only when the drawn content changes; pi still calls render() on every frame it draws.
   let terminalSize: { columns: number; rows: number } = { columns: 0, rows: 0 };
@@ -106,12 +125,19 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   // This session's background subagents. A lead's members are already in its team block.
   const feed = subagentFeed(pi, agent => !!current && agent.endsWith(`.team-${current}`), () => check());
   const check = () => {
-    const next = JSON.stringify([loadError, elsewhere, inRepo, data.map(d => teamLines(d, drawnWidth - 4)), subagentLines(feed.data(), drawnWidth - 4)]);
+    const now = Date.now();
+    const next = JSON.stringify([loadError, elsewhere, inRepo, data.map(d => teamBlock(d, drawnWidth - 4, now)), subagentLines(feed.data(), drawnWidth - 4)]);
     if (next !== drawn) { drawn = next; rerender?.(); }
   };
   const load = () => {
     try {
       const scope = scopedTeams(cwd);
+      const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+      const folder = real(cwd);
+      workspaceTeam = current ?? scope.here.find(team => {
+        const rel = relative(real(team.worktree), folder);
+        return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
+      })?.id;
       data = scope.here.map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
       elsewhere = scope.elsewhere.length;
       inRepo = !!scope.repo;
@@ -139,8 +165,9 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
           const inner = width - 4;
           const active = data.filter(d => d.state !== 'done').length;
           const subs = subagentLines(feed.data(), inner);
+          const now = Date.now();
           const blocks: Line[][] = loadError ? [[{ left: [[oneLine(loadError), 'crit']] }]]
-            : data.length ? data.map(d => teamLines(d, inner))
+            : data.length ? data.map(d => teamBlock(d, inner, now))
             : subs.length ? []
             : [[{ left: [[!inRepo ? 'This folder is not a Git repository' : elsewhere ? 'No teams in this repository' : 'No teams running', 'name', true]] }, { left: [['/team start <preset> -- <goal>', 'label']] },
               { left: [['Drag this title to move · alt+t to hide', 'label']] }]];

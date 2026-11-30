@@ -107,7 +107,8 @@ const balance = [
   '- Hand off midway: when work you started yourself has you reading more than 3-4 files, or fixing the same problem a third time, stop and brief a member with what you found so far (paths, findings, what failed).',
   '- Look at an image yourself only when you must judge it for the user, and not the same image twice.',
   '- For a follow-up on the same files, resume the member that did the previous round instead of starting a fresh one that has to reread everything: find its exact run id with subagent action "status" or "children.list" (a "Mission" id is not a run id), then call action "resume" with that id and a message. Start a fresh member only for a different role, when resume is rejected, or when the previous one has a very large context.',
-  '- Call team_peers only when you need addresses or states.',
+  '- Call team_peers only when you need addresses, states or current steps.',
+  '- Before telling the user what a member is doing, call team_peers and read its step: a long-running bash call may be a wait loop rather than a build or test.',
   '- When you finish with team_report status done, you get a retrospective draft built from the run records; follow its instructions briefly.',
   '- When a task needs knowledge a role does not carry, search installed skills with team_skills and give that one member the extra skills through the subagent skill option. New skills are not installed during a team run; mention the gap in your report instead.',
 ].join('\n');

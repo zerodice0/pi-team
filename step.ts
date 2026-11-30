@@ -1,0 +1,128 @@
+import { isAbsolute, relative, sep } from 'node:path';
+
+const secretWords = 'token|secret|password|passwd|pwd|key|auth|credential|cookie';
+const secretName = new RegExp(secretWords, 'i');
+const namedSecret = String.raw`([\w.-]*(?:${secretWords})[\w.-]*)`;
+// A shell value can join quoted and unquoted pieces into a single argument.
+const shellPart = String.raw`(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\$\([^)]*\)|\x60(?:\\[\s\S]|[^\\\x60])*\x60|\\[\s\S]|[^\s'"\\;&|<>()\x60])`;
+const shellValue = `${shellPart}+`;
+const opaque = /[A-Za-z0-9+/_-]{32,}={0,2}/g;
+
+function maskNamed(text: string): string {
+  return text
+    // Do URL components before matching shell words, so a credential cannot consume the rest of a URL.
+    .replace(/(\b[a-z][a-z\d+.-]*:\/\/[^\s/:@'"<>]+:)[^\s/@'"<>]+@/gi, '$1***@')
+    .replace(/([?&])([\w.%+-]+)=([^\s&#'"`;|<>]*)/g, (match, delimiter: string, name: string) => {
+      let decoded = name;
+      try { decoded = decodeURIComponent(name); } catch { /* Keep the original name for malformed escapes. */ }
+      return secretName.test(decoded) ? `${delimiter}${name}=***` : match;
+    })
+    .replace(/("authorization:[ \t]*)(?:\\[^\r\n]|[^"\\\r\n])*("|$)|('authorization:[ \t]*)[^'\r\n]*('|$)|\b(authorization:[ \t]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|[^\r\n'";&|<>])*/gi,
+      (_match, double: string, dClose: string, single: string, sClose: string, plain: string) =>
+        double ? `${double}***${dClose}` : single ? `${single}***${sClose}` : `${plain}***`)
+    .replace(new RegExp(String.raw`\b(bearer[ \t]+)${shellValue}`, 'gi'), '$1***')
+    .replace(/(--dart-define(?:=|[ \t]+)"[\w.-]+=)(?:\\[\s\S]|[^"\\])*("|$)|(--dart-define(?:=|[ \t]+)'[\w.-]+=)[^']*('|$)/gi,
+      (_match, double: string, dClose: string, single: string, sClose: string) => double ? `${double}***${dClose}` : `${single}***${sClose}`)
+    .replace(new RegExp(String.raw`(--dart-define(?:=|[ \t]+)[\w.-]+=)(${shellValue})?`, 'gi'), '$1***')
+    .replace(new RegExp(String.raw`("(?:--)?(?=[\w.-]+=)${namedSecret}=)(?:\\[\s\S]|[^"\\])*("|$)|('(?:--)?(?=[\w.-]+=)${namedSecret}=)[^']*('|$)`, 'gi'),
+      (_match, double: string, _doubleName: string, dClose: string, single: string, _singleName: string, sClose: string) =>
+        double ? `${double}***${dClose}` : `${single}***${sClose}`)
+    .replace(new RegExp(String.raw`(^|[\s;&|('"])(--)(?=[\w.-]+[= \t])${namedSecret}(=|[ \t]+)(${shellValue})?`, 'gi'),
+      (match, boundary: string, prefix: string, name: string, delimiter: string, value?: string) =>
+        value || delimiter === '=' ? `${boundary}${prefix}${name}${delimiter}***` : match)
+    .replace(new RegExp(String.raw`(^|[\s;&|('"{,])(?=[\w.-]+=)${namedSecret}=(${shellValue})?`, 'gi'), '$1$2=***');
+}
+
+/** Redact before deriving any bounded preview of untrusted text. */
+export function maskSecrets(text: string): string {
+  return maskNamed(text).replace(opaque, '***');
+}
+
+const flat = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim();
+function limit(text: string, max: number): string {
+  const chars = [...flat(text)];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : chars.join('');
+}
+
+export const childTaskText = (brief: string) => brief.trim().replace(/^Task:[ \t]*/iu, '').trimStart();
+
+export function sessionTaskLabel(sessionName: string | undefined, brief: string): string | undefined {
+  const label = /^pi-team\.[^\s:]+:\s*(.+)$/su.exec(sessionName ?? '')?.[1]?.trim();
+  const excerpt = label?.replace(/(?:\.{3}|…)$/u, '');
+  // pi-subagents also uses the flattened brief as the session-name suffix when no label was given.
+  if (label && excerpt && !flat(childTaskText(brief)).startsWith(excerpt)) {
+    // The upstream session name may already be clipped. Drop its unfinished final word first.
+    const safeLabel = excerpt === label ? label : excerpt.replace(/\S+$/u, '').trimEnd();
+    if (safeLabel) return limit(maskSecrets(safeLabel), 80) || undefined;
+  }
+  return undefined;
+}
+
+export function taskLabel(explicitLabel: string | undefined, brief: string): string | undefined {
+  if (explicitLabel?.trim()) return limit(maskSecrets(explicitLabel), 80);
+  for (const line of childTaskText(brief).split(/\r?\n|\r/)) {
+    const text = line.trim();
+    if (!text || /^(?:#{1,6}(?:\s|$)|[-=_*]{3,}$|```|~~~)/u.test(text)) continue;
+    return limit(maskSecrets(text.replace(/^(?:[-*+>]|\d+[.)])\s+/u, '')), 80) || undefined;
+  }
+  return undefined;
+}
+
+export function pathPreview(path: string, worktree?: string): string {
+  const local = worktree && isAbsolute(path) ? relative(worktree, path) : undefined;
+  const display = local !== undefined && local !== '..' && !local.startsWith(`..${sep}`) && !isAbsolute(local) ? local || '.' : path;
+  // Slashes in a known file argument are filesystem separators, not part of a token.
+  return maskNamed(display).split('/').map(part => part.replace(opaque, '***')).join('/');
+}
+
+function commandPreview(command: string, home?: string): string {
+  const masked = maskNamed(command);
+  // Abbreviate standalone local paths only. A slash in an opaque argument or URL is not a path separator.
+  return masked.split(/(^|[\s;&|])((?:['"])(?:~?\/|\.{1,2}\/)[^'"\r\n]*['"]|(?:~?\/|\.{1,2}\/)[^\s'";&|<>()\x60]*)(?=$|[\s;&|])/g)
+    .map((part, index) => {
+      if (index % 3 !== 2) return part.replace(opaque, '***');
+      const quote = /^['"]/.test(part) ? part[0] : '';
+      const path = quote ? part.slice(1, -1) : part;
+      // Limit the path exception to recognizable local paths; otherwise mask as ordinary text.
+      const atHome = home && (path === home || path.startsWith(`${home}/`));
+      if (!atHome && !/^(?:~\/|\.{1,2}\/|\/(?:tmp|var|home|Users|opt|usr|etc|mnt|private)\/)/u.test(path)) return part.replace(opaque, '***');
+      let shown = pathPreview(atHome ? `~${path.slice(home!.length)}` : path);
+      if ([...shown].length > 25) {
+        const anchor = /^(?:~|\.{1,2}|\/[^/]+)\//u.exec(shown)?.[0] ?? '/';
+        shown = `${anchor}…/${shown.split('/').filter(Boolean).at(-1) ?? ''}`;
+        shown = limit(shown, 25);
+      }
+      return `${quote}${shown}${quote}`;
+    }).join('');
+}
+
+const preferred = ['query', 'pattern', 'path', 'filePath', 'url', 'name', 'action', 'id', 'title', 'label', 'text', 'command'];
+
+export function summarizeStep(tool: string, inputs?: unknown, worktree?: string, home?: string): string {
+  const args = inputs && typeof inputs === 'object' ? inputs as Record<string, unknown> : {};
+  const str = (key: string) => typeof args[key] === 'string' ? args[key] as string : undefined;
+  const path = (...keys: string[]) => {
+    const target = keys.map(str).find(Boolean);
+    return target ? pathPreview(target, worktree) : undefined;
+  };
+  const name = maskSecrets(tool);
+  let detail: string | undefined;
+  switch (tool) {
+    case 'bash': return limit(commandPreview(str('command') ?? '', home), 60) || name;
+    case 'read': case 'edit': case 'write': detail = path('path', 'filePath'); break;
+    case 'grep': case 'find': detail = maskSecrets(str('pattern') ?? '') || path('path'); break;
+    case 'ls': detail = path('path'); break;
+    case 'subagent': {
+      const options = args.options as { label?: unknown } | undefined;
+      const label = str('label') ?? (typeof options?.label === 'string' ? options.label : undefined);
+      const agent = maskSecrets(str('agent') ?? str('action') ?? '').replace(/\.team-[a-z0-9-]+$/u, '');
+      // The label is more useful than the generated part of a team agent's name.
+      return limit([agent || name, label && maskSecrets(label)].filter(Boolean).join(': '), 60);
+    }
+    default: {
+      const key = [...new Set([...preferred, ...Object.keys(args)])].find(key => str(key)?.trim());
+      if (key) detail = secretName.test(key) ? '***' : maskSecrets(str(key)!);
+    }
+  }
+  return limit(detail ? `${name} ${detail}` : name, 60);
+}
