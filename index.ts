@@ -11,7 +11,7 @@ import { board, status, widget } from './board.ts';
 import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, roleList, splitGoal, syncHerdrLabel } from './lifecycle.ts';
 import { applyMainCache, cacheNotice, cacheReport, shellCache } from './cache.ts';
 import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTeams, usageLine } from './disk.ts';
-import { registerMailbox, send, sendParams } from './mailbox.ts';
+import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
 import { teamPanel } from './panel.ts';
 import { herdrStatus } from './herdr-status.ts';
 import { participant, type ParticipantRuntime } from './participant.ts';
@@ -110,7 +110,8 @@ function gapNote(ctx: ExtensionContext, targets: TeamTargets, cwd: string, input
     return gaps.length ? `\nNote: on this host ${preset} is not on its first choice for ${gaps.join(', ')}. A preset for the signed-in accounts (for example claude or codex) avoids that.` : '';
   } catch { return ''; }
 }
-function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: TeamTargets, cwd: string) {
+function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: TeamTargets, cwd: string,
+  enableMail: () => void, sender: () => Address | undefined) {
   const hints = aliasHints(targets);
   const activation = hints
     ? `Only call when the user expressly asks you to create or manage a Pi team or to delegate work to a named team. Configured team aliases: ${hints}. Use team_delegate for named-team delegation even if the team already exists.`
@@ -133,12 +134,10 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           async execute(_id, p, _signal, _update, ctx) { const result = startNamed(ctx.cwd, targets, { ...p, preset: p.preset ?? '' }); refresh(); return text(result + gapNote(ctx, targets, cwd, p.preset)); } });
         pi.registerTool({ name: 'team_status', label: 'Team status', description: 'Read active team registry or the selected team summary.', parameters: Type.Object({ team: Type.Optional(Type.String()) }),
           async execute(_id, p, _signal, _update, ctx) { return text(JSON.stringify(teamStatus(ctx, p.team))); } });
-        pi.registerTool({ name: 'team_send', label: 'Send to team lead', description: 'Send a direct message to an exact lead@<team> address. For assigning work to a named team, use team_delegate instead, even if you know its address.', parameters: sendParams,
-          async execute(_id, p) { return text(JSON.stringify(send(undefined, p))); } });
         pi.registerTool({ name: 'team_delegate', label: 'Delegate to a team', description: 'Use this for every request to assign work to a named team, including follow-up assignments. Pass the alias key or natural-language name even if you know an existing team ID. This tool selects the current team or starts one. A bare preset starts a new team. Ask the user before using fromDirty. Relay any lead launch command to the user.',
           parameters: Type.Object({ team: Type.String(), task: Type.String(), title, name, fromDirty: Type.Optional(Type.Boolean({ default: false })) }),
           async execute(_id, p, _signal, _update, ctx) {
-            const result = delegate(ctx.cwd, targets, p.team, p.task, p.fromDirty, { title: p.title, name: p.name });
+            const result = delegate(ctx.cwd, targets, p.team, p.task, p.fromDirty, { title: p.title, name: p.name }, sender());
             refresh();
             return text(result + gapNote(ctx, targets, cwd, p.team));
           } });
@@ -165,6 +164,7 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           } });
         installed = true;
       }
+      enableMail();
       pi.setActiveTools([...new Set([...pi.getActiveTools(), ...toolNames])]);
       return text(`Enabled ${toolNames.join(', ')}.`);
     } });
@@ -305,12 +305,14 @@ export default async function piTeam(pi: ExtensionAPI) {
   const targets = team ? undefined : readTargets(configCwd, presets);
   const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), onClick: ctx => panel.toggle(ctx) });
   const panel = teamPanel(pi, team?.id);
-  const main = targets ? mainMode(pi, () => readPresets(configCwd), configCwd) : undefined;
+  const sender = () => main?.owner();
+  const mainMail = targets ? mainMailTools(pi, sender) : undefined;
+  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => readPresets(configCwd), configCwd, mainMail.mode);
   // Main mode restores its preset in its own session_start, which runs before this one.
   if (main) pi.on('session_start', () => refresh());
-  if (targets) {
+  if (targets && mainMail) {
     registerModels(pi, presets, undefined, { skipOrchestrator: true });
-    registerMainLoader(pi, refresh, targets, configCwd);
+    registerMainLoader(pi, refresh, targets, configCwd, mainMail.load, sender);
     generateAgents(presets);
   }
   if (!team) applyMainCache();
@@ -452,7 +454,8 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (verb === 'board') {
         // In a lead, a reply to its own team is the user's next message to it: steer a running turn.
         const own = team ? (body: string) => { if (ctx.isIdle()) pi.sendUserMessage(body); else pi.sendUserMessage(body, { deliverAs: 'steer' }); } : undefined;
-        try { await board(ctx, team?.id, state?.owner(), own); } finally { refresh(); }
+        const from = state?.owner() ?? sender();
+        try { await board(ctx, team?.id, from, own); } finally { refresh(); }
         return;
       }
       if (verb === 'panel') return panel.command(args.trim(), ctx);
@@ -497,7 +500,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         const m = /^(\S+)\s+(?:--\s+)?([\s\S]+)$/.exec(args);
         if (!m) throw new Error('Usage: /team send <address> [--] <message>');
         if (team && !state?.owner()) throw new Error('Team lead is not registered.');
-        return show(ctx, JSON.stringify(send(state?.owner(), { to: m[1], body: m[2] })));
+        return show(ctx, JSON.stringify(send(state?.owner() ?? sender(), { to: m[1], body: m[2] })));
       }
       if (verb === 'done' && team && state) {
         const summary = args || state.row()?.result || 'The lead marked this team done.';
@@ -509,7 +512,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       }
       if (targets && verb === 'delegate') {
         const { target, goal } = splitGoal(args, 'Usage: /team delegate <alias or preset> -- <task>');
-        const output = delegate(ctx.cwd, targets, target, goal); refresh(); return show(ctx, output + gapNote(ctx, targets, configCwd, target));
+        const output = delegate(ctx.cwd, targets, target, goal, false, undefined, sender()); refresh(); return show(ctx, output + gapNote(ctx, targets, configCwd, target));
       }
       if (targets && verb === 'alias' && args === 'show') return show(ctx, showAliases(targets));
       if (team && verb === 'close') {

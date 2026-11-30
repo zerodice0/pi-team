@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canPruneMainTeam, mainTeamId } from './main-team.ts';
+import { canPruneMainTeam, mainLeadLive, mainTeamId, processIdentity } from './main-team.ts';
+import { hasParticipantRow } from './subagents.ts';
 import { mainHistory } from './main-board.ts';
-import { namePattern, ownTeam, teamScope, type Team } from './registry.ts';
+import { namePattern, ownTeam, teamScope, type Participant, type Team } from './registry.ts';
 
 const session = '01234567-89ab-7def-8abc-0123456789ab';
 const main: Team = { id: 'm-0123456789ab-6789ab', kind: 'main', session, preset: 'claude', repo: '/repo', worktree: '/repo',
@@ -13,8 +14,10 @@ test('main team ID stays stable and fits worktree registry names', () => {
   assert.equal(mainTeamId(session), main.id);
   assert.equal(mainTeamId(session.toUpperCase().replaceAll('-', '')), main.id);
   assert.match(mainTeamId(session)!, namePattern);
-  assert.equal(mainTeamId('../not-a-session'), undefined);
-  assert.equal(mainTeamId('deadbeef'), undefined);
+  assert.match(mainTeamId('../not-a-session'), namePattern);
+  assert.match(mainTeamId('custom-name-1'), namePattern);
+  assert.notEqual(mainTeamId('custom-name-1'), mainTeamId('custom-name-2'));
+  assert.notEqual(mainTeamId('custom-name-1'), mainTeamId('CUSTOM-name-1'));
 });
 
 test('main team visibility depends on session ID or same-repo live members, not checkout ownership', () => {
@@ -30,14 +33,39 @@ test('main team visibility depends on session ID or same-repo live members, not 
   assert.equal(teamScope(worktree, { team: worktree.id }, false, never), 'here');
 });
 
-test('prune only abandoned main records, preserving the record of the session being reopened', () => {
-  const deadline = main.createdAt + 14 * 86_400_000;
-  assert.equal(canPruneMainTeam(main, 'other', false, 0, main.createdAt), true);
-  assert.equal(canPruneMainTeam(main, 'other', false, 1, deadline), false);
-  assert.equal(canPruneMainTeam(main, 'other', false, 1, deadline + 1), true);
-  assert.equal(canPruneMainTeam(main, 'other', true, 0, deadline + 1), false);
-  assert.equal(canPruneMainTeam(main, session, false, 0, deadline + 1), false);
-  assert.equal(canPruneMainTeam(worktree, 'other', false, 0, deadline + 1), false);
+test('prune from the latest lead or member activity, never while a member is live', () => {
+  const day = 86_400_000;
+  const done = { at: main.createdAt + day, key: 'task-1', pid: 0, state: 'done' as const };
+  const live = { ...done, state: 'working' as const, pid: process.pid };
+  const deadline = done.at + 14 * day;
+  assert.equal(canPruneMainTeam(main, 'other', false, undefined, [], main.createdAt), true);
+  assert.equal(canPruneMainTeam(main, 'other', false, done.at, [], deadline, true), false);
+  assert.equal(canPruneMainTeam(main, 'other', false, done.at, [], deadline + 1, true), true);
+  assert.equal(canPruneMainTeam(main, 'other', false, undefined, [done], deadline), false);
+  assert.equal(canPruneMainTeam(main, 'other', false, undefined, [done], deadline + 1), true);
+  assert.equal(canPruneMainTeam(main, 'other', false, done.at + day, [done], deadline + 1), false);
+  assert.equal(canPruneMainTeam(main, 'other', false, undefined, [live], deadline + 1), false);
+  assert.equal(canPruneMainTeam(main, 'other', true, undefined, [], deadline + 1), false);
+  assert.equal(canPruneMainTeam(main, session, false, undefined, [], deadline + 1), false);
+  assert.equal(canPruneMainTeam(worktree, 'other', false, undefined, [], deadline + 1), false);
+});
+
+test('a live PID alone does not prove that another Pi owns this session', () => {
+  const lead: Participant = { key: 'lead', role: 'orchestrator', pid: process.pid, sessionId: session,
+    at: Date.now(), state: 'idle', tokens: 0, sideEffects: false };
+  assert.equal(mainLeadLive(lead, session), false);
+  const identity = processIdentity(process.pid);
+  if (identity) assert.equal(mainLeadLive({ ...lead, processIdentity: identity }, session), true);
+  assert.equal(mainLeadLive({ ...lead, processIdentity: 'other-start' }, session), false);
+  assert.equal(mainLeadLive({ ...lead, processIdentity: identity }, 'another-session'), false);
+});
+
+test('the panel does not hide an unregistered child with the same role as a registered child', () => {
+  const launched = { agent: 'pi-team.task', label: 'first task', state: 'running' as const, runId: 'demo', runKind: 'subagent' };
+  const registered = [{ role: 'task', sessionFile: '/test/async-demo/parallel-0/member.jsonl' }];
+  assert.equal(hasParticipantRow({ ...launched, childId: 'step:0' }, registered), true);
+  assert.equal(hasParticipantRow({ ...launched, childId: 'step:1' }, registered), false);
+  assert.equal(hasParticipantRow({ ...launched, childId: 'step:0', runId: 'other' }, registered), false);
 });
 
 test('main Messages matches stored foreground reports and background notices to their briefs', () => {

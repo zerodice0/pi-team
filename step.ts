@@ -4,8 +4,11 @@ const secretWords = 'token|secret|password|passwd|pwd|key|auth|credential|cookie
 const secretName = new RegExp(secretWords, 'i');
 const namedSecret = String.raw`([\w.-]*(?:${secretWords})[\w.-]*)`;
 // A shell value can join quoted and unquoted pieces into a single argument.
-const shellPart = String.raw`(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\$\([^)]*\)|\x60(?:\\[\s\S]|[^\\\x60])*\x60|\\[\s\S]|[^\s'"\\;&|<>()\x60])`;
-const shellValue = `${shellPart}+`;
+const shellPart = String.raw`(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\$\([^)]*\)|\\[\s\S]|[^\s'"\\;&|<>()\x60])`;
+// Only a single backtick outside an open span can begin shell substitution. A closing Markdown
+// delimiter must not consume prose up to the next span, but shell values can concatenate pieces.
+const backtick = String.raw`(?=\x60)(?<!\x60)(?<=^(?:[^\x60]*\x60[^\x60]*\x60)*[^\x60]*)\x60(?!\x60)(?:\\[\s\S]|[^\\\x60])+\x60`;
+const shellValue = `(?:${shellPart}|${backtick})+`;
 const opaque = /[A-Za-z0-9+/_-]{32,}={0,2}/g;
 
 function maskNamed(text: string): string {

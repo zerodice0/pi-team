@@ -89,7 +89,7 @@ export function checkIcon(icon: unknown, where: string) {
 }
 export interface Participant {
   key: string; role: string; pid: number; sessionId: string; sessionFile?: string; at: number;
-  startedAt?: number; waitSince?: number;
+  startedAt?: number; processIdentity?: string; waitSince?: number;
   task?: string; step?: string; stepSince?: number;
   state: 'idle' | 'working' | 'waiting' | 'done' | 'failed' | 'stopped';
   model?: string; level?: string; fallback?: boolean; tool?: string; path?: string; tokens: number; sideEffects: boolean;
@@ -105,7 +105,7 @@ export interface Snapshot { at: number; members: Participant[]; fleet: FleetEntr
 export interface LedgerEntry {
   event: 'sent' | 'delivered' | 'replied' | 'closed' | 'undelivered' | 'fallback' | 'route';
   at: number; id?: string; from?: string; to?: string; replyTo?: string; subject?: string; body?: string;
-  model?: string; reason?: string; sideEffects?: boolean; until?: number;
+  model?: string; reason?: string; sideEffects?: boolean; until?: number; mainLeads?: string[];
 }
 export function mkdir(path: string) { mkdirSync(path, { recursive: true, mode: 0o700 }); }
 export function errorCode(e: unknown) { return (e as NodeJS.ErrnoException)?.code; }
@@ -153,7 +153,7 @@ export function pidLive(pid: number) {
 }
 const lockDelay = new Int32Array(new SharedArrayBuffer(4));
 // Synchronous, short critical sections only. The owner is written before publishing the lock.
-export function locked<T>(path: string, fn: () => T): T {
+export function locked<T>(path: string, fn: () => T, retries = 50): T {
   mkdir(dirname(path));
   const owner = `${path}.${process.pid}.${randomBytes(6).toString('hex')}`;
   writeFileSync(owner, String(process.pid), { flag: 'wx', mode: 0o600 });
@@ -162,7 +162,7 @@ export function locked<T>(path: string, fn: () => T): T {
       try { linkSync(owner, path); break; }
       catch (e) {
         if (errorCode(e) !== 'EEXIST') throw e;
-        if (attempt === 50) {
+        if (attempt === retries) {
           const pid = Number(readText(path));
           const remedy = pid && !pidLive(pid) ? ' The owner is gone; remove this stale lock after checking that no related Pi session is active.' : '';
           throw new Error(`Registry lock busy: ${path}.${remedy}`);
@@ -178,8 +178,14 @@ export function requireWorktree(team: Team, action: string) {
   if (team.kind === 'main') throw new Error(`Cannot ${action} main team ${team.id}: a main team ends with its session and has no worktree of its own.`);
 }
 export function teams() {
-  return names(root).filter(n => namePattern.test(n) && n !== 'archive' && n !== 'vendor' && exists(join(root, n, 'team.json')))
-    .map(n => getTeam(n)).filter((t): t is Team => !!t);
+  return names(root).flatMap(n => {
+    if (!namePattern.test(n) || n === 'archive' || n === 'vendor') return [];
+    try {
+      const t = getTeam(n);
+      return t?.id === n && typeof t.repo === 'string' && typeof t.worktree === 'string' && typeof t.preset === 'string' &&
+        typeof t.goal === 'string' && Number.isFinite(t.createdAt) ? [t] : [];
+    } catch { return []; } // A damaged or inaccessible record does not make other teams disappear.
+  });
 }
 // The main checkout a path belongs to. A linked worktree (a team's, or any other) resolves through
 // Git's common directory to the same repository as its main checkout, so a lead in its worktree and
@@ -223,7 +229,7 @@ export function members(team: string) {
   const dir = join(teamDir(team), 'members');
   return names(dir).filter(n => n.endsWith('.json')).map(n => readJson<Participant>(join(dir, n))).filter((m): m is Participant => !!m);
 }
-export function isLive(p?: Participant) {
+export function isLive(p?: Pick<Participant, 'state' | 'key' | 'pid'>) {
   return !!p && p.state !== 'stopped' && (p.key === 'lead' || (p.state !== 'done' && p.state !== 'failed')) && pidLive(p.pid);
 }
 export function leadState(p?: Participant, createdAt = 0) {
@@ -237,6 +243,15 @@ export function ledger(team: string) {
   const lines = source.split('\n');
   lines.pop(); // Ignore an in-progress append until its terminating newline exists.
   return lines.map(line => JSON.parse(line) as LedgerEntry);
+}
+export function mailLabeler(events: readonly LedgerEntry[], listedMainIds: readonly string[] = [], full = false) {
+  const main = new Set([...listedMainIds, ...events.flatMap(e => e.mainLeads ?? [])]);
+  return (address?: string) => {
+    if (!address) return '?';
+    const [key, team] = address.split('@');
+    if (key === 'lead' && main.has(team)) return main.size > 1 ? `main · ${team.slice(-6)}` : 'main';
+    return full ? address : key;
+  };
 }
 export function appendLedger(dir: string, entries: LedgerEntry[]) {
   if (entries.length) appendFileSync(join(dir, 'ledger.jsonl'), entries.map(e => JSON.stringify(e) + '\n').join(''), { mode: 0o600 });

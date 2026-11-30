@@ -2,11 +2,11 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { visibleWidth, type OverlayOptions, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import { join } from 'node:path';
 import { status, teamLabel } from './board.ts';
-import { activity, clip, divider, edge, fg, glyph, headline, live, modelName, oneLine, row, short, spin, SPIN_MS, wrap, type Info, type Line, type Segment } from './frame.ts';
+import { activity, clip, divider, edge, fg, glyph, headline, live, modelName, oneLine, row, spin, SPIN_MS, wrap, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
-import { goalDetail, ownTeam, readJson, root, scopedTeams, stepSeconds, worthShowing, writeJson, type Participant } from './registry.ts';
-import { quietAsyncWidget, subagentFeed, subagentLines } from './subagents.ts';
+import { exists, goalDetail, mailLabeler, ownTeam, readJson, root, scopedTeams, stepSeconds, teamDir, worthShowing, writeJson, type Participant } from './registry.ts';
+import { hasParticipantRow, quietAsyncWidget, subagentFeed, subagentLines } from './subagents.ts';
 
 // A non-capturing side panel, so the user can keep typing while teams work.
 // By default it sits below quota-panel.ts (top-right, about ten rows) and shares that
@@ -47,7 +47,8 @@ function taskLine(p: PanelPerson, inner: number, now: number): Line | undefined 
   const task = p.task ? clip(p.task, inner - indent.length - visibleWidth(detail)) : '';
   return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']] };
 }
-export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail'): Line[] {
+export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail',
+  listedMainIds: readonly string[] = d.team.kind === 'main' ? [d.team.id] : []): Line[] {
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   const { state, mark, tone, summary, summaryTone, finished } = headline(d);
   const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished`;
@@ -80,7 +81,10 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   if (members.length) lines.push(...members);
   else lines.push({ left: [['    '], ['lead has not started yet', 'label']] });
   const mail = d.sent.filter(e => e.from !== 'main').at(-1);
-  if (mail) lines.push({ left: [['  ✉ ', 'dim'], [`${short(mail.from)} → ${short(mail.to)}`, 'label'], ['  '], [oneLine(mail.subject ?? mail.body ?? ''), 'label']] });
+  if (mail) {
+    const label = mailLabeler(d.events, listedMainIds);
+    lines.push({ left: [['  ✉ ', 'dim'], [`${label(mail.from)} → ${label(mail.to)}`, 'label'], ['  '], [oneLine(mail.subject ?? mail.body ?? ''), 'label']] });
+  }
   return lines;
 }
 
@@ -113,28 +117,35 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   const clampY = (y: number, rows: number) => Math.min(maxY(rows), Math.max(0, y));
   const save = () => { try { writeJson(positionFile, { v: 2, offsetX: options.offsetX ?? 0, offsetY: options.offsetY ?? DEFAULT_Y }); } catch { /* position is a convenience */ } };
   let session: string | undefined;
-  let hasMainTeam = false;
   const mine = (d: Info) => ownTeam(d.team, { team: current, session });
   const rank = (d: Info) => mine(d) ? 0 : d.state === 'done' ? 2 : 1;
-  const teamBlock = (d: Info, inner: number, now: number) => teamLines(d, inner, now, mine(d) ? 'detail' : 'summary');
+  const teamBlock = (d: Info, inner: number, now: number) => teamLines(d, inner, now, mine(d) ? 'detail' : 'summary',
+    data.filter(t => t.team.kind === 'main').map(t => t.team.id));
   // Heartbeats rewrite lead.json and members every two seconds without changing what the panel shows.
   // Ask for a frame only when the drawn content changes; pi still calls render() on every frame it draws.
   let terminalSize: { columns: number; rows: number } = { columns: 0, rows: 0 };
   let drawnWidth = WIDTH;
   let drawn = '';
   // This session's background subagents. A lead's members are already in its team block.
-  const feed = subagentFeed(pi, agent => hasMainTeam && agent.startsWith('pi-team.') || !!current && agent.endsWith(`.team-${current}`), () => check());
+  const feed = subagentFeed(pi, agent => !!current && agent.endsWith(`.team-${current}`), () => load());
+  const subsAt = (inner: number) => {
+    const d = feed.data();
+    const people = data.find(t => t.team.kind === 'main' && mine(t))?.rows ?? [];
+    const rows = d.rows.filter(r => !hasParticipantRow(r, people));
+    const tokens = d.fleet.filter(e => rows.some(r => r.agent === e.agent)).reduce((sum, e) => sum + (e.tokens?.total ?? 0), 0);
+    return subagentLines({ rows, tokens }, inner);
+  };
   const check = () => {
     const now = Date.now();
-    const next = JSON.stringify([loadError, elsewhere, inRepo, data.map(d => teamBlock(d, drawnWidth - 4, now)), subagentLines(feed.data(), drawnWidth - 4)]);
+    const next = JSON.stringify([loadError, elsewhere, inRepo, data.map(d => teamBlock(d, drawnWidth - 4, now)), subsAt(drawnWidth - 4)]);
     if (next !== drawn) { drawn = next; rerender?.(); }
   };
   const load = () => {
     try {
       const viewer = { team: current, session };
       const scope = scopedTeams(cwd, viewer);
-      hasMainTeam = scope.here.some(t => t.kind === 'main' && ownTeam(t, viewer));
-      data = scope.here.filter(worthShowing).map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
+      data = scope.here.filter(t => worthShowing(t) || exists(join(teamDir(t.id), 'ledger.jsonl')))
+        .map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
       elsewhere = scope.elsewhere.length;
       inRepo = !!scope.repo;
       loadError = undefined;
@@ -161,7 +172,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
           drawnWidth = width;
           const inner = width - 4;
           const active = data.filter(d => d.state !== 'done').length;
-          const subs = subagentLines(feed.data(), inner);
+          const subs = subsAt(inner);
           const now = Date.now();
           const blocks: Line[][] = loadError ? [[{ left: [[oneLine(loadError), 'crit']] }]]
             : data.length ? data.map(d => teamBlock(d, inner, now))

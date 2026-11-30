@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { randomUUID } from 'node:crypto';
+import type { Participant } from './registry.ts';
 import { ago } from './disk.ts';
 import { clip, glyph, modelName, oneLine, spin, type Line } from './frame.ts';
 
@@ -19,7 +20,7 @@ interface StatusData { fleet?: { entries?: FleetEntry[] }; asyncSnapshot?: { run
 export interface SubRow {
   agent: string; label: string; state: 'running' | 'queued' | 'done' | 'failed' | 'stopped';
   tool?: string; toolSince?: number; turns?: number; model?: string; level?: string; startedAt?: number;
-  runId?: string; childId?: string; endedAt?: number;
+  runId?: string; childId?: string; runKind?: string; endedAt?: number;
 }
 export interface SubData { rows: SubRow[]; tokens: number }
 type FeedData = SubData & { fleet: FleetEntry[] };
@@ -44,7 +45,7 @@ export function rowsOf(runs: SnapshotNode[], skip: (agent: string) => boolean, w
       rows.push({
         agent, label: n.label, state: stateOf(n.state), tool: a?.currentTool, toolSince: a?.currentToolStartedAt, turns: a?.turnCount,
         model: n.model, level: n.thinking, startedAt: n.startedAt ?? run.startedAt,
-        runId: run.id, childId: n.id, endedAt: n.endedAt ?? run.endedAt,
+        runId: run.id, childId: n.id, runKind: run.kind, endedAt: n.endedAt ?? run.endedAt,
       });
     }
   }
@@ -105,8 +106,22 @@ export function subagentFeed(pi: ExtensionAPI, skip: (agent: string) => boolean,
       for (const off of unsubscribe) off();
       unsubscribe = [];
       clearTimeout(timer); timer = undefined; cancelRead?.();
+      data = { rows: [], tokens: 0, fleet: [] };
     },
   };
+}
+
+export function runHasSession(runId: string, sessionFile?: string) {
+  return !!sessionFile?.split('/').some(segment => segment === runId || segment === `async-${runId}`);
+}
+export function hasParticipantRow(row: SubRow, participants: readonly Pick<Participant, 'role' | 'sessionFile'>[]) {
+  // Async child session files are nested under the run ID. A different launch of the same role
+  // is not proof that this child registered (for example, one child failed to start its extension).
+  const role = row.agent.replace(/^pi-team\./, '');
+  const index = /^step:(\d+)$/.exec(row.childId ?? '')?.[1];
+  if (!row.agent.startsWith('pi-team.') || !row.runId || row.runKind === 'workflow' || index === undefined) return false;
+  return participants.some(p => p.role === role && runHasSession(row.runId!, p.sessionFile) &&
+    p.sessionFile?.split('/').some(part => part === `run-${index}` || part === `parallel-${index}`));
 }
 
 const short = (agent: string) => agent.replace(/^pi-team\./, '');

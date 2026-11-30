@@ -2,13 +2,15 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { join } from 'node:path';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
-import { getLead, getTeam, hostPreset, isLive, remove, root, setHostPreset, teamDir, writeJson } from './registry.ts';
-import { mainRecord, pruneMainTeams } from './main-team.ts';
+import { getLead, getTeam, hostPreset, isLive, members, readJson, remove, root, setHostPreset, teamDir, writeJson } from './registry.ts';
+import { mailboxReceiver } from './mailbox.ts';
+import { mainRecord, mainTeamId, pruneMainTeams } from './main-team.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
 import { routingGuide } from './lifecycle.ts';
 import { repoSkills } from './skills.ts';
+import { runHasSession } from './subagents.ts';
 
 // Main mode: the main session runs on a preset's orchestrator as a fixed physical model (so the
 // thinking level, cache warming and cache stay as usual) and can delegate to that preset's roles
@@ -19,7 +21,7 @@ const overflow = /context(?:[ _-]window| length)|too long|maximum context|prompt
 // pi-subagents' toolActivation "auto" shows only its subagents_enable loader, whose description
 // says not to delegate unless the user asks. Turning main mode on is that request, so main mode
 // keeps subagent (and the tools pi-subagents declares with it) active.
-const delegationTools = ['subagent', 'subagent_supervisor', 'bg_wait'];
+const delegationTools = ['subagent', 'subagent_supervisor', 'bg_wait', 'team_peers', 'team_send'];
 
 // After the session model's request finally failed, offer the next candidate from models() and wait
 // for the user. Shared by main mode and team leads, which both run on a fixed physical model: an
@@ -69,10 +71,16 @@ function pruneOverrides() {
     }
   } catch { /* nothing to prune */ }
 }
-export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
+export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mailMode: (enabled: boolean) => void) {
   let preset: string | undefined;
   let roles: string[] = [];
   const lead = participant(pi, undefined, () => 'orchestrator', true);
+  const owner = () => preset ? lead.owner() : undefined;
+  const inbox = mailboxReceiver(pi, owner, undefined, () => {
+    const a = owner();
+    const row = a && getLead(a.team);
+    return !!row && row.pid === process.pid && row.startedAt === lead.row()?.startedAt;
+  });
   // Children inherit this, so their routers read this session's overrides (/team effort, /team model).
   let key = '';
   const active = new Map<string, Registration>();
@@ -106,12 +114,16 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
       lead.start(ctx, team, () => {
         const existing = getTeam(team.id);
         if (existing && (existing.kind !== 'main' || existing.session !== key)) throw new Error(`Team ID ${team.id} is already in use.`);
-        const priorLead = getLead(team.id);
-        if (isLive(priorLead) && priorLead!.pid !== process.pid) throw new Error(`Team ${team.id} already has a live lead (PID ${priorLead!.pid}).`);
         writeJson(join(teamDir(team.id), 'team.json'), { ...team, createdAt: existing?.createdAt ?? team.createdAt });
       });
       preset = name;
-    } catch (e) { unregister(); preset = undefined; throw e; }
+      mailMode(true);
+    } catch (e) { inbox.stop(); unregister(); preset = undefined; mailMode(false); throw e; }
+    try { inbox.start(ctx); }
+    catch (e) {
+      const message = `pi-team: cannot open the main team's inbox: ${String(e)}`;
+      if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`);
+    }
   }
   async function use(name: string, ctx: ExtensionContext) {
     const presets = presetOf(name);
@@ -138,6 +150,9 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
     try { remove(scopePath({ main: key })); } catch { /* nothing to drop */ }
     if (preset) pi.appendEntry(entryType, { preset: null });
     preset = undefined;
+    inbox.stop();
+    mailMode(false);
+    lead.stop();
   }
   // Offer the next orchestrator candidate after the main model's request finally failed.
   const offerFallback = fallbackOffer(pi, () => preset ? load()[preset]?.orchestrator.models : undefined, 'main model');
@@ -154,15 +169,16 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
     }
     const notify = (message: string, kind: 'info' | 'warning') => { if (ctx.hasUI) ctx.ui.notify(message, kind); else process.stderr.write(`${message}\n`); };
     try {
-      pruneMainTeams(key);
-      if (saved) { activate(presetOf(saved), saved, ctx); return; } // the session restores its own model
-      if (saved === null || (event.reason !== 'startup' && event.reason !== 'new')) return;
-      const host = hostPreset();
-      if (!host || process.argv.some(a => a === '--model' || a.startsWith('--model='))) return;
-      notify(await use(host, ctx), 'info');
+      if (saved) activate(presetOf(saved), saved, ctx); // the session restores its own model
+      else if (saved !== null && (event.reason === 'startup' || event.reason === 'new')) {
+        const host = hostPreset();
+        if (host && !process.argv.some(a => a === '--model' || a.startsWith('--model='))) notify(await use(host, ctx), 'info');
+      }
     } catch (e) { notify(`pi-team main mode: ${e instanceof Error ? e.message : String(e)}`, 'warning'); }
+    try { pruneMainTeams(key); }
+    catch (e) { notify(`pi-team: could not prune old main teams: ${String(e)}`, 'warning'); }
   });
-  pi.on('session_shutdown', () => { unregister(); preset = undefined; });
+  pi.on('session_shutdown', () => { unregister(); preset = undefined; mailMode(false); });
   pi.on('agent_settled', (_event, ctx) => {
     if (preset && ctx.hasUI) void offerFallback(ctx).catch(e => ctx.ui.notify(`pi-team: ${String(e)}`, 'warning'));
   });
@@ -186,20 +202,75 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string) {
         '- When the goal is unclear, ask the user before delegating.',
       ].join('\n'),
       routingGuide(presets, preset, 'pi-team.'),
+      'Use team_peers to find your members and their keys, and team_send to reach them or another lead at lead@<team>. Mail arrives automatically. For completion, use the subagent tools, not mail polling.',
       'Do not pass model. Give each member a complete brief (goal, background, scope it may change, done-when checks, what to report); it cannot see this conversation. It does have this repository\'s AGENTS.md and the user\'s global rules in its own prompt, so do not copy those; and it must read a fitting skill, or say why none fits, before its first command or edit.',
     ].filter(Boolean).join('\n\n');
   });
+  type Launch = { agent?: string; model?: unknown; options?: Launch; tasks?: Launch[]; chain?: (Launch & { parallel?: Launch[] })[] };
+  type Reservation = { counts: Map<string, number>; runId?: string; dir?: string };
+  const launching = new Map<string, Reservation>();
+  const background = new Map<string, Reservation>();
   pi.on('tool_call', event => {
     if (event.toolName !== 'subagent') return;
-    const input = event.input as { agent?: unknown; tasks?: { agent?: unknown }[] };
-    const agents = [input.agent, ...(Array.isArray(input.tasks) ? input.tasks.map(t => t?.agent) : [])].filter((a): a is string => typeof a === 'string');
+    const input = event.input as Launch & { action?: string };
+    const array = <T>(value: T[] | undefined): T[] => Array.isArray(value) ? value : [];
+    const groups = [
+      [...(input.agent ? [input] : []), ...array(input.tasks ?? input.options?.tasks)],
+      ...array(input.chain ?? input.options?.chain).map(step => step?.parallel ? array(step.parallel) : [step]),
+    ];
+    const calls = groups.flat();
     const presets = load();
-    const bad = agents.find(a => teamOnly(a, presets));
+    const bad = calls.find(c => typeof c?.agent === 'string' && teamOnly(c.agent, presets))?.agent;
     if (bad) return { block: true, reason: `${bad} runs only inside a pi-team team. ${preset ? `Use ${roles.map(mainAgentName).join(', ')} here.` : 'Run /team main <preset> to delegate from the main session, or start a team.'}` };
+    if (!preset || input.action) return;
+    const counts = new Map<string, number>();
+    for (const group of groups) {
+      const inGroup = new Map<string, number>();
+      for (const call of group) {
+        const role = roles.find(r => mainAgentName(r) === call?.agent);
+        if (!role) continue;
+        if (call.model !== undefined || call.options?.model !== undefined || input.options?.model !== undefined) {
+          return { block: true, reason: 'Let the team role virtual model choose the physical model; do not pass model.' };
+        }
+        inGroup.set(role, (inGroup.get(role) ?? 0) + 1);
+      }
+      for (const [role, n] of inGroup) counts.set(role, Math.max(counts.get(role) ?? 0, n));
+    }
+    if (!counts.size) return;
+    const rows = members(mainTeamId(key)).filter(isLive);
+    for (const [id, pending] of background) {
+      try {
+        const state = pending.dir && readJson<{ status?: string }>(join(pending.dir, 'status.json'))?.status;
+        if (state && state !== 'running' && state !== 'queued') background.delete(id);
+      } catch { /* Keep the reservation until pi-subagents confirms completion. */ }
+    }
+    for (const [role, n] of counts) {
+      const max = presets[preset]?.[role]?.max;
+      if (!max) continue;
+      const registered = rows.filter(r => r.role === role);
+      const pending = [...launching.values(), ...background.values()].reduce((sum, launch) => {
+        const matched = launch.runId ? registered.filter(r => runHasSession(launch.runId!, r.sessionFile)).length : 0;
+        return sum + Math.max(0, (launch.counts.get(role) ?? 0) - matched);
+      }, 0);
+      const running = registered.length + pending;
+      if (running + n > max) return { block: true, reason: `${role}: ${running} running or starting, limit ${max}; cannot start ${n} more. Wait for a member to finish or choose a different role.` };
+    }
+    launching.set(event.toolCallId, { counts });
   });
+  pi.on('tool_result', event => {
+    if (event.toolName !== 'subagent') return;
+    const launch = launching.get(event.toolCallId);
+    launching.delete(event.toolCallId);
+    const receipt = event.details as { asyncId?: string; asyncDir?: string } | undefined;
+    if (launch && !event.isError && receipt?.asyncId) background.set(receipt.asyncId, { ...launch, runId: receipt.asyncId, dir: receipt.asyncDir });
+  });
+  pi.events.on('subagent:async-complete', raw => { const id = (raw as { runId?: string }).runId; if (id) background.delete(id); });
+  pi.on('agent_settled', () => launching.clear());
+  pi.on('session_shutdown', () => { launching.clear(); background.clear(); });
 
   return {
     preset: () => preset,
+    owner,
     target(cwd: string): RouteTarget | undefined {
       if (!preset) return undefined;
       const presets = load();

@@ -2,7 +2,8 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { mkdir, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
+import { getTeam, mkdir, namePattern, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
+import { mainTeamId } from './main-team.ts';
 
 // One record per participant session: which skills it was offered, which it actually read, and what
 // the run cost. Records outlive their teams (teams are archived), so role and skill choices can be
@@ -211,10 +212,23 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   pi.on('session_shutdown', save);
 }
 
+function legacyMainLead(stat: RunStat) {
+  if (stat.role !== 'orchestrator' || stat.key !== 'lead' || !namePattern.test(stat.team) || typeof stat.sessionId !== 'string') return false;
+  if (stat.team !== mainTeamId(stat.sessionId)) return false;
+  try {
+    // A formerly imported lead record may outlive its main team. A worktree team with an
+    // intentionally similar ID still counts as a worktree team while its registry record exists.
+    const team = getTeam(stat.team) ?? readJson<Team>(join(root, 'archive', stat.team, 'team.json'));
+    return !team || team.kind === 'main';
+  } catch { return false; }
+}
 export function loadStats() {
   let files: string[] = [];
   try { files = readdirSync(statsDir).filter(f => f.endsWith('.json')); } catch { return []; }
-  return files.flatMap(f => { try { const s = readJson<RunStat>(join(statsDir, f)); return s?.v === 1 ? [s] : []; } catch { return []; } });
+  return files.flatMap(f => {
+    try { const s = readJson<RunStat>(join(statsDir, f)); return s?.v === 1 && !legacyMainLead(s) ? [s] : []; }
+    catch { return []; }
+  });
 }
 export interface SkillUse { name: string; listed: number; read: number; readChars: number; unlisted: number }
 export function roleSkills(stats: RunStat[], role: string) {
@@ -324,16 +338,21 @@ export function backfillStats(dry = false) {
   let written = 0;
   let kept = 0;
   for (const dir of dirs) {
-    const team = readJson<Team>(join(dir, 'team.json'))!;
+    let team: Team | undefined;
+    try { team = readJson<Team>(join(dir, 'team.json')); } catch { continue; }
+    if (!team) continue;
     const people = new Map<string, Participant>();
-    const lead = readJson<Participant>(join(dir, 'lead.json'));
-    if (lead) people.set('lead', lead);
+    if (team.kind !== 'main') {
+      const lead = readJson<Participant>(join(dir, 'lead.json'));
+      if (lead) people.set('lead', lead);
+    }
     for (const m of readJson<Snapshot>(join(dir, 'members.json'))?.members ?? []) people.set(m.key, m);
     if (existsSync(join(dir, 'members'))) for (const f of readdirSync(join(dir, 'members'))) {
       const m = readJson<Participant>(join(dir, 'members', f));
       if (m && (!people.get(m.key) || m.at >= people.get(m.key)!.at)) people.set(m.key, m);
     }
     for (const p of people.values()) {
+      if (team.kind === 'main' && p.role === 'orchestrator') continue;
       const file = join(statsDir, `${team.id}-${p.key}-${p.sessionId.slice(0, 13)}.json`);
       if (existsSync(file)) { kept++; continue; }
       const stat = fromSession(team, p);
@@ -350,7 +369,7 @@ export function backfillStats(dry = false) {
 // A retrospective draft for one team, computed from its run records and compared with the same
 // roles in other teams. It costs no model tokens; the lead decides what, if anything, becomes a lesson.
 export function retroReport(teamId: string, all = loadStats()) {
-  const runs = all.filter(s => s.team === teamId);
+  const runs = all.filter(s => s.team === teamId && !legacyMainLead(s));
   if (!runs.length) return `No run records for team ${teamId}.`;
   const others = all.filter(s => s.team !== teamId);
   const total = runs.reduce((n, r) => n + r.cost, 0);

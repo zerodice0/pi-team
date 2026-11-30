@@ -34,12 +34,12 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
   const state = participant(pi, team, () => role, false, key => presets[team.preset][key].max);
   trackRun(pi, team, state.row);
   registerModels(pi, presets, state.routed, { skipOrchestrator: main });
-  if (!main) registerMailbox(pi, state.owner, state.update);
+  registerMailbox(pi, state.owner, state.update);
   memberCompaction(pi);
   skillGate(pi);
   widget(pi);
   pi.registerCommand('team', { description: 'Open the team board', async handler(args, ctx) {
-    if (args.trim() === 'board') await board(ctx, team.id, main ? undefined : state.owner());
+    if (args.trim() === 'board') await board(ctx, team.id, state.owner());
     else ctx.ui.notify('Usage: /team board', 'info');
   } });
   pi.on('tool_call', (e, ctx) => {

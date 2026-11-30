@@ -4,6 +4,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { diffStat, errorCode, getLead, getTeam, isLive, locked, members, mkdir, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
 import { recordFailure } from './presets.ts';
+import { mainLeadLive, processIdentity } from './main-team.ts';
 import { childTaskText, maskSecrets, pathPreview, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
 
 // Intercom can replace the display name with a routing ID. Recover an explicit label from the
@@ -51,6 +52,7 @@ function parentTaskLabel(parent: string | undefined, child: string | undefined, 
 
 export interface ParticipantRuntime {
   start(ctx: ExtensionContext, team: Team, prepare?: () => void): void;
+  stop(): void;
   row(): Participant | undefined;
   owner(): { team: string; key: string } | undefined;
   update(state: Participant['state']): void;
@@ -81,10 +83,18 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     row.step = active?.step;
     row.stepSince = active?.stepSince;
   };
-  const persist = () => {
+  const ownsLead = (current?: Participant) => !!row && current?.pid === row.pid && current.startedAt === row.startedAt;
+  const persist = (inLock = false) => {
     if (!row || !path || !team) return;
-    row.at = Date.now();
-    try { writeJson(path, row, false); } catch (e) { if (errorCode(e) !== 'ENOENT' || getTeam(team.id)) throw e; }
+    const point = row, file = path, id = team.id;
+    point.at = Date.now();
+    const write = () => {
+      try { writeJson(file, point, false); } catch (e) { if (errorCode(e) !== 'ENOENT' || getTeam(id)) throw e; }
+    };
+    if (lead && team.kind === 'main' && !inLock) {
+      // The last process to claim the lead row wins; earlier writers must not take it back.
+      locked(join(root, `.participants-${id}.lock`), () => { if (ownsLead(getLead(id))) write(); }, 0);
+    } else write();
   };
   const update = (state: Participant['state']) => {
     if (!row || stopped) return;
@@ -102,6 +112,12 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     try { row.diff = diffStat(team.worktree, team.baseCommit); }
     catch (e) { row.diff = `unavailable: ${String(e)}`; }
   };
+  let reportedHeartbeat = false;
+  let reportedTakeover = false;
+  const warn = (ctx: ExtensionContext, message: string) => {
+    try { if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`); }
+    catch { /* A diagnostic must not break the lead's timer. */ }
+  };
   const start = (ctx: ExtensionContext, next: Team, prepare?: () => void) => {
     const partRole = role();
     if (!partRole) return;
@@ -110,13 +126,24 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     locked(join(root, `.participants-${next.id}.lock`), () => {
       prepare?.();
       if (!getTeam(next.id)) throw new Error(`Team ${next.id} is closed.`);
-      if (row?.sessionId === sessionId && team?.id === next.id && !stopped) return;
+      let existing: Participant | undefined;
+      if (lead) {
+        try { existing = getLead(next.id); }
+        catch (e) { if (next.kind !== 'main' || !(e instanceof SyntaxError)) throw e; }
+      }
+      if (row?.sessionId === sessionId && team?.id === next.id && !stopped &&
+          (!lead || next.kind !== 'main' || ownsLead(existing))) return;
       let key = 'lead';
       let previous: Participant | undefined;
       if (lead) {
-        const existing = getLead(next.id);
-        if (isLive(existing)) throw new Error(`Team ${next.id} already has a live lead (PID ${existing!.pid}).`);
-        if (next.kind === 'main' && existing?.sessionId === sessionId) previous = existing;
+        if (next.kind !== 'main' && isLive(existing)) throw new Error(`Team ${next.id} already has a live lead (PID ${existing!.pid}).`);
+        if (next.kind === 'main' && existing?.sessionId === sessionId) {
+          previous = existing;
+          if (!reportedTakeover && existing.pid !== process.pid && mainLeadLive(existing, sessionId)) {
+            reportedTakeover = true;
+            warn(ctx, `pi-team: taking over ${next.id} from another Pi process (PID ${existing.pid}) for this session.`);
+          }
+        }
         path = join(teamDir(next.id), 'lead.json');
       } else {
         const rows = members(next.id);
@@ -139,12 +166,20 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
       finished = false;
       initialBrief = undefined;
       taskResolved = lead || !!previous?.task;
-      row = { key, role: partRole, sessionId, sessionFile, pid: process.pid, at: now, startedAt: now, state: 'idle', tokens: previous?.tokens ?? 0,
+      row = { key, role: partRole, sessionId, sessionFile, pid: process.pid, at: now, startedAt: now,
+        processIdentity: lead && next.kind === 'main' ? processIdentity(process.pid) : undefined, state: 'idle', tokens: previous?.tokens ?? 0,
         model: lastModel ?? (ctx.model && `${ctx.model.provider}/${ctx.model.id}`), level: lastLevel ?? pi.getThinkingLevel(), fallback,
         task: previous?.task, sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
-      diff(); persist();
+      diff(); persist(true);
     });
-    if (lead && !timer) timer = setInterval(() => { if (row) row.level = pi.getThinkingLevel(); diff(); persist(); }, 2_000).unref();
+    if (lead && !timer) timer = setInterval(() => {
+      try { if (row) row.level = pi.getThinkingLevel(); diff(); persist(); }
+      catch (e) {
+        if (reportedHeartbeat) return;
+        reportedHeartbeat = true;
+        warn(ctx, `pi-team: lead heartbeat failed: ${String(e)}`);
+      }
+    }, 2_000).unref();
   };
   if (initialTeam) pi.on('session_start', (_event, ctx) => start(ctx, initialTeam));
   pi.on('model_select', event => {
@@ -225,15 +260,19 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
       diff(); update(lead ? finished ? 'done' : 'idle' : 'done');
     }
   });
-  pi.on('session_shutdown', () => {
+  const stop = () => {
     clearInterval(timer); timer = undefined;
     if (!row) return;
     activeTools.clear();
     showTool();
-    if (row.state === 'done' || row.state === 'failed') { row.pid = 0; persist(); }
-    else update('stopped');
-    stopped = true;
-    if (!initialTeam) { row = undefined; team = undefined; }
-  });
-  return { start, row: () => row, owner: () => row && team ? { team: team.id, key: row.key } : undefined, update, routed };
+    try {
+      if (row.state === 'done' || row.state === 'failed') { row.pid = 0; persist(); }
+      else update('stopped');
+    } finally {
+      stopped = true;
+      if (!initialTeam) { row = undefined; team = undefined; }
+    }
+  };
+  pi.on('session_shutdown', stop);
+  return { start, stop, row: () => row, owner: () => row && team ? { team: team.id, key: row.key } : undefined, update, routed };
 }

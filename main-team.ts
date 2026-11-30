@@ -1,11 +1,13 @@
-import { realpathSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { getLead, getTeam, locked, members, pidLive, repoRoot, root, teamDir, teams, type Team } from './registry.ts';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { exec, exists, getLead, getTeam, isLive, locked, members, repoRoot, root, teamDir, teams, type Participant, type Team } from './registry.ts';
 
-export function mainTeamId(session: string): string | undefined {
+export function mainTeamId(session: string): string {
   const hex = session.replaceAll('-', '').toLowerCase();
-  if (!/^[0-9a-f]{18,}$/.test(hex)) return undefined;
-  return `m-${hex.slice(0, 12)}-${hex.slice(-6)}`;
+  // Preserve existing IDs for ordinary Pi sessions; hash custom IDs without normalizing them.
+  const digits = /^[0-9a-f]{18,}$/.test(hex) ? hex : createHash('sha256').update(session).digest('hex');
+  return `m-${digits.slice(0, 12)}-${digits.slice(-6)}`;
 }
 
 export function findMainTeam(session?: string) {
@@ -16,16 +18,48 @@ export function findMainTeam(session?: string) {
 }
 
 export function mainRecord(session: string, cwd: string, preset: string): Team {
-  const id = mainTeamId(session);
-  if (!id) throw new Error(`Cannot derive a main team name from session ${session}.`);
   const worktree = realpathSync(cwd);
-  return { id, kind: 'main', session, preset, worktree, repo: repoRoot(worktree) ?? worktree,
+  return { id: mainTeamId(session), kind: 'main', session, preset, worktree, repo: repoRoot(worktree) ?? worktree,
     branch: '', base: '', baseCommit: '', goal: '', createdAt: Date.now() };
 }
 
+export function processIdentity(pid: number) {
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+      const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      if (start && boot) return `${boot}:${start}`;
+    } catch { /* Use ps if procfs is unavailable. */ }
+  }
+  try { return exec('ps', ['-p', String(pid), '-o', 'lstart='], process.cwd()) || undefined; }
+  catch { return undefined; }
+}
+
+export function mainLeadLive(lead: Participant | undefined, session?: string) {
+  if (!lead || lead.sessionId !== session || !isLive(lead)) return false;
+  const identity = processIdentity(lead.pid);
+  if (!identity) return false;
+  if (lead.processIdentity) return identity === lead.processIdentity;
+  // Older rows have no process fingerprint. Only trust an explicit session argument on a Pi process
+  // that already existed when the row was written (procfs identity itself is not a wall-clock date).
+  try {
+    const launched = Date.parse(exec('ps', ['-p', String(lead.pid), '-o', 'lstart='], process.cwd()));
+    if (!(launched <= (lead.startedAt ?? lead.at))) return false;
+    const argv = process.platform === 'linux' ? readFileSync(`/proc/${lead.pid}/cmdline`, 'utf8').split('\0')
+      : exec('ps', ['-p', String(lead.pid), '-o', 'args='], process.cwd()).split(/\s+/);
+    const isPi = argv.slice(0, 2).some(arg => /^(?:pi|pi\.m?js)$/.test(basename(arg)) || /\/pi-coding-agent\/.*\/cli\.js$/.test(arg));
+    return isPi && argv.some((arg, i) => (arg === '--session-id' && argv[i + 1] === session) ||
+      (!!lead.sessionFile && arg === '--session' && argv[i + 1] === lead.sessionFile));
+  } catch { return false; }
+}
+
 const RETENTION_MS = 14 * 86_400_000;
-export function canPruneMainTeam(team: Team, session: string, leadProcessLive: boolean, memberCount: number, now: number) {
-  return team.kind === 'main' && team.session !== session && !leadProcessLive && (memberCount === 0 || now - team.createdAt > RETENTION_MS);
+export function canPruneMainTeam(team: Team, session: string, leadLive: boolean, leadAt: number | undefined,
+  rows: readonly Pick<Participant, 'at' | 'pid' | 'state' | 'key'>[], now: number, hasMail = false) {
+  if (team.kind !== 'main' || team.session === session || leadLive || rows.some(isLive)) return false;
+  const last = rows.reduce((at, row) => Math.max(at, row.at), leadAt ?? team.createdAt);
+  return (!rows.length && !hasMail) || now - last > RETENTION_MS;
 }
 
 export function pruneMainTeams(session: string) {
@@ -38,11 +72,18 @@ export function pruneMainTeams(session: string) {
         const current = getTeam(t.id);
         if (!current || current.kind !== 'main') return;
         const lead = getLead(t.id);
+        // A recent heartbeat from an older Pi is enough to defer deletion, not proof of ownership.
+        const recentLegacyLead = lead && !lead.processIdentity && now - lead.at < 10_000 && isLive(lead);
+        const live = !!recentLegacyLead || mainLeadLive(lead, current.session);
         const rows = members(t.id);
-        if (canPruneMainTeam(current, session, !!lead && pidLive(lead.pid), rows.length, now)) {
-          rmSync(teamDir(current.id), { recursive: true, force: true });
-        }
-      });
+        if (!canPruneMainTeam(current, session, live, lead?.at, rows, now)) return;
+        const dir = teamDir(t.id);
+        locked(join(root, '.mail.lock'), () => {
+          if (canPruneMainTeam(current, session, live, lead?.at, rows, now, exists(join(dir, 'ledger.jsonl')))) {
+            rmSync(dir, { recursive: true, force: true });
+          }
+        }, 0);
+      }, 0);
     } catch { /* A busy or unreadable team can be retried by a later session. */ }
   }
 }

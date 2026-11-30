@@ -3,20 +3,28 @@ import { Editor, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent }
 import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
-import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, modelName, oneLine, pad, row, short, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
-import { clipText, getLead, git, goalDetail, isLive, leadState, ledger, members, ownTeam, readJson, scopedTeams, worthShowing, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
+import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, modelName, oneLine, pad, row, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
+import { clipText, getLead, git, goalDetail, isLive, leadState, ledger, mailLabeler, members, ownTeam, readJson, scopedTeams, worthShowing, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
+import { subagentFeed } from './subagents.ts';
 
 // Surfaces show the title; the ID, preset and alias appear only where an address is needed (board).
 export const teamLabel = (t: Team) => `${teamIcon(t)} ${teamTitle(t)}`;
 export const teamIds = (t: Team) => [t.id, t.preset, t.alias && (t.aliasLabel ?? t.alias), t.description && oneLine(t.description)].filter(Boolean).join(' · ');
 
+const branches = new Map<string, { name: string; until: number }>();
 export function status(t: Team) {
   if (t.kind === 'main') {
-    let branch = '';
-    try { branch = git(t.worktree, ['branch', '--show-current']); } catch { /* No checkout to name. */ }
-    t = { ...t, branch };
+    const now = Date.now();
+    let branch = branches.get(t.worktree);
+    if (!branch || branch.until <= now) {
+      let name = '';
+      try { name = git(t.worktree, ['branch', '--show-current']); } catch { /* No checkout to name. */ }
+      branch = { name, until: now + 5000 };
+      branches.set(t.worktree, branch);
+    }
+    t = { ...t, branch: branch.name };
   }
   const lead = getLead(t.id);
   const snapshot = readJson<Snapshot>(join(teamDir(t.id), 'members.json'));
@@ -50,7 +58,7 @@ const delivery: Record<LedgerEntry['event'], [string, Tone]> = {
 };
 const blank: Line = { left: [] };
 const noRuns: Line = { left: [['  '], ['No member runs yet.', 'label']] };
-function mainMessages(history: MainExchange[], inner: number): Line[] {
+function mainMessages(history: MainExchange[], inner: number, lead: string): Line[] {
   if (!history.length) return [noRuns];
   const lines: Line[] = [];
   const body = (text: string, indent: string) => text.split('\n').filter(s => s.trim()).flatMap(s => wrap(oneLine(s), inner - indent.length, 2))
@@ -58,11 +66,11 @@ function mainMessages(history: MainExchange[], inner: number): Line[] {
   for (const r of history) {
     if (lines.length) lines.push(blank);
     const role = oneLine(r.agent.slice('pi-team.'.length));
-    lines.push({ left: [['  '], [`main → ${role}`, 'name', true], ['  '], [oneLine(r.label), 'name']], right: [['brief', 'label'], [`  ${clock(r.at)}`, 'label']] },
+    lines.push({ left: [['  '], [`${lead} → ${role}`, 'name', true], ['  '], [oneLine(r.label), 'name']], right: [['brief', 'label'], [`  ${clock(r.at)}`, 'label']] },
       ...body(r.task ?? 'No brief recorded.', '    '));
     if (r.outcome) {
       const [, tone] = glyph[r.outcome];
-      lines.push({ left: [['      '], [`${role} → main`, 'name', true]], right: [[r.outcome, tone], [`  ${r.endedAt ? clock(r.endedAt) : '—'}`, 'label']] },
+      lines.push({ left: [['      '], [`${role} → ${lead}`, 'name', true]], right: [[r.outcome, tone], [`  ${r.endedAt ? clock(r.endedAt) : '—'}`, 'label']] },
         ...body(r.report ?? 'No report recorded.', '        '));
     }
   }
@@ -81,7 +89,7 @@ function card(d: Info, selected: boolean, inner: number, thisSession: boolean): 
     { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: thisSession ? [['this session', 'label'], [' · '], [summary, summaryTone]] : [[summary, summaryTone]] },
     ...goal.map(text => ({ left: [rail, ['  '], [text, selected ? 'name' : 'label']] as Segment[] })),
     { left: [rail, ['  '], [teamIds(t), 'label']] },
-    { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), !main && count(d.sent.length, 'message'), diff].filter(Boolean).join(' · '), 'label']] },
+    { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), count(d.sent.length, 'message'), diff].filter(Boolean).join(' · '), 'label']] },
     { left: [rail, ['  '], [[tilde(t.worktree), !main && t.branch].filter(Boolean).join(' · '), 'label']] },
     ...disk(d, rail),
   ];
@@ -98,7 +106,7 @@ function disk(d: Info, rail: Segment): Line[] {
   return [{ left: [rail, ['  '], [usageLine(u), heavy ? 'warn' : 'label'], ...(hint ? [[' · ', 'dim'], [hint, 'label']] as Segment[] : [])] }];
 }
 // Team view: a roster whose columns size to their content; "now" takes whatever width is left.
-function roster(d: Info, inner: number): Line[] {
+function roster(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): Line[] {
   const t = d.team;
   const mail = (key: string) => {
     const address = `${key}@${t.id}`;
@@ -115,7 +123,7 @@ function roster(d: Info, inner: number): Line[] {
   const widest = (pick: (r: Row) => string, head: string, cap: number) => Math.min(cap, Math.max(head.length, ...people.map(r => visibleWidth(pick(r)))));
   // Members are named after their role unless a role runs twice; drop the column when it adds nothing.
   const keyed = people.some(r => r.key !== r.role);
-  const w = { role: widest(r => r.role, 'ROLE', 18), key: keyed ? widest(r => r.key, 'MEMBER', 16) : 0, model: widest(r => r.model, 'MODEL', 22), state: 10, mail: t.kind === 'main' ? 0 : widest(r => r.mail, 'MAIL', 7), tokens: widest(r => r.tokens, 'TOKENS', 9) };
+  const w = { role: widest(r => r.role, 'ROLE', 18), key: keyed ? widest(r => r.key, 'MEMBER', 16) : 0, model: widest(r => r.model, 'MODEL', 22), state: 10, mail: widest(r => r.mail, 'MAIL', 7), tokens: widest(r => r.tokens, 'TOKENS', 9) };
   const fixed = 2 + w.role + (keyed ? w.key + 2 : 0) + w.state + w.model + w.mail + w.tokens + 10;
   // Size "now" to its content so the table stays one compact block on wide terminals.
   const now = Math.max(8, Math.min(inner - fixed, Math.max(24, widest(r => r.now, 'NOW', 60))));
@@ -131,19 +139,19 @@ function roster(d: Info, inner: number): Line[] {
   const recent = d.sent.slice(-5);
   if (recent.length) {
     lines.push(blank, { left: [['  '], ['RECENT MESSAGES', 'dim']] });
-    for (const e of recent) lines.push({ left: [['  '], [`${short(e.from)} → ${short(e.to)}`, 'name'], ['  '], [oneLine(e.subject ?? e.body ?? ''), 'label']], right: [[clock(e.at), 'label']] });
+    for (const e of recent) lines.push({ left: [['  '], [`${label(e.from)} → ${label(e.to)}`, 'name'], ['  '], [oneLine(e.subject ?? e.body ?? ''), 'label']], right: [[clock(e.at), 'label']] });
   }
   return lines;
 }
 // Messages view: each thread opens with its first message; replies sit indented beneath it.
-function messages(d: Info, inner: number): Line[] {
+function messages(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): Line[] {
   const lines: Line[] = [];
   for (const group of threads(d.events)) {
     if (lines.length) lines.push(blank);
     for (const [i, { message: e, state }] of group.entries()) {
       const indent = i ? '      ' : '  ';
       const [word, tone] = delivery[state] ?? [state, 'label'];
-      lines.push({ left: [[indent], [`${short(e.from)} → ${short(e.to)}`, 'name', true], ...(e.subject ? [['  '], [oneLine(e.subject), 'name']] as Segment[] : [])], right: [[word, tone], [`  ${clock(e.at)}`, 'label']] });
+      lines.push({ left: [[indent], [`${label(e.from)} → ${label(e.to)}`, 'name', true], ...(e.subject ? [['  '], [oneLine(e.subject), 'name']] as Segment[] : [])], right: [[word, tone], [`  ${clock(e.at)}`, 'label']] });
       for (const text of wrap(oneLine(e.body ?? ''), inner - indent.length - 2, 3)) lines.push({ left: [[`${indent}  `], [text, 'label']] });
     }
   }
@@ -205,6 +213,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
   let composing: string | undefined;
   let note: [string, Tone] | undefined;
   const target = (id: string) => own && sender?.key === 'lead' && sender.team === id ? 'you' : sender && sender.key !== 'lead' && sender.team === id ? 'lead' : `lead@${id}`;
+  const canReply = (d: Info) => d.team.kind !== 'main' || (!thisSession(d) && (!sender || sender.key === 'lead' || sender.team === d.team.id));
   await ctx.ui.custom<void>((tui, _theme, _keys, done) => {
     const editor = new Editor(tui, {
       borderColor: text => fg('title', text),
@@ -218,7 +227,8 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
       if (!body || !id) return;
       const to = target(id);
       try {
-        if (data.find(d => d.team.id === id)?.team.kind === 'main') return;
+        const dest = data.find(d => d.team.id === id);
+        if (!dest || !canReply(dest)) throw new Error('This team is not available for a reply.');
         if (to === 'you') own!(body); else send(sender, { to, body });
         note = [`Sent to ${to === 'you' ? 'the lead (as your message)' : to}.`, 'good'];
         editor.addToHistory(body);
@@ -272,10 +282,14 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           begin = Math.max(0, Math.min(top, Math.max(bottom - room, Math.min(offset, top))));
           offset = begin;
         } else {
-          if (view === 1) body = roster(d, inner);
-          else if (d.team.kind !== 'main') body = view === 2 ? messages(d, inner) : summary(d, inner);
-          else if (view === 2 && thisSession(d)) body = mainMessages(loadHistory(), inner);
-          else body = [{ left: [['  '], [view === 2 ? 'No messages for this main team.' : 'A main team has no summary.', 'label']] }];
+          const label = mailLabeler(d.events, data.filter(t => t.team.kind === 'main').map(t => t.team.id));
+          if (view === 1) body = roster(d, inner, label);
+          else if (view === 2) {
+            const history = d.team.kind === 'main' && thisSession(d) ? mainMessages(loadHistory(), inner, label(`lead@${d.team.id}`)) : [];
+            const mail = d.sent.length || !history.length ? messages(d, inner, label) : [];
+            body = [...history, ...(history.length && mail.length ? [blank] : []), ...mail];
+          } else if (d.team.kind !== 'main') body = summary(d, inner);
+          else body = [{ left: [['  '], ['A main team has no summary.', 'label']] }];
           offset = Math.max(0, Math.min(offset, body.length - room));
           begin = offset;
         }
@@ -286,7 +300,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         const key = (k: string, what: string) => `${fg('name', k)} ${fg('label', what)}`;
         const keys = composing
           ? ` ${[key('enter', 'send'), key('shift+enter', 'new line'), key('pgup/pgdn', 'scroll'), key('esc', 'cancel')].join(fg('dim', '  '))} `
-          : ` ${[view === 0 ? key('↑↓', 'select') : key('↑↓', 'scroll'), view === 0 ? key('enter', 'open') : key('←→', 'team'), key('tab', 'view'), ...(d?.team.kind === 'main' ? [] : [key('s', 'reply')]), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
+          : ` ${[view === 0 ? key('↑↓', 'select') : key('↑↓', 'scroll'), view === 0 ? key('enter', 'open') : key('←→', 'team'), key('tab', 'view'), ...(d && canReply(d) ? [key('s', 'reply')] : []), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
         return [
           edge(width, ['╭', '╮'], ` ${fg('title', 'pi-team board', true)}${hidden ? fg('label', all ? ' · all repositories' : inRepo ? ' · this repository' : ' · no repository') : ''} `, ` ${tabs} `),
           row(blank, width),
@@ -309,7 +323,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         if (matchesKey(key, 'escape')) { done(undefined); return; }
         const d = data[selected];
         if (key === 's') {
-          if (d && d.team.kind !== 'main') { composing = d.team.id; note = undefined; focus(); tui.requestRender(); }
+          if (d && canReply(d)) { composing = d.team.id; note = undefined; focus(); tui.requestRender(); }
           return;
         }
         const move = (to: number) => { selected = Math.max(0, Math.min(data.length - 1, to)); offset = 0; };
@@ -346,14 +360,17 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
   let rerender: (() => void) | undefined;
   const refresh = () => {
     if (!ctx?.hasUI) return;
-    const active = scopedTeams(ctx.cwd, { session: ctx.sessionManager.getSessionId(), team: options.team }).here.filter(worthShowing);
-    const teamText = active.map(t => {
-      const d = status(t);
+    const mainPreset = options.mainPreset?.();
+    if (mainPreset) feed.start(); else feed.stop();
+    const viewer = { session: ctx.sessionManager.getSessionId(), team: options.team };
+    const active = scopedTeams(ctx.cwd, viewer).here.filter(worthShowing).map(status);
+    const teamText = active.map(d => {
+      const t = d.team;
       const finished = d.rows.filter(p => ['done', 'failed', 'stopped'].includes(p.state)).length;
-      return `${teamIcon(t)} ${clipText(teamTitle(d.team), 24)}${t.kind === 'main' ? ` (${t.preset})` : ''} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${finished}/${d.rows.length}${t.kind !== 'main' ? ` ✉${d.sent.length}` : ''}`}`;
+      return `${teamIcon(t)} ${clipText(teamTitle(d.team), 24)}${t.kind === 'main' ? ` (${t.preset})` : ''} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${finished}/${d.rows.length}${t.kind !== 'main' || d.sent.length ? ` ✉${d.sent.length}` : ''}`}`;
     }).join(' · ');
     // Until the main team has members it is not listed, so the preset alone says main mode is on.
-    const preset = active.some(t => t.kind === 'main') ? undefined : options.mainPreset?.();
+    const preset = active.some(d => d.team.kind === 'main' && ownTeam(d.team, viewer)) ? undefined : mainPreset;
     const next = [preset && `team main: ${preset}`, teamText && `teams: ${teamText}`].filter(Boolean).join(' · ');
     if (next !== before) {
       if (!next) { ctx.ui.setWidget('pi-team', undefined); rerender = undefined; }
@@ -372,12 +389,15 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       else rerender();
     }
     before = next;
-    if (active.length && !timer) timer = setInterval(safeRefresh, 2000).unref();
-    if (!active.length && timer) { clearInterval(timer); timer = undefined; }
+    const live = active.some(d => d.rows.some(isLive) || (d.team.kind !== 'main' && isLive(d.lead) && d.state !== 'done')) ||
+      (!!mainPreset && feed.data().rows.some(r => r.state === 'running' || r.state === 'queued'));
+    if (live && !timer) timer = setInterval(safeRefresh, 2000).unref();
+    if (!live && timer) { clearInterval(timer); timer = undefined; }
   };
   const safeRefresh = () => { try { refresh(); } catch (e) { ctx?.ui.notify(String(e), 'warning'); } };
+  const feed = subagentFeed(pi, a => !a.startsWith('pi-team.'), safeRefresh);
   pi.on('session_start', (_e, c) => { ctx = c; safeRefresh(); });
   pi.on('agent_settled', safeRefresh);
-  pi.on('session_shutdown', () => { if (timer) clearInterval(timer); timer = undefined; ctx = undefined; before = ''; rerender = undefined; });
+  pi.on('session_shutdown', () => { feed.stop(); clearInterval(timer); timer = undefined; ctx = undefined; before = ''; rerender = undefined; });
   return safeRefresh;
 }

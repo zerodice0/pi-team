@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { start, type Start } from './lifecycle.ts';
-import { send } from './mailbox.ts';
+import { send, type Address } from './mailbox.ts';
 import { checkIcon, getLead, getTeam, hostPreset, isLive, leadState, locked, namePattern, readJson, root, teams, type Team } from './registry.ts';
 import type { Presets } from './presets.ts';
 
@@ -95,7 +95,8 @@ export function startNamed(cwd: string, targets: TeamTargets, params: Start) {
   const { preset, alias } = resolveTarget(targets, defaultTarget(params.preset));
   return start(cwd, { ...params, preset, base: params.base ?? alias?.base }, alias);
 }
-export function delegate(cwd: string, targets: TeamTargets, input: string, task: string, fromDirty = false, label: { title?: string; name?: string } = {}) {
+export function delegate(cwd: string, targets: TeamTargets, input: string, task: string, fromDirty = false,
+  label: { title?: string; name?: string } = {}, sender?: Address) {
   const id = input.trim().toLowerCase();
   if (namePattern.test(id) && getTeam(id)?.kind === 'main') throw new Error('A main team only takes delegations from its own session through subagent.');
   const { preset, alias } = resolveTarget(targets, input);
@@ -103,7 +104,7 @@ export function delegate(cwd: string, targets: TeamTargets, input: string, task:
   return locked(join(root, `.alias-${alias.key}.lock`), () => {
     const team = currentTeams().get(alias.key);
     if (!team) return start(cwd, { preset, base: alias.base, goal: task, fromDirty, title: label.title }, alias);
-    const [receipt] = send(undefined, { to: `lead@${team.id}`, body: task });
+    const [receipt] = send(sender, { to: `lead@${team.id}`, body: task });
     if (receipt.state !== 'sent') throw new Error(`Could not send the task to team ${team.id} (${receipt.state}).`);
     const state = liveStatus(team);
     return `Task sent to existing team ${team.id} (${state}), message ${receipt.id}.${state === 'stale' ? ' The task is queued in the lead inbox; the lead must be running to receive it.' : ''}`;

@@ -8,6 +8,9 @@ const masks: [string, string][] = [
   // Markdown code spans are how briefs and reports quote a command.
   ['run `API_TOKEN=abc123secretvalue sleep 60; echo ok` once', 'run `API_TOKEN=*** sleep 60; echo ok` once'],
   ['`API_TOKEN=abc123secretvalue` only applies to sleep', '`API_TOKEN=***` only applies to sleep'],
+  ['set `GITHUB_TOKEN=xyz` in env and run `make`', 'set `GITHUB_TOKEN=***` in env and run `make`'],
+  ['set `GITHUB_TOKEN=` in env and run `make`', 'set `GITHUB_TOKEN=***` in env and run `make`'],
+  ['set ``GITHUB_TOKEN=xyz`` in env and run ``make``', 'set ``GITHUB_TOKEN=***`` in env and run ``make``'],
   ['use `--api-key abc123` here', 'use `--api-key ***` here'],
   ["authCookie='two words' DEBUG=1 sleep 90", 'authCookie=*** DEBUG=1 sleep 90'],
   ['export PWD_FOR_APP=one\\ two; pwd', 'export PWD_FOR_APP=***; pwd'],
@@ -17,6 +20,7 @@ const masks: [string, string][] = [
   ['Authorization: Basic "short secret"', 'Authorization: ***'],
   ['API_TOKEN=$(printf synthetic) sleep 90', 'API_TOKEN=*** sleep 90'],
   ['API_TOKEN=`printf synthetic` sleep 90', 'API_TOKEN=*** sleep 90'],
+  ['API_TOKEN=prefix`printf synthetic` sleep 90', 'API_TOKEN=*** sleep 90'],
   ['Authorization: Bearer shorttoken\nnext line', 'Authorization: ***\nnext line'],
   ["curl -H 'X-Token: Bearer abc'", "curl -H 'X-Token: Bearer ***'"],
   ['curl "https://example.com?q=green&ToKeN=not-public&%61uth=hide#anchor"', 'curl "https://example.com?q=green&ToKeN=***&%61uth=***#anchor"'],

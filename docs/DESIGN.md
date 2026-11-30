@@ -126,7 +126,6 @@ flowchart TB
 
 - `/team main <preset>`은 orchestrator 후보 가운데 로그인되어 있고 cooldown 중이 아닌 첫 모델을 `pi.setModel`로, 그 사고 수준을 `pi.setThinkingLevel`로 지정합니다. 실제 모델을 고정하므로 사용자의 사고 수준 변경과 pi의 캐시 데우기가 그대로 동작합니다.
 - orchestrator를 뛴 역할을 pi-subagents runtime agent `pi-team.<role>`로 등록합니다. 정의는 `roleAgent(..., 'main')`이며, 팀용과 다른 점은 다음과 같습니다.
-  - 팀 메일 도구가 없습니다.
   - `subagentOnlyExtensions`에 `models.ts`가 들어갑니다.
   - 프롬프트가 「팀 worktree」 대신 「현재 저장소」를 가리킵니다.
   - 쓰기 역할도 허용합니다.
@@ -136,11 +135,11 @@ flowchart TB
   - 오류를 분류해 cooldown에 기록합니다.
   - 다른 orchestrator 후보가 있으면 `ui.select`로 전환 여부를 묻고, 바꾸면 prompt cache를 잃는다고 알립니다.
   - 분류되지 않은 문맥 초과 오류는 묻지 않습니다. 실패한 메시지 하나에는 한 번만 묻습니다.
-- `subagent` 호출이 팀 전용 agent(`pi-team.<preset>-<role>`)를 가리키면 막습니다. 이 agent는 팀의 child 확장과 worktree 없이는 실패하기 때문입니다.
+- `subagent` 호출이 팀 전용 agent(`pi-team.<preset>-<role>`)를 가리키면 막습니다. 이 agent는 팀의 child 확장과 worktree 없이는 실패하기 때문입니다. 메인 역할에는 모델을 직접 넘기지 않으며, 역할별 `max`가 있으면 시작 중이거나 실행 중인 구성원을 세어 위임을 받기 전에 확인합니다.
 
-- **기록과 수명(사용자 결정 2026-11-30):** 메인 팀은 `teams/<id>/team.json`에 `kind: "main"`과 세션 ID를 기록합니다. 팀 ID는 세션 ID에서 하이픈을 뺀 문자열의 앞 12자리와 뒤 6자리를 붙인 `m-<12자리>-<6자리>`입니다. `worktree`에는 세션 작업 폴더의 실제 경로를 기록하되 그 팀만의 worktree는 만들지 않습니다. `repo`에는 Git 공통 디렉터리로 찾은 저장소 경로를 쓰고, Git 밖에서는 작업 폴더를 씁니다. `branch`, `base`, `baseCommit`, `goal`은 빈 문자열로 두고 브랜치 이름은 상태를 읽을 때마다 조회합니다. 작업 폴더로 팀 소유자를 판별하지 않습니다.
-- **팀장과 구성원(사용자 결정 2026-11-30):** 메인 세션도 `lead.json`에 상태, 모델, 현재 단계와 토큰을 기록합니다. 구성원은 위임받은 폴더에서 실행하며 `members/<role>-<n>.json`과 `teams/stats/`에 각각 상태와 실행 통계를 씁니다. 메인 팀장에게는 worktree 차이 통계, 팀장 프롬프트 파일, 팀장 압축, 직접 작업 경고, Herdr workspace 연동을 적용하지 않습니다.
-- **정리(사용자 결정 2026-11-30):** 메인 모드를 꺼도 팀 기록은 남습니다. 메인 팀에는 별도 worktree와 병합·닫기·정리·팀장 재시작 명령이 없으며 별칭의 위임 대상으로 재사용하지 않습니다. 메인 세션이 시작할 때 자기 팀은 복원할 수 있도록 남겨 두고, 팀장 프로세스가 끝난 다른 메인 팀 중 구성원 기록이 없거나 생성된 지 14일이 지난 팀 폴더를 지웁니다. worktree 팀과 별도로 저장된 실행 통계는 건드리지 않습니다.
+- **기록과 수명(사용자 결정 2026-11-30):** 메인 팀은 `teams/<id>/team.json`에 `kind: "main"`과 세션 ID를 기록합니다. 팀 ID는 `m-<12자리>-<6자리>`입니다. 일반 세션은 ID에서 하이픈을 뺀 문자열의 앞 12자리와 뒤 6자리를 씁니다. 사용자 지정 ID가 같은 형태가 아니면 원래 ID의 SHA-256 해시에서 같은 위치의 숫자를 씁니다. `worktree`에는 세션 작업 폴더의 실제 경로를 기록하되 그 팀만의 worktree는 만들지 않습니다. `repo`에는 Git 공통 디렉터리로 찾은 저장소 경로를 쓰고, Git 밖에서는 작업 폴더를 씁니다. `branch`, `base`, `baseCommit`, `goal`은 빈 문자열로 두고 브랜치 이름은 상태를 표시할 때 조회하고 작업 폴더별로 5초 동안 저장합니다. 작업 폴더로 팀 소유자를 판별하지 않습니다.
+- **팀장과 구성원(사용자 결정 2026-11-30):** 메인 세션도 `lead.json`에 상태, 모델, 현재 단계와 토큰을 기록합니다. 구성원은 위임받은 폴더에서 실행하며 `members/<role>-<n>.json`과 `teams/stats/`에 각각 상태와 실행 통계를 씁니다. 메인 팀 통계에는 구성원만 포함하므로 가져오기와 회고에서도 메인 팀장을 제외합니다. 메인 팀장에게는 worktree 차이 통계, 팀장 프롬프트 파일, 팀장 압축, 직접 작업 경고, Herdr workspace 연동을 적용하지 않습니다. 같은 세션을 두 pi 프로세스에서 열면 마지막에 연 프로세스가 팀장 행과 우편함 수신을 맡습니다.
+- **정리(사용자 결정 2026-11-30):** 메인 모드를 꺼도 팀 기록은 남습니다. 메인 팀에는 별도 worktree와 병합·닫기·정리·팀장 재시작 명령이 없으며 별칭의 위임 대상으로 재사용하지 않습니다. 메인 세션을 시작하면 먼저 자기 팀을 복원한 뒤 다른 팀을 정리합니다. 팀장과 구성원이 모두 종료된 메인 팀 중 구성원 기록과 우편이 없는 팀은 바로 지우고, 나머지는 팀장과 구성원의 최종 기록 중 가장 최근 시각부터 14일이 지났을 때 지웁니다. 다른 팀의 기록을 읽지 못하거나 잠금이 사용 중이면 건너뜁니다. worktree 팀과 별도로 저장된 실행 통계는 건드리지 않습니다.
 
 ## 5. worktree 팀 생성·정리
 
@@ -171,13 +170,14 @@ flowchart TB
 
 ## 6. 메시징
 
-우편함과 아래 주소 규칙은 worktree 팀에만 적용합니다. 메인 팀이 worktree 팀인 것처럼 주소를 받거나 보내지는 않습니다(사용자 결정 2026-11-30).
+메인 팀과 worktree 팀은 같은 우편함과 원장을 씁니다. 메인 모드를 켠 세션의 주소는 `lead@<메인 팀 ID>`입니다. 메인 모드를 끈 세션은 발신 주소로 `main`을 쓰고 우편을 받지 않습니다(사용자 결정 2026-11-30).
 
 - **저장소:** `~/.pi/agent/teams/<team>/inbox/<addr>/<ulid>.json`이며, tmp 파일에 쓴 뒤 rename하고 모드는 0600입니다. 팀장끼리 주고받는 메시지는 수신 팀의 `inbox/lead/`에 들어갑니다.
 - **주소 규칙:**
   - 팀원 → 같은 팀의 `lead`, `<role>-<n>`, `*`(팀 안 전체)
-  - 팀장 → 자기 팀원, `lead@<다른 팀>`, `lead@*`
-  - 메인(`team_send`, `/team send`) → `lead@<team>`
+  - worktree 팀장 → 자기 팀원, `lead@<다른 팀>`, `lead@*`입니다. 방송은 worktree 팀에만 전달합니다.
+  - 메인 팀장 → 자기 팀원 또는 `lead@<다른 팀>`입니다. 기존 worktree 팀에 위임할 때도 같은 발신 주소를 사용하지만, 별칭 위임의 대상은 worktree 팀뿐입니다.
+  - 메인 모드를 끈 메인 세션 → `lead@<team>`입니다.
   - 그 밖의 경로는 거부합니다.
 - **형식:** `{v,id,team,from,to,replyTo?,subject?,body≤4KiB,refs?,hops,sentAt}`. `fyi`/`action` 같은 종류 구분은 없습니다.
 - **상태:** `sent` → `delivered` → `replied`/`closed`, 또는 `undelivered`. 상태 변화는 `ledger.jsonl`에 append-only로 기록합니다.
@@ -185,7 +185,7 @@ flowchart TB
   - 수신 쪽 확장이 `fs.watch`(1초 polling 보조)로 감시합니다.
   - 작업 중이면 `sendMessage(…, {deliverAs:"steer"})`로 넣습니다.
   - idle 팀장은 `triggerTurn:true`로 바로 턴을 시작합니다(E2). idle 팀원은 다음 턴에 받습니다.
-- **도구:** `team_peers`, `team_send`, `team_inbox`, `team_wait(≤120s)`. `team_peers`는 상태와 주소만 반환합니다(끝난 구성원의 결과 전문은 넣지 않음).
+- **도구:** 두 종류의 팀 구성원과 worktree 팀장은 `team_peers`, `team_send`, `team_inbox`, `team_wait`(최대 120초)를 씁니다. 메인 팀장은 `team_peers`와 `team_send`만 씁니다. `team_enable`을 먼저 호출했어도 같은 `team_send` 하나를 쓰며, 받은 편지는 자동으로 대화에 들어옵니다. `team_peers`는 주소와 상태를 보여 주되 끝난 구성원의 결과 전문은 반환하지 않습니다. 팀장이 foreground 구성원의 호출을 기다리는 동안에는 일반 우편을 읽지 못할 수 있습니다. 작업을 막는 결정을 받아야 하는 구성원은 `team_wait` 대신 `contact_supervisor`를 씁니다.
 - **착수 점검과 지시문 양식(`lifecycle.ts` `intake`, `briefForm`):** 팀장은 첫 위임 전에 목표를 점검하고 막는 모르는 점만 3개 이하의 선택지 질문으로 묻습니다. 구성원 지시문은 Goal/Background/Read first/Do/Do not/Done when/Limits/Report 제목을 따르고, 구성원은 Result/Checks/Open issues/Changed files/Artifacts로 보고합니다(`presets.ts` `roleAgent`).
 - **팀 회고(`stats.ts` `retroReport`):** `team_report` done과 팀 닫기 때 실행 기록으로 회고 초안을 만들어 `retro.md`에 둡니다. 지시문·보고 양식 준수, 보고 누락, 같은 역할 재생성, 비용 편차, 읽히지 않은 스킬, 역할 밖 스킬 읽기, 팀장의 직접 작업 횟수를 신호로 보고, 팀장은 지속할 패턴만 교훈으로 남기고 부족한 스킬은 `npx skills find` 후보로 요약에 적습니다.
 - **실행 기록(`stats.ts`):** 참가자마다 `teams/stats/`에 역할·턴·토큰·비용·최대 문맥·도구별 호출 수·목록 스킬·읽은 스킬을 남깁니다. `/team stats`는 이를 adopted, retire candidates, assign candidates로 분류하고, `/team stats import`는 과거 세션 파일에서 기록을 만듭니다. 팀장은 `team_skills`로 설치된 스킬을 검색해 구성원 한 명에게 `skill` 옵션으로 더해 줍니다.
@@ -212,7 +212,7 @@ flowchart TB
   2. **Team 화면:** 목표와 각 구성원의 역할, member key, 실제 모델(fallback이면 `(fallback)`), 상태, 현재 도구와 경로, 메시지 S/R, 토큰. 아래에 최근 메시지 5개를 보여 줍니다.
   3. **Messages 화면:** ledger를 스레드 단위로 보여 줍니다(`replyTo`로 묶음).
   4. **Summary 화면:** `summary.md`를 보여 줍니다.
-   - 메인 팀에는 같은 카드와 구성원 표를 씁니다. 제목은 `main · <현재 브랜치>`이며 표시할 브랜치가 없으면 폴더 이름을 씁니다. 자기 팀에는 `this session`이 붙습니다. 자기 메인 팀의 Messages 화면은 세션 항목에서 위임 내용과 보고를 읽습니다. 다른 메인 팀에는 메시지가 없다고 표시하며, 메인 팀에는 요약이나 답장 기능이 없습니다.
+   - 메인 팀에는 같은 카드와 구성원 표를 씁니다. 제목은 `main · <현재 브랜치>`이며 표시할 브랜치가 없으면 폴더 이름을 씁니다. 자기 팀에는 `this session`이 붙습니다. 자기 메인 팀의 Messages 화면은 세션 항목에서 위임 내용과 보고를 읽고 그 아래에 우편 스레드를 표시합니다. 다른 메인 팀에는 우편 스레드만 표시합니다. 메시지에서 메인 팀장의 주소는 `main`으로 표시하며 여러 메인 팀을 구별해야 하면 짧은 팀 ID를 붙입니다. 메인 팀에는 요약이 없습니다. `s`로 다른 메인 팀의 팀장에게 보낼 수 있지만 자기 메인 팀에서는 답장 입력을 열지 않습니다.
 - **키:** `↑↓`/`Enter`로 이동, `Tab`으로 화면 전환, `s`로 답장 쓰기, `Esc`로 닫기.
 - **답장:** `s`를 누르면 보드 아래쪽에 입력란(pi-tui `Editor`, 포커스를 넘겨 IME 커서를 맞춤)이 열리고, 위쪽 화면은 그대로 남아 `PgUp`/`PgDn`으로 스크롤됩니다. 사용자가 결정할 사항을 보면서 답하기 위한 것입니다. `Enter`로 보내고 보드는 열린 채 결과를 한 줄로 알리며, `Esc`는 입력을 취소합니다. 팀장 세션에서 자기 팀에 쓴 답장은 사용자 메시지로 넣고(`sendUserMessage`, 실행 중이면 steer), 그 밖의 경우는 우편함으로 `lead@<team>`에 보냅니다.
 - **팀 패널**(`/team panel [on|off|reset]`, `ctrl+shift+t`·`alt+t`, 메인과 팀장 모드):

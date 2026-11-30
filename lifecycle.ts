@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { generateAgents, imageDisabled, readPresets, unknownPreset, type Presets } from './presets.ts';
 import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
-import { appendLedger, checkIcon, cleanTitle, clipText, defaultIcon, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, members, mkdir, readText, requireWorktree, root, teamDir, teamName, teams, teamTitle, writeAtomic, writeJson, type Team, type LedgerEntry } from './registry.ts';
+import { appendLedger, checkIcon, cleanTitle, clipText, defaultIcon, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, readText, requireWorktree, root, teamDir, teamName, teams, teamTitle, writeAtomic, writeJson, type Team, type LedgerEntry } from './registry.ts';
 
 export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string }
 interface HerdrCreated { workspace: { workspace_id: string }; root_pane: { pane_id: string }; worktree: { path: string } }
@@ -477,6 +477,7 @@ export function report(team: Team, summary: string, status: string) {
   const events = ledger(team.id);
   const participants = members(team.id);
   const grouped = threads(events);
+  const label = mailLabeler(events, [], true);
   const paths = new Map<string, Set<string>>();
   for (const p of participants) for (const path of p.changedPaths ?? []) {
     const owners = paths.get(path) ?? new Set<string>();
@@ -489,7 +490,7 @@ export function report(team: Team, summary: string, status: string) {
     ...participants.map(p => `- ${p.key} (${p.model ?? 'unknown'}${p.fallback ? ', fallback' : ''}, ${p.state}): ${p.error ?? p.result ?? 'No final result.'}`),
     '', '## Message threads', ...(grouped.length ? grouped.map(group => {
       const first = group[0].message;
-      return `- ${first.subject ?? first.id}: ${group.map(({message, state}) => `${message.from} → ${message.to} (${state}): ${message.body}`).join(' / ')}${group.length === 1 && group[0].state !== 'closed' ? ' [no reply]' : ''}`;
+      return `- ${first.subject ?? first.id}: ${group.map(({message, state}) => `${label(message.from)} → ${label(message.to)} (${state}): ${message.body}`).join(' / ')}${group.length === 1 && group[0].state !== 'closed' ? ' [no reply]' : ''}`;
     }) : ['- None.']), '', `## Diff stat\n${diffStat(team.worktree, team.baseCommit)}`, '', '## Fallback and cooldown',
     ...events.filter(e => e.event === 'fallback').map(e => `- ${e.from}: ${e.model} ${e.reason}, expires ${new Date(e.until!).toISOString()}, sideEffects=${e.sideEffects}`),
     '', '## Routing changes', ...(events.some(e => e.event === 'route') ? events.filter(e => e.event === 'route').map(e => `- ${e.from}: ${e.subject}${e.body ? ` (${e.body})` : ''}`) : ['- None.']),
