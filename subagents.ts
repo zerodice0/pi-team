@@ -1,4 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { readFileSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Participant } from './registry.ts';
 import { ago } from './disk.ts';
@@ -114,14 +117,42 @@ export function subagentFeed(pi: ExtensionAPI, skip: (agent: string) => boolean,
 export function runHasSession(runId: string, sessionFile?: string) {
   return !!sessionFile?.split('/').some(segment => segment === runId || segment === `async-${runId}`);
 }
-export function hasParticipantRow(row: SubRow, participants: readonly Pick<Participant, 'role' | 'sessionFile'>[]) {
+// pi-subagents keeps one folder per async run with a status.json naming each step's session file.
+// A revived run gets a new run id but its child goes on writing the session file of the run it
+// was revived from (through a whole chain of revivals), so the run id is not in the file's path.
+const runsRoot = () => join(process.env.PI_SUBAGENTS_TEMP_ROOT?.trim() || join(tmpdir(), `pi-subagents-uid-${userInfo().uid}`), 'async-subagent-runs');
+const stepSessions = new Map<string, { at: number; files: (string | undefined)[] }>();
+export function runSessionFiles(runId: string, root = runsRoot(), now = Date.now()): (string | undefined)[] {
+  const key = `${root}\0${runId}`;
+  const cached = stepSessions.get(key);
+  // A run's session files never change once known; an unreadable status is asked again shortly.
+  if (cached && (cached.files.some(Boolean) || now - cached.at < 2_000)) return cached.files;
+  let files: (string | undefined)[] = [];
+  try {
+    if (/^[\w.-]+$/.test(runId)) {
+      const status = JSON.parse(readFileSync(join(root, runId, 'status.json'), 'utf8')) as { sessionFile?: unknown; steps?: { sessionFile?: unknown }[] };
+      files = (status.steps ?? []).map(s => typeof s?.sessionFile === 'string' ? s.sessionFile : undefined);
+      if (!files.some(Boolean) && typeof status.sessionFile === 'string') files = [status.sessionFile];
+    }
+  } catch { /* not written yet, or pi-subagents keeps its runs elsewhere */ }
+  stepSessions.set(key, { at: now, files });
+  if (stepSessions.size > 256) stepSessions.delete(stepSessions.keys().next().value!);
+  return files;
+}
+export function hasParticipantRow(row: SubRow, participants: readonly Pick<Participant, 'role' | 'sessionFile'>[],
+  sessionsOf: (runId: string) => (string | undefined)[] = runSessionFiles) {
   // Async child session files are nested under the run ID. A different launch of the same role
   // is not proof that this child registered (for example, one child failed to start its extension).
   const role = row.agent.replace(/^pi-team\./, '');
   const index = /^step:(\d+)$/.exec(row.childId ?? '')?.[1];
   if (!row.agent.startsWith('pi-team.') || !row.runId || row.runKind === 'workflow' || index === undefined) return false;
-  return participants.some(p => p.role === role && runHasSession(row.runId!, p.sessionFile) &&
-    p.sessionFile?.split('/').some(part => part === `run-${index}` || part === `parallel-${index}`));
+  const mine = participants.filter(p => p.role === role && p.sessionFile);
+  if (mine.some(p => runHasSession(row.runId!, p.sessionFile) &&
+    p.sessionFile!.split('/').some(part => part === `run-${index}` || part === `parallel-${index}`))) return true;
+  // Revived runs: compare the step's own session file with the rows'.
+  if (!mine.length) return false;
+  const file = sessionsOf(row.runId)[Number(index)];
+  return !!file && mine.some(p => p.sessionFile === file);
 }
 
 const short = (agent: string) => agent.replace(/^pi-team\./, '');

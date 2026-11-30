@@ -74,6 +74,12 @@ test('the panel does not hide an unregistered child with the same role as a regi
   assert.equal(hasParticipantRow({ ...launched, childId: 'step:0' }, registered), true);
   assert.equal(hasParticipantRow({ ...launched, childId: 'step:1' }, registered), false);
   assert.equal(hasParticipantRow({ ...launched, childId: 'step:0', runId: 'other' }, registered), false);
+  // A revived run has a new id; its child keeps the session file of the first run in the chain.
+  const revived = { ...launched, childId: 'step:0', runId: 'revived-twice' };
+  const file = registered[0].sessionFile;
+  assert.equal(hasParticipantRow(revived, registered, id => id === 'revived-twice' ? [file] : []), true);
+  assert.equal(hasParticipantRow(revived, registered, () => []), false);
+  assert.equal(hasParticipantRow(revived, registered, () => ['/elsewhere/run-0/session.jsonl']), false);
 });
 
 test('main Messages matches stored foreground reports and background notices to their briefs', () => {
