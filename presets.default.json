@@ -269,8 +269,8 @@
           "sonnet:high"
         ],
         "build": [
-          "sol:medium",
-          "sonnet:medium"
+          "sol:high",
+          "sonnet:high"
         ],
         "deep": [
           "opus:high",
@@ -316,8 +316,8 @@
           "opus:high"
         ],
         "build": [
-          "sonnet:medium",
-          "opus:medium"
+          "sonnet:high",
+          "opus:high"
         ],
         "deep": [
           "opus:high",
@@ -367,7 +367,7 @@
           "astra:high"
         ],
         "build": [
-          "sol:medium",
+          "sol:high",
           "luna:high"
         ],
         "deep": [
