@@ -7,7 +7,8 @@ import { maskSecrets } from './step.ts';
 import { activity, clip, divider, edge, fg, glyph, headline, live, modelName, oneLine, row, spin, SPIN_MS, wrap, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
-import { exists, goalDetail, mailLabeler, ownTeam, readJson, root, scopedTeams, stepSeconds, teamDir, worthShowing, writeJson, type Participant } from './registry.ts';
+import { exists, goalDetail, mailLabeler, ownTeam, participantProgress, readJson, root, scopedTeams, stepSeconds, teamDir, worthShowing, writeJson, type Participant } from './registry.ts';
+import { visibleProgress } from './progress.ts';
 import { hasParticipantRow, quietAsyncWidget, subagentFeed, subagentLines } from './subagents.ts';
 
 // A non-capturing side panel, so the user can keep typing while teams work.
@@ -29,25 +30,33 @@ const REFRESH_MS = 2000;
 const positionFile = join(root, 'panel.json');
 const KEY = 10;
 const MODEL = 17;
-type PanelPerson = Pick<Participant, 'key' | 'model' | 'level' | 'fallback' | 'tool' | 'path' | 'error' | 'task' | 'step' | 'stepSince'>;
+type PanelPerson = Pick<Participant, 'key' | 'model' | 'level' | 'fallback' | 'tool' | 'path' | 'error' | 'task' | 'step' | 'stepSince' | 'progress'>;
+const modelCell = (p: PanelPerson): Segment[] => [[clip(modelName(p.model, p.level), MODEL), p.fallback ? 'warn' : 'label']];
+const panelTest = (p: PanelPerson, state: string, now: number) => {
+  const progress = visibleProgress(p.progress, now);
+  return progress && (progress.finished || live.has(state));
+};
 function memberLine(p: PanelPerson, state: string, seed = 0, now = Date.now()): Line {
   const [still, tone] = glyph[state] ?? ['?', 'label'];
   const mark = state === 'working' ? spin(seed, now) : still;
   const busy = state === 'working' || state === 'waiting';
+  const test = panelTest(p, state, now);
+  const key = clip(p.key, KEY);
   return {
-    left: [['    '], [mark, tone], [' '], [clip(p.key, KEY).padEnd(KEY), 'name'], [' '], [activity(p, state), busy ? 'name' : 'label']],
-    // A fallback model is shown in amber rather than with an extra glyph.
-    right: [[clip(modelName(p.model, p.level), MODEL), p.fallback ? 'warn' : 'label']],
+    left: [[test ? ' ' : '    '], [mark, tone], [' '], [test ? key : key.padEnd(KEY), 'name'], [' '], [activity(p, state, now), busy ? 'name' : 'label']],
+    // Give the progress line room for counts and time by moving the model to the second line.
+    right: test ? undefined : modelCell(p),
   };
 }
-function taskLine(p: PanelPerson, inner: number, now: number): Line | undefined {
-  const seconds = stepSeconds(p, now);
+function taskLine(p: PanelPerson, inner: number, now: number, test: boolean): Line | undefined {
+  const seconds = test ? undefined : stepSeconds(p, now);
   const elapsed = seconds === undefined ? undefined : `${seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ` : ''}${seconds >= 60 ? `${Math.floor(seconds / 60) % 60}m ` : ''}${seconds % 60}s`;
-  if (!p.task && !elapsed) return undefined;
+  if (!p.task && !elapsed && !test) return undefined;
   const detail = elapsed ? p.task ? ` · ${elapsed}` : elapsed : '';
   const indent = '      ';
-  const task = p.task ? clip(p.task, inner - indent.length - visibleWidth(detail)) : '';
-  return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']] };
+  const right = test ? modelCell(p) : undefined;
+  const task = p.task ? clip(p.task, inner - indent.length - visibleWidth(detail) - (test ? MODEL + 1 : 0)) : '';
+  return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']], right };
 }
 export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail',
   listedMainIds: readonly string[] = d.team.kind === 'main' ? [d.team.id] : []): Line[] {
@@ -64,12 +73,13 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   const followUp = d.sent.findLast(isFollowUp);
   if (followUp?.body) lines.push({ left: [['  + ', 'dim'], [oneLine(maskSecrets(followUp.body)), 'label']] });
   if (d.state === 'done' || mode === 'summary') return lines;
+  const shownNow = (p: Participant) => live.has(p.state) || !!participantProgress(p, now)?.finished;
   const people: { p: Parameters<typeof memberLine>[0]; state: string }[] = [
     ...(d.lead ? [{ p: { ...d.lead, key: 'lead' }, state: d.state }] : []),
-    ...rows.filter(p => live.has(p.state)).map(p => ({ p, state: p.state })),
+    ...rows.filter(shownNow).map(p => ({ p, state: p.state })),
     ...d.pending.map(p => ({ p: { key: p.role, model: p.model }, state: 'starting' })),
   ];
-  const done = rows.filter(p => !live.has(p.state));
+  const done = rows.filter(p => !shownNow(p));
   const shown = people.slice(0, LIVE_ROWS);
   const tail: Line[] = [];
   if (people.length > shown.length) tail.push({ left: [['      '], [`+${people.length - shown.length} more live`, 'label']] });
@@ -78,7 +88,8 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   else if (done.length) tail.push({ left: [['    '], [glyph.done[0], 'good'], [' '], [`${done.length} finished: ${done.map(p => p.key).join(', ')}`, 'label']] });
   const members = [...shown.flatMap(({ p, state }, i) => {
     const line = memberLine(p, state, i + 1, now);
-    const detail = live.has(state) ? taskLine(p, inner, now) : undefined;
+    const test = !!panelTest(p, state, now);
+    const detail = live.has(state) || test ? taskLine(p, inner, now, test) : undefined;
     return detail ? [line, detail] : [line];
   }), ...tail];
   if (members.length) lines.push(...members);

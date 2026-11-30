@@ -315,13 +315,17 @@ export default async function piTeam(pi: ExtensionAPI) {
   const configCwd = team ? cwd : (() => { try { return git(cwd, ['rev-parse', '--show-toplevel']); } catch { return cwd; } })();
   const presets = readPresets(configCwd, team?.id);
   const targets = team ? undefined : readTargets(configCwd, presets);
-  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), onClick: ctx => panel.toggle(ctx) });
+  let state: ParticipantRuntime | undefined;
+  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => state?.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx) });
   const panel = teamPanel(pi, team?.id);
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
-  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => readPresets(configCwd), configCwd, mainMail.mode);
+  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => readPresets(configCwd), configCwd, mainMail.mode, refresh);
   // Main mode restores its preset in its own session_start, which runs before this one.
-  if (main) pi.on('session_start', () => refresh());
+  if (main) {
+    pi.on('session_start', () => refresh());
+    herdrStatus(pi, () => main.owner()?.team);
+  }
   if (targets && mainMail) {
     registerModels(pi, presets, undefined, { skipOrchestrator: true });
     registerMainLoader(pi, refresh, targets, configCwd, mainMail.load, sender);
@@ -358,7 +362,6 @@ export default async function piTeam(pi: ExtensionAPI) {
     }
     if (ctx.hasUI && !restored && event.reason === 'startup') { const note = cacheNotice(); if (note) ctx.ui.notify(note, 'info'); }
   });
-  let state: ParticipantRuntime | undefined;
   let leadLevelRef: (() => ThinkingLevel | undefined) | undefined;
   if (team) {
     if (realpathSync(process.cwd()) !== realpathSync(team.worktree)) throw new Error(`Launch the lead from its worktree: ${team.worktree}`);
@@ -375,7 +378,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       registration = required.registerRequiredChildExtensions({ sessionId: ctx.sessionManager.getSessionId(), extensions: [{ id: 'pi-team-member', path: childEntry }], requireForAllRunners: true });
     });
     pi.on('session_shutdown', () => { registration?.dispose(); registration = undefined; });
-    state = participant(pi, team, () => 'orchestrator', true);
+    state = participant(pi, team, () => 'orchestrator', true, undefined, refresh);
     const lead = state;
     trackRun(pi, team, lead.row);
     // The lead runs like main mode: on a fixed physical model, so pi's thinking level, idle cache

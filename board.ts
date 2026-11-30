@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
 import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, live, modelName, oneLine, pad, row, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
-import { clipText, getLead, git, goalDetail, isLive, leadState, ledger, mailLabeler, members, ownTeam, readJson, scopedTeams, worthShowing, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
+import { clipText, getLead, git, goalDetail, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, scopedTeams, worthShowing, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
+import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
 import { subagentFeed } from './subagents.ts';
@@ -356,7 +357,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
 }
 // The line above the editor: main mode's preset and the repository's teams. Clicking it (pi-tui passes
 // mouse events only in fullscreen mode) runs onClick, which toggles the team panel.
-export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: () => string | undefined; onClick?: (ctx: ExtensionContext) => void } = {}) {
+export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: () => string | undefined; test?: () => TestProgress | undefined; onClick?: (ctx: ExtensionContext) => void } = {}) {
   let ctx: ExtensionContext | undefined;
   let timer: NodeJS.Timeout | undefined;
   let before = '';
@@ -367,14 +368,20 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
     if (mainPreset) feed.start(); else feed.stop();
     const viewer = { session: ctx.sessionManager.getSessionId(), team: options.team };
     const active = scopedTeams(ctx.cwd, viewer).here.filter(worthShowing).map(status);
-    const teamText = active.map(d => {
+    const ownTest = options.test?.();
+    const teamTests = active.flatMap(d => [...(d.lead ? [d.lead] : []), ...d.rows].flatMap(p => {
+      const progress = p.sessionId !== viewer.session && participantProgress(p);
+      return progress ? [`${p.key} ${formatProgress(progress)}`] : [];
+    }));
+    const listed = active.filter(d => d.team.kind !== 'main' || d.rows.length);
+    const teamText = listed.map(d => {
       const t = d.team;
       const { working, finished } = headline(d);
       return `${teamIcon(t)} ${clipText(teamTitle(d.team), 24)}${t.kind === 'main' ? ` (${t.preset})` : ''} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length}${t.kind !== 'main' || d.sent.length ? ` ✉${d.sent.length}` : ''}`}`;
     }).join(' · ');
-    // Until the main team has members it is not listed, so the preset alone says main mode is on.
-    const preset = active.some(d => d.team.kind === 'main' && ownTeam(d.team, viewer)) ? undefined : mainPreset;
-    const next = [preset && `team main: ${preset}`, teamText && `teams: ${teamText}`].filter(Boolean).join(' · ');
+    // Keep test counts on the left so a long list of teams does not clip them first.
+    const preset = listed.some(d => d.team.kind === 'main' && ownTeam(d.team, viewer)) ? undefined : mainPreset;
+    const next = [ownTest && `test: ${formatProgress(ownTest)}`, ...teamTests, preset && `team main: ${preset}`, teamText && `teams: ${teamText}`].filter(Boolean).join(' · ');
     if (next !== before) {
       if (!next) { ctx.ui.setWidget('pi-team', undefined); rerender = undefined; }
       else if (!before || !rerender) ctx.ui.setWidget('pi-team', tui => {
@@ -392,7 +399,7 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       else rerender();
     }
     before = next;
-    const live = active.some(d => d.rows.some(isLive) || (d.team.kind !== 'main' && isLive(d.lead) && d.state !== 'done')) ||
+    const live = teamTests.length > 0 || active.some(d => d.rows.some(isLive) || (d.team.kind !== 'main' && isLive(d.lead) && d.state !== 'done')) ||
       (!!mainPreset && feed.data().rows.some(r => r.state === 'running' || r.state === 'queued'));
     if (live && !timer) timer = setInterval(safeRefresh, 2000).unref();
     if (!live && timer) { clearInterval(timer); timer = undefined; }

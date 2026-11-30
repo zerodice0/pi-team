@@ -5,7 +5,8 @@ import { watch } from 'node:fs';
 import { join } from 'node:path';
 import { mainLeadLive } from './main-team.ts';
 import { displayedTask } from './step.ts';
-import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
+import { formatProgress } from './progress.ts';
+import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, participantProgress, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
 
 export type Address = { team: string; key: string };
 interface Message {
@@ -292,13 +293,18 @@ export function registerPeerTool(pi: ExtensionAPI, getOwner: () => Address | und
       const now = Date.now();
       // Keep only the fields needed to identify peers and see what they are doing; omit full results.
       const identity = (p: Participant) => ({ key: p.key, state: p.state, task: displayedTask(p.task, p.role) });
+      const testStep = (p: Participant) => {
+        const progress = participantProgress(p, now);
+        if (progress) return { step: formatProgress(progress, now), stepFor: stepSeconds(p, now), progress };
+        return isLive(p) ? { step: p.step, stepFor: stepSeconds(p, now) } : {};
+      };
       const brief = (p: Participant) => ({ ...identity(p), role: p.role, ...(p.model ? { model: p.model.split('/').pop() } : {}),
-        ...(isLive(p) ? { tool: p.tool, step: p.step, stepFor: stepSeconds(p, now) } : {}),
+        ...(isLive(p) ? { tool: p.tool } : {}), ...testStep(p),
         ...(p.error ? { error: p.error.replace(/\s+/g, ' ').slice(0, 200) } : {}) });
       const lead = getLead(a.team);
       const rows = members(a.team);
       return text(JSON.stringify({ self: a.key, team: a.team, lead: lead ? brief(lead) : 'not registered', live: rows.filter(isLive).map(brief),
-        finished: rows.filter(m => !isLive(m)).map(identity),
+        finished: rows.filter(m => !isLive(m)).map(p => ({ ...identity(p), ...testStep(p) })),
         ...(a.key === 'lead' ? { otherLeads: [...new Set([
           ...teams().filter(t => t.kind !== 'main'),
           ...scopedTeams(ctx.cwd, { session: ctx.sessionManager.getSessionId() }).here.filter(t => t.kind === 'main'),

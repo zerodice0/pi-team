@@ -6,6 +6,8 @@ import { diffStat, errorCode, getLead, getTeam, isLive, locked, members, mkdir, 
 import { recordFailure } from './presets.ts';
 import { mainLeadLive, processIdentity } from './main-team.ts';
 import { childTaskText, isRevivalNotice, maskSecrets, pathPreview, resumedTaskLabel, revivalFollowUp, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
+import type { TestProgress } from './progress.ts';
+import { trackTestProgress } from './test-progress.ts';
 
 // Intercom can replace the display name with a routing ID. Recover an explicit label from the
 // launch call in Pi's linked parent session, but never guess between same-role, same-brief calls.
@@ -58,9 +60,11 @@ export interface ParticipantRuntime {
   update(state: Participant['state']): void;
   reopened(): void;
   routed(model: string, didFallback: boolean, level?: string): void;
+  progress(): TestProgress | undefined;
 }
 
-export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, role: () => string | undefined, lead = false, maxForRole?: (role: string) => number | undefined): ParticipantRuntime {
+export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, role: () => string | undefined, lead = false,
+  maxForRole?: (role: string) => number | undefined, onProgress?: () => void): ParticipantRuntime {
   let team: Team | undefined;
   let cwd = '';
   let row: Participant | undefined;
@@ -186,7 +190,7 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
       row = { key, role: partRole, sessionId, sessionFile, pid: process.pid, at: now, startedAt: now,
         processIdentity: lead && next.kind === 'main' ? processIdentity(process.pid) : undefined, state: 'idle', tokens: previous?.tokens ?? 0,
         model: lastModel ?? (ctx.model && `${ctx.model.provider}/${ctx.model.id}`), level: lastLevel ?? pi.getThinkingLevel(), fallback,
-        task, sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
+        task, progress: progress(), sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
       diff(); persist(true);
     });
     if (lead && !timer) timer = setInterval(() => {
@@ -194,6 +198,17 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
       catch (e) { warnWrite(e); }
     }, 2_000).unref();
   };
+  // Register before the row's tool hooks so they can include the start/end snapshot in their
+  // normal write. Only timer ticks need an extra write for members (leads already heartbeat).
+  const progress = trackTestProgress(pi, event => {
+    if (row) {
+      row.progress = progress();
+      if (event === 'timer' && !lead) {
+        try { persist(); } catch { /* Progress ticks are best-effort, unlike tool lifecycle writes. */ }
+      }
+    }
+    onProgress?.();
+  });
   if (initialTeam) pi.on('session_start', (_event, ctx) => start(ctx, initialTeam));
   pi.on('model_select', event => {
     if (!lead || !row) return;
@@ -286,6 +301,7 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     if (!row) return;
     activeTools.clear();
     showTool();
+    if (!row.progress?.finished) row.progress = undefined;
     try {
       if (row.state === 'done' || row.state === 'failed') { row.pid = 0; persist(); }
       else update('stopped');
@@ -295,7 +311,7 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     }
   };
   pi.on('session_shutdown', stop);
-  return { start, stop, row: () => row, owner: () => row && team ? { team: team.id, key: row.key } : undefined, update, routed,
+  return { start, stop, row: () => row, owner: () => row && team ? { team: team.id, key: row.key } : undefined, update, routed, progress,
     reopened: () => {
       if (!lead || !finished) return;
       finished = false;

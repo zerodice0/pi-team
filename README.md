@@ -71,6 +71,14 @@ export PI_CACHE_RETENTION=long
 | `/team preset use <preset>\|reset [--team <id>]` | 팀의 모든 역할을 다른 preset의 같은 역할 후보 모델로 보냅니다(예: advanced 팀을 mix 모델로). 팀의 preset, 구성원 이름, 역할의 도구·스킬·프롬프트는 그대로 두고, 역할별 모델·effort 임시 조정은 지웁니다. 새 preset에 없는 역할은 원래 모델을 씁니다. 실행 중인 구성원은 다음 요청부터 옮깁니다. `reset`은 팀 preset의 모델로 되돌립니다. 메인 모드에서는 `/team main <preset>`을 씁니다. |
 | `/team preset show [preset]` · `/team alias show` | preset(설명, 후보별 로그인·cooldown 상태, 잘못된 preset의 이유)과 별칭을 보여 줍니다. |
 
+### 테스트 진행 상황
+
+팀장이나 구성원이 `bash` 도구로 테스트를 실행하면 팀 패널, 상태판의 `NOW` 열, 편집창 위의 상태 줄, `team_peers`, Herdr의 `team_now`에 진행 상황이 표시됩니다. 메인 세션과 팀장은 메인 모드가 꺼져 있어도 자기 테스트의 진행 상황을 `test: …`로 볼 수 있습니다. 테스트가 끝나면 결과를 약 15초 동안, 또는 다음 도구를 실행하기 전까지 표시합니다.
+
+`flutter test`와 `dart test`(`fvm` 포함), `pytest`, `cargo test`, Jest, Vitest, Gradle의 `test` 작업, `xcodebuild test`를 인식합니다. 전체 테스트 수가 나오지 않으면 같은 저장소에서 같은 명령으로 끝낸 이전 실행의 테스트 수를 `~`가 붙은 추정치로 표시합니다. 출력에서 건수를 알 수 없으면 실행 중이라는 표시와 경과 시간을 보여 줍니다. 예를 들어 `pytest … | tail -3`은 `tail`에서 결과가 나올 때까지 건수를 표시하지 않습니다.
+
+Flutter와 Dart는 파이프가 출력을 가려도 건수를 읽을 수 있도록 저장소 밖의 임시 JSON 리포터 파일에 기록합니다. 이전 실행의 테스트 수가 없으면 전체 테스트 파일 중 몇 개를 불러왔는지 표시합니다. `--file-reporter`, JSON 콘솔 리포터(`--reporter json` 또는 `-r json`), `--machine`, 도움말 옵션이 있거나 명령이 여러 테스트 호출이나 변수 치환을 포함해 리포터를 넣을 위치가 확실하지 않으면 명령을 바꾸지 않습니다. 추가한 리포터는 기존 콘솔 출력과 종료 코드를 그대로 두며, 임시 파일은 도구가 끝날 때 지웁니다.
+
 ## 설정 파일
 
 - preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 「preset 구조」).

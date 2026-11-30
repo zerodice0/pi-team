@@ -2,6 +2,7 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import { basename } from 'node:path';
 import type { status } from './board.ts';
 import { ago, offlineFor, STALE_MS } from './disk.ts';
+import { formatProgress, visibleProgress, type TestProgress } from './progress.ts';
 
 // Shared drawing for the side panel and the board: one titanium surface, a quiet border, gold for
 // the product's name and the current choice, and color only where a state means something.
@@ -70,7 +71,9 @@ export const short = (address?: string) => address?.split('@')[0] ?? '?';
 export const modelName = (model?: string, level?: string) => `${model?.split('/').pop()?.replace(/^claude-/, '') ?? '—'}${model && level ? `·${level}` : ''}`;
 const tools: Record<string, string> = { team_wait: 'waiting for mail', team_send: 'sending mail', team_inbox: 'reading mail', team_peers: 'checking team', subagent: 'delegating', team_report: 'reporting' };
 const idleWords: Record<string, string> = { working: 'thinking', waiting: 'waiting for mail', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped', starting: 'starting', stale: 'offline' };
-export function activity(p: { tool?: string; path?: string; step?: string; error?: string }, state: string) {
+export function activity(p: { tool?: string; path?: string; step?: string; error?: string; progress?: TestProgress }, state: string, now = Date.now()) {
+  const progress = visibleProgress(p.progress, now);
+  if (progress && (progress.finished || live.has(state))) return formatProgress(progress, now);
   if (p.step) return p.step;
   if (p.tool) return tools[p.tool] ?? `${p.tool}${p.path ? ` ${basename(p.path)}` : ''}`;
   return state === 'failed' && p.error ? `failed: ${oneLine(p.error)}` : idleWords[state] ?? state;

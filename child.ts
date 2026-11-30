@@ -31,7 +31,8 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
     if (!main && realpathSync(ctx.cwd) !== realpathSync(team.worktree)) throw new Error('A team member must run from its team worktree.');
     if (role === 'image' && imageDisabled()) throw new Error(`Image role disabled: ${imageDisabled()}`);
   });
-  const state = participant(pi, team, () => role, false, key => presets[team.preset][key].max);
+  const refresh = widget(pi, { test: () => state.progress() });
+  const state = participant(pi, team, () => role, false, key => presets[team.preset][key].max, refresh);
   trackRun(pi, team, state.row);
   registerModels(pi, presets, state.routed, { skipOrchestrator: main });
   registerMailbox(pi, state.owner, state.update);
@@ -50,7 +51,6 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
   });
   memberCompaction(pi);
   skillGate(pi);
-  widget(pi);
   pi.registerCommand('team', { description: 'Open the team board', async handler(args, ctx) {
     if (args.trim() === 'board') await board(ctx, team.id, state.owner());
     else ctx.ui.notify('Usage: /team board', 'info');

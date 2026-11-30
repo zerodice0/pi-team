@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { execFileSync } from 'node:child_process';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import { visibleProgress, type TestProgress } from './progress.ts';
 
 export const root = join(getAgentDir(), 'teams');
 export const namePattern = /^[a-z0-9-]{1,32}$/;
@@ -90,14 +91,16 @@ export function checkIcon(icon: unknown, where: string) {
 export interface Participant {
   key: string; role: string; pid: number; sessionId: string; sessionFile?: string; at: number;
   startedAt?: number; processIdentity?: string; waitSince?: number;
-  task?: string; step?: string; stepSince?: number;
+  task?: string; step?: string; stepSince?: number; progress?: TestProgress;
   state: 'idle' | 'working' | 'waiting' | 'done' | 'failed' | 'stopped';
   model?: string; level?: string; fallback?: boolean; tool?: string; path?: string; tokens: number; sideEffects: boolean;
   // When the router last chose a model for this participant.
   routedAt?: number;
   result?: string; error?: string; diff?: string; changedPaths?: string[];
 }
-export function stepSeconds(p: Pick<Participant, 'step' | 'stepSince'>, now = Date.now()) {
+export function stepSeconds(p: Pick<Participant, 'step' | 'stepSince' | 'progress'>, now = Date.now()) {
+  const progress = visibleProgress(p.progress, now);
+  if (progress) return Math.max(0, Math.floor((progress.finished?.durationMs ?? now - progress.startedAt) / 1000));
   return p.step && p.stepSince !== undefined ? Math.max(0, Math.floor((now - p.stepSince) / 1000)) : undefined;
 }
 export interface FleetEntry { key: string; agent: string; model?: string; startedAt?: number; tokens?: { total?: number } }
@@ -222,9 +225,8 @@ export function scopedTeams(cwd: string, viewer: TeamViewer = {}, all = teams())
   }
   return result;
 }
-// A main team exists from the moment main mode is on, in every main session. Until its lead has
-// delegated something it has nothing to show, so the panel and the status line leave it out.
-export const worthShowing = (t: Team) => t.kind !== 'main' || names(join(teamDir(t.id), 'members')).some(n => n.endsWith('.json'));
+// Main teams without members are normally quiet. A lead's test is also an activity to show.
+export const worthShowing = (t: Team) => t.kind !== 'main' || names(join(teamDir(t.id), 'members')).some(n => n.endsWith('.json')) || !!participantProgress(getLead(t.id));
 export const getLead = (team: string) => readJson<Participant>(join(teamDir(team), 'lead.json'));
 export function members(team: string) {
   const dir = join(teamDir(team), 'members');
@@ -232,6 +234,10 @@ export function members(team: string) {
 }
 export function isLive(p?: Pick<Participant, 'state' | 'key' | 'pid'>) {
   return !!p && p.state !== 'stopped' && (p.key === 'lead' || (p.state !== 'done' && p.state !== 'failed')) && pidLive(p.pid);
+}
+export function participantProgress(p: Participant | undefined, now = Date.now()) {
+  const progress = visibleProgress(p?.progress, now);
+  return progress && (progress.finished || isLive(p)) ? progress : undefined;
 }
 export function leadState(p?: Participant, createdAt = 0) {
   if (!p) return Date.now() - createdAt >= 10_000 ? 'stale' : 'starting';

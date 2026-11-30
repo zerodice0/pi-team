@@ -100,10 +100,10 @@ function pruneOverrides() {
     }
   } catch { /* nothing to prune */ }
 }
-export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mailMode: (enabled: boolean) => void) {
+export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mailMode: (enabled: boolean) => void, refresh: () => void) {
   let preset: string | undefined;
   let roles: string[] = [];
-  const lead = participant(pi, undefined, () => 'orchestrator', true);
+  const lead = participant(pi, undefined, () => 'orchestrator', true, undefined, refresh);
   const owner = () => preset ? lead.owner() : undefined;
   const inbox = mailboxReceiver(pi, owner, undefined, lead.row);
   // Children inherit this, so their routers read this session's overrides (/team effort, /team model).
@@ -289,6 +289,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   return {
     preset: () => preset,
     owner,
+    progress: lead.progress,
     target(cwd: string): RouteTarget | undefined {
       if (!preset) return undefined;
       const presets = load();
