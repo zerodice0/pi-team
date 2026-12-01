@@ -9,7 +9,7 @@ import { paneAlias } from './requests.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
-import { routingGuide } from './lifecycle.ts';
+import { addedConditions, routingGuide } from './lifecycle.ts';
 import { repoSkills } from './skills.ts';
 import { runHasSession } from './subagents.ts';
 
@@ -245,6 +245,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
         '- When the goal is unclear, ask the user before delegating.',
       ].join('\n'),
+      addedConditions,
       routingGuide(presets, preset, 'pi-team.'),
       'Use team_peers to find your members and their keys, and team_send to reach them or another lead at lead@<team>. Mail arrives automatically. For completion, use the subagent tools, not mail polling.',
       'Do not pass model. Give each member a complete brief (goal, background, scope it may change, done-when checks, what to report); it cannot see this conversation. It does have this repository\'s AGENTS.md and the user\'s global rules in its own prompt, so do not copy those; and it must read a fitting skill, or say why none fits, before its first command or edit.',

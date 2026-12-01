@@ -122,6 +122,17 @@ export const intake = [
   '- Split the unknowns. If an answer would change what gets built or risks rework, ask the user before delegating: at most 3 questions, each with lettered options and your recommended default. Otherwise assume the default, state the assumption to the user, and proceed.',
   '- When facts in the repository would settle a question, read them yourself when one or two known files settle it; otherwise have a scout find them instead of asking the user.',
 ].join('\n');
+// A lead once wrote its own triangle cap, its own pass metric and its own method hint into a
+// modelling brief, got four poor results in a row and concluded the member could not do the work.
+// The earlier work it was being compared with had none of those limits. A member obeys what the
+// brief adds, so the lead has to account for every condition the user did not give.
+export const addedConditions = [
+  'Conditions the user did not state:',
+  '- Before each delegation, find every condition in your brief that the user did not give and that can change the result: a budget or other limit, a quality metric or pass mark, a style or method, a tool, a narrower or wider scope, a time box that forces a cheaper approach.',
+  '- For each one: leave it out, or ask the user (lettered options, your recommended default), or, only when the work is cheap to redo, tell the user the assumption before you launch. Do not carry a limit over from an earlier or different task.',
+  '- When comparable earlier work exists (a previous version, an approved asset, an earlier run), find the conditions it was made under first and match them unless the user says otherwise.',
+  '- When a result is poor, check these conditions before you conclude that the member, its skills or its model cannot do the work.',
+].join('\n');
 export const briefForm = [
   'Every member task uses these headings, in this order, kept short and concrete:',
   '## Goal - one sentence.',
@@ -167,6 +178,7 @@ export function leadPrompt(team: Team, presets: Presets) {
     'Team artifacts (notes, captures, evidence, reports) live under artifacts/ in this worktree, even when a handoff document names a folder in the main checkout: copy them there at the end and keep the originals. Closing moves artifacts/ into the team archive. Rebuildable outputs (build, .dart_tool, DerivedData, node_modules) can be removed with /team clean while the team stays open.',
     closeGuide(team.id),
     intake,
+    addedConditions,
     briefForm,
     balance,
     presets[team.preset]?.orchestrator?.prompt ?? '',

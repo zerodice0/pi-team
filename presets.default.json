@@ -97,7 +97,7 @@
             "blender-workflow-recipes",
             "reference-to-3d"
           ],
-          "prompt": "For work within the brief, run the routed Blender skills' scripts instead of reading their source, and read references only when the skill's SKILL.md points to them. Finish all geometry work with blender-asset-qa.\nFurther host skills cover reference reconstruction, including multiview and atlas fitting and reference validation. When needed, look in ~/.agents/skills next to reference-to-3d and read the matching SKILL.md.",
+          "prompt": "For work within the brief, run the routed Blender skills' scripts instead of reading their source, and read references only when the skill's SKILL.md points to them. Finish all geometry work with blender-asset-qa. Do not assume a triangle budget: when the brief gives none, use as many triangles as the shape and its outline need to look clean, and report the count.\nFurther host skills cover reference reconstruction, including multiview and atlas fitting and reference validation. When needed, look in ~/.agents/skills next to reference-to-3d and read the matching SKILL.md.",
           "mcp": [
             "blender"
           ],

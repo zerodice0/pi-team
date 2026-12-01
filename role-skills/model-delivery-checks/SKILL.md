@@ -11,8 +11,11 @@ model, prop or scene export as done. Project rules and a repository's own 3D ski
 numbers here.
 
 1. **Know the target first.** Take the triangle budget, texture size, file format and the runtime
-   that loads the file from the project rules or the brief. When one is missing, ask the lead or
-   state the value you assumed in your report. Never borrow a budget from another project.
+   that loads the file from the project rules or the brief. When the texture size, format or
+   runtime is missing, ask the lead or state the value you assumed in your report. When no
+   triangle budget is given, do not invent one and never borrow one from another project: build
+   with as many triangles as the shape and its outline need to look clean, run the audit without
+   `--budget`, and report the count.
 2. **Run geometry QA first.** Follow `blender-asset-qa`: run `qa_check.py` on the asset meshes
    together, fix the errors, re-run until it passes, and do the visual check. Use that skill for
    mesh defects, including coplanar faces, detached parts, normals, topology, scale and UVs.
