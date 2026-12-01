@@ -235,8 +235,15 @@ export function scopedTeams(cwd: string, viewer: TeamViewer = {}, all = teams())
   }
   return result;
 }
-// Main teams without members are normally quiet. A lead's test is also an activity to show.
-export const worthShowing = (t: Team) => t.kind !== 'main' || names(join(teamDir(t.id), 'members')).some(n => n.endsWith('.json')) || !!participantProgress(getLead(t.id));
+// The local main mode owns its display independently of its retained registry records.
+// Other viewers still follow the live-member rule in scopedTeams.
+let mainDisplaySession: string | undefined;
+export function setMainDisplaySession(session: string | undefined) { mainDisplaySession = session; }
+export function displayTeams(cwd: string, viewer: TeamViewer, all?: Team[]) {
+  const scope = scopedTeams(cwd, viewer, all);
+  const here = scope.here.filter(t => t.kind !== 'main' || !ownTeam(t, viewer) || t.session === mainDisplaySession);
+  return { ...scope, here: here.sort((a, b) => Number(ownTeam(b, viewer)) - Number(ownTeam(a, viewer))) };
+}
 export const getLead = (team: string) => readJson<Participant>(join(teamDir(team), 'lead.json'));
 export function members(team: string) {
   const dir = join(teamDir(team), 'members');

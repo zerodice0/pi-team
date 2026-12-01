@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { join } from 'node:path';
 import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
-import { getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, teamDir, teamTitle, writeJson, type Participant } from './registry.ts';
+import { getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamDir, teamTitle, writeJson, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
 import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamName } from './main-team.ts';
 import { paneAlias } from './requests.ts';
@@ -109,6 +109,10 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   const inbox = mailboxReceiver(pi, owner, undefined, lead.row);
   // Children inherit this, so their routers read this session's overrides (/team effort, /team model).
   let key = '';
+  const setPreset = (next?: string) => {
+    preset = next;
+    setMainDisplaySession(next ? key : undefined);
+  };
   let paneName: { ready: boolean; value?: string } | undefined;
   const active = new Map<string, Registration>();
   const unregister = () => { for (const r of active.values()) r.dispose(); active.clear(); roles = []; };
@@ -146,9 +150,9 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
           createdAt: existing?.createdAt ?? team.createdAt,
         });
       });
-      preset = name;
+      setPreset(name);
       mailMode(true);
-    } catch (e) { inbox.stop(); unregister(); preset = undefined; mailMode(false); throw e; }
+    } catch (e) { inbox.stop(); unregister(); setPreset(); mailMode(false); throw e; }
     try { inbox.start(ctx); }
     catch (e) {
       const message = `pi-team: cannot open the main team's inbox: ${String(e)}`;
@@ -179,7 +183,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     unregister();
     try { remove(scopePath({ main: key })); } catch { /* nothing to drop */ }
     if (preset) pi.appendEntry(entryType, { preset: null });
-    preset = undefined;
+    setPreset();
     try { inbox.stop(); }
     finally { mailMode(false); lead.stop(); }
   }
@@ -218,7 +222,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     try { pruneMainTeams(key); }
     catch (e) { notify(`pi-team: could not prune old main teams: ${String(e)}`, 'warning'); }
   });
-  pi.on('session_shutdown', () => { paneName = undefined; unregister(); preset = undefined; mailMode(false); });
+  pi.on('session_shutdown', () => { paneName = undefined; unregister(); setPreset(); mailMode(false); });
   pi.on('agent_settled', (_event, ctx) => {
     if (preset && ctx.hasUI) void offerFallback(ctx).catch(e => ctx.ui.notify(`pi-team: ${String(e)}`, 'warning'));
   });

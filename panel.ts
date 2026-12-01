@@ -4,10 +4,10 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { status, teamLabel } from './board.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
-import { activity, clip, divider, edge, fg, glyph, headline, live, modelName, oneLine, row, routesLine, spin, SPIN_MS, teamDetails, type Info, type Line, type Segment } from './frame.ts';
+import { activity, clip, divider, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, row, routesLine, spin, SPIN_MS, teamDetails, teamHeadingRight, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
-import { exists, mailLabeler, ownTeam, participantProgress, readJson, root, scopedTeams, stepSeconds, teamDir, worthShowing, writeJson, type Participant, type Team } from './registry.ts';
+import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
 import { teamOverrides, type Overrides } from './overrides.ts';
 import { visibleProgress } from './progress.ts';
 import { hasParticipantRow, quietAsyncWidget, subagentFeed, subagentLines } from './subagents.ts';
@@ -60,13 +60,13 @@ function taskLine(p: PanelPerson, inner: number, now: number, test: boolean): Li
   return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']], right };
 }
 export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail',
-  listed: readonly Team[] = [d.team], overrides: Overrides = {}): Line[] {
+  listed: readonly Team[] = [d.team], overrides: Overrides = {}, own = false): Line[] {
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   const { state, mark, tone, summary, summaryTone, finished } = headline(d);
   const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished`;
   const lines: Line[] = [{
     left: [[state === 'working' ? spin(0, now) : mark, tone], [' '], [teamLabel(d.team), 'name', true]],
-    right: [[mode === 'summary' ? counts : summary, summaryTone]],
+    right: teamHeadingRight(own, mode === 'summary' ? counts : summary, summaryTone),
   }];
   const details = teamDetails(d.team, inner - 2, d.state === 'done' ? 1 : 2);
   lines.push(...details.map(text => ({ left: [['  '], [text, 'name']] as Segment[] })));
@@ -76,9 +76,13 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   const followUp = d.sent.findLast(isFollowUp);
   if (followUp?.body) lines.push({ left: [['  + ', 'dim'], [oneLine(maskSecrets(followUp.body)), 'label']] });
   if (d.state === 'done' || mode === 'summary') return lines;
+  const empty = mainRosterEmpty(d);
+  if (empty) lines.push(noMembersLine('    '));
+  const lead = d.lead;
+  const showLead = lead && (!empty || activity(lead, d.state, now) !== 'idle');
   const shownNow = (p: Participant) => live.has(p.state) || !!participantProgress(p, now)?.finished;
   const people: { p: Parameters<typeof memberLine>[0]; state: string }[] = [
-    ...(d.lead ? [{ p: { ...d.lead, key: 'lead' }, state: d.state }] : []),
+    ...(showLead ? [{ p: { ...lead, key: 'lead' }, state: d.state }] : []),
     ...rows.filter(shownNow).map(p => ({ p, state: p.state })),
     ...d.pending.map(p => ({ p: { key: p.role, model: p.model }, state: 'starting' })),
   ];
@@ -96,7 +100,7 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
     return detail ? [line, detail] : [line];
   }), ...tail];
   if (members.length) lines.push(...members);
-  else lines.push({ left: [['    '], ['lead has not started yet', 'label']] });
+  else if (!empty) lines.push({ left: [['    '], ['lead has not started yet', 'label']] });
   const mail = d.sent.findLast(e => !isFollowUp(e));
   if (mail) {
     const label = mailLabeler(d.events, listed);
@@ -142,9 +146,11 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
     const path = relative(d.team.worktree, cwd);
     return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
   };
-  const rank = (d: Info) => local(d) ? 0 : d.state === 'done' ? 2 : 1;
-  const teamBlock = (d: Info, inner: number, now: number) => teamLines(d, inner, now, local(d) ? 'detail' : 'summary',
-    data.map(t => t.team), mine(d) ? ownRoutes : undefined);
+  const rank = (d: Info) => mine(d) ? -1 : local(d) ? 0 : d.state === 'done' ? 2 : 1;
+  const teamBlock = (d: Info, inner: number, now: number) => {
+    const own = mine(d);
+    return teamLines(d, inner, now, local(d) ? 'detail' : 'summary', data.map(t => t.team), own ? ownRoutes : undefined, own);
+  };
   // Heartbeats rewrite lead.json and members every two seconds without changing what the panel shows.
   // Ask for a frame only when the drawn content changes; pi still calls render() on every frame it draws.
   let terminalSize: { columns: number; rows: number } = { columns: 0, rows: 0 };
@@ -167,11 +173,10 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   const load = () => {
     try {
       const viewer = { team: current, session };
-      const scope = scopedTeams(cwd, viewer);
+      const scope = displayTeams(cwd, viewer);
       const own = scope.here.find(t => ownTeam(t, viewer));
       ownRoutes = own ? teamOverrides(own) : {};
-      data = scope.here.filter(t => worthShowing(t) || exists(join(teamDir(t.id), 'ledger.jsonl')) || (t === own && routesLine(ownRoutes, Infinity)))
-        .map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
+      data = scope.here.map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
       elsewhere = scope.elsewhere.length;
       inRepo = !!scope.repo;
       loadError = undefined;

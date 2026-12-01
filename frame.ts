@@ -75,6 +75,11 @@ export function teamDetails(team: Team, width: number, lines = 2) {
   if (team.kind !== 'main') return wrap(goalDetail(team), width, lines);
   return [clip([teamFolder(team), oneLine(team.branch), oneLine(team.preset)].filter(Boolean).join(' · '), width)];
 }
+export const mainRosterEmpty = (d: Info) => d.team.kind === 'main' && !d.rows.length && !d.pending.length;
+export const noMembersLine = (indent = '  '): Line => ({ left: [[indent], ['no members yet · delegated work shows here', 'dim']] });
+export const teamHeadingRight = (own: boolean, summary: string, tone: Tone): Segment[] =>
+  own ? [['this session', 'label'], [' · '], [summary, tone]] : [[summary, tone]];
+
 export function routesLine(overrides: Overrides, width: number): Line | undefined {
   const entries = Object.entries(overrides).flatMap(([role, override]) => {
     const level = typeof override?.level === 'string' ? override.level : '';
