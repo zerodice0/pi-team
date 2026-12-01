@@ -23,6 +23,7 @@ import { leadCompaction } from './compact.ts';
 import { asker, holdClose, lostCloses, releaseClose } from './requests.ts';
 import { routeCommand, teamTarget, type RouteTarget } from './routing.ts';
 import { routesView } from './routes-view.ts';
+import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { repoSkills, skillCatalog, skillSize } from './skills.ts';
 import { backfillStats, directWork, loadStats, retroAsk, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
@@ -317,6 +318,7 @@ export default async function piTeam(pi: ExtensionAPI) {
   const targets = team ? undefined : readTargets(configCwd, presets);
   let state: ParticipantRuntime | undefined;
   const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => state?.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx) });
+  watchUpdates(pi, 'pi-team');
   const panel = teamPanel(pi, team?.id);
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
