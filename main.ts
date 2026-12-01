@@ -2,9 +2,10 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { join } from 'node:path';
 import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
-import { getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, teamDir, writeJson, type Participant } from './registry.ts';
+import { getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, teamDir, teamTitle, writeJson, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
-import { mainRecord, mainTeamId, pruneMainTeams } from './main-team.ts';
+import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamName } from './main-team.ts';
+import { paneAlias } from './requests.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
@@ -108,6 +109,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   const inbox = mailboxReceiver(pi, owner, undefined, lead.row);
   // Children inherit this, so their routers read this session's overrides (/team effort, /team model).
   let key = '';
+  let paneName: { ready: boolean; value?: string } | undefined;
   const active = new Map<string, Registration>();
   const unregister = () => { for (const r of active.values()) r.dispose(); active.clear(); roles = []; };
   const register = (presets: Presets, name: string) => {
@@ -135,11 +137,14 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   function activate(presets: Presets, name: string, ctx: ExtensionContext) {
     register(presets, name);
     try {
-      const team = mainRecord(key, ctx.cwd, name);
+      const team = mainRecord(key, ctx.cwd, name, paneName?.value);
       lead.start(ctx, team, () => {
         const existing = getTeam(team.id);
         if (existing && (existing.kind !== 'main' || existing.session !== key)) throw new Error(`Team ID ${team.id} is already in use.`);
-        writeJson(join(teamDir(team.id), 'team.json'), { ...team, createdAt: existing?.createdAt ?? team.createdAt });
+        writeJson(join(teamDir(team.id), 'team.json'), {
+          ...team, sessionName: paneName?.ready ? team.sessionName : existing?.sessionName,
+          createdAt: existing?.createdAt ?? team.createdAt,
+        });
       });
       preset = name;
       mailMode(true);
@@ -186,6 +191,17 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   pi.on('session_start', async (event, ctx) => {
     key = ctx.sessionManager.getSessionId();
     process.env.PI_TEAM_MAIN_KEY = key;
+    const lookup: NonNullable<typeof paneName> = { ready: false };
+    paneName = lookup;
+    // Start the bounded query once, but don't wait for Herdr before restoring or drawing the team.
+    void paneAlias().then(value => {
+      if (paneName !== lookup) return;
+      lookup.value = value;
+      lookup.ready = true;
+      const id = owner()?.team;
+      const claim = lead.row();
+      if (id && claim && refreshMainTeamName(id, claim, value)) refresh();
+    }).catch(() => { /* A display name must not prevent main mode from starting. */ });
     pruneOverrides();
     let saved: string | null | undefined;
     for (const entry of ctx.sessionManager.getBranch() as { type: string; customType?: string; data?: { preset?: string | null } }[]) {
@@ -202,7 +218,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     try { pruneMainTeams(key); }
     catch (e) { notify(`pi-team: could not prune old main teams: ${String(e)}`, 'warning'); }
   });
-  pi.on('session_shutdown', () => { unregister(); preset = undefined; mailMode(false); });
+  pi.on('session_shutdown', () => { paneName = undefined; unregister(); preset = undefined; mailMode(false); });
   pi.on('agent_settled', (_event, ctx) => {
     if (preset && ctx.hasUI) void offerFallback(ctx).catch(e => ctx.ui.notify(`pi-team: ${String(e)}`, 'warning'));
   });
@@ -293,7 +309,8 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     target(cwd: string): RouteTarget | undefined {
       if (!preset) return undefined;
       const presets = load();
-      return { scope: { main: key }, roles: presets[preset], cwd, label: `main mode ${preset}`, self: 'main' };
+      const team = findMainTeam(key);
+      return { scope: { main: key }, roles: presets[preset], cwd, label: team ? teamTitle(team) : `main mode ${preset}`, self: 'main' };
     },
     current(ctx: ExtensionContext) { return { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, level: pi.getThinkingLevel() }; },
     async command(args: string, ctx: ExtensionContext) {

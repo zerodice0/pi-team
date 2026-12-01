@@ -3,6 +3,8 @@ import { basename } from 'node:path';
 import type { status } from './board.ts';
 import { ago, offlineFor, STALE_MS } from './disk.ts';
 import { formatProgress, visibleProgress, type TestProgress } from './progress.ts';
+import { goalDetail, teamFolder, type Team } from './registry.ts';
+import type { Overrides } from './overrides.ts';
 
 // Shared drawing for the side panel and the board: one titanium surface, a quiet border, gold for
 // the product's name and the current choice, and color only where a state means something.
@@ -69,6 +71,30 @@ export const pad = (text: string, width: number) => { const c = clip(text, width
 
 export const short = (address?: string) => address?.split('@')[0] ?? '?';
 export const modelName = (model?: string, level?: string) => `${model?.split('/').pop()?.replace(/^claude-/, '') ?? '—'}${model && level ? `·${level}` : ''}`;
+export function teamDetails(team: Team, width: number, lines = 2) {
+  if (team.kind !== 'main') return wrap(goalDetail(team), width, lines);
+  return [clip([teamFolder(team), oneLine(team.branch), oneLine(team.preset)].filter(Boolean).join(' · '), width)];
+}
+export function routesLine(overrides: Overrides, width: number): Line | undefined {
+  const entries = Object.entries(overrides).flatMap(([role, override]) => {
+    const level = typeof override?.level === 'string' ? override.level : '';
+    const model = typeof override?.model === 'string' && override.model ? modelName(override.model.split(':')[0]) : '';
+    const detail = [level, model].filter(Boolean).join(' ');
+    return detail ? [oneLine(`${role} ${detail}`)] : [];
+  });
+  if (!entries.length) return;
+  const prefix = 'routes: ';
+  const indent = '  ';
+  const inner = width - indent.length;
+  const full = prefix + entries.join(' · ');
+  if (visibleWidth(full) <= inner) return { left: [[indent], [full, 'dim']] };
+  for (let kept = entries.length - 1; kept >= 0; kept--) {
+    const more = `+${entries.length - kept}`;
+    const text = prefix + [...entries.slice(0, kept), more].join(' · ');
+    if (visibleWidth(text) <= inner) return { left: [[indent], [text, 'dim']] };
+    if (!kept && more.length <= width) return { left: [[indent.slice(0, width - more.length)], [more, 'dim']] };
+  }
+}
 const tools: Record<string, string> = { team_wait: 'waiting for mail', team_send: 'sending mail', team_inbox: 'reading mail', team_peers: 'checking team', subagent: 'delegating', team_report: 'reporting' };
 const idleWords: Record<string, string> = { working: 'thinking', waiting: 'waiting for mail', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped', starting: 'starting', stale: 'offline' };
 export function activity(p: { tool?: string; path?: string; step?: string; error?: string; progress?: TestProgress }, state: string, now = Date.now()) {

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canPruneMainTeam, mainLeadLive, mainTeamId, processIdentity } from './main-team.ts';
+import { canPruneMainTeam, mainLeadLive, mainRecord, mainTeamId, processIdentity } from './main-team.ts';
+import { teamDetails } from './frame.ts';
+import { teamToken } from './herdr-status.ts';
 import { hasParticipantRow } from './subagents.ts';
 import { mainHistory } from './main-board.ts';
 import { occupiedSlots, reservationActive } from './main.ts';
-import { cleanGoal, namePattern, ownTeam, teamScope, type Participant, type Team } from './registry.ts';
+import { cleanGoal, namePattern, ownTeam, teamScope, teamTitle, type Participant, type Team } from './registry.ts';
 
 test('team goals preserve multiple lines, strip control characters and have a bounded length', () => {
   assert.equal(cleanGoal(' Start\r\n\n\x1bsecond\tline\u202e '), 'Start\n\n second line');
@@ -17,6 +19,31 @@ const session = '01234567-89ab-7def-8abc-0123456789ab';
 const main: Team = { id: 'm-0123456789ab-6789ab', kind: 'main', session, preset: 'claude', repo: '/repo', worktree: '/repo',
   branch: '', base: '', baseCommit: '', goal: '', createdAt: 100 };
 const worktree: Team = { ...main, id: 'example', kind: undefined, session: undefined, worktree: '/worktrees/team-example', branch: 'pi-team/example' };
+
+test('main team titles use the alias stored on their own session, not the shared branch', () => {
+  const first = mainRecord(session, process.cwd(), 'claude', 'brown-panda');
+  const second = mainRecord('other-session', first.worktree, 'claude', 'blue-otter');
+  assert.equal(first.worktree, second.worktree);
+  assert.notEqual(first.id, second.id);
+  assert.equal(JSON.parse(JSON.stringify(first)).sessionName, 'brown-panda');
+  assert.equal(teamTitle({ ...first, branch: 'main' }), 'main team · brown-panda');
+  assert.equal(teamTitle({ ...second, branch: 'main' }), 'main team · blue-otter');
+  assert.match(teamToken(first), /main team · brown-panda$/);
+});
+
+test('a missing or empty alias falls back to the worktree folder, not the repo or branch', () => {
+  const legacy = { ...main, worktree: '/linked/local-folder/', branch: 'main' };
+  assert.equal(Object.hasOwn(legacy, 'sessionName'), false);
+  assert.equal(teamTitle(legacy), 'main team · local-folder');
+  assert.equal(teamTitle({ ...legacy, sessionName: undefined }), 'main team · local-folder');
+  assert.equal(teamTitle({ ...legacy, sessionName: '  ' }), 'main team · local-folder');
+});
+
+test('main team details have one line and omit a missing branch', () => {
+  assert.deepEqual(teamDetails({ ...main, worktree: '/tmp/remote-support-analyzer', branch: 'main' }, 56), ['remote-support-analyzer · main · claude']);
+  assert.deepEqual(teamDetails(main, 56), ['repo · claude']);
+  assert.deepEqual(teamDetails(main, 8), ['repo · …']);
+});
 
 test('main team ID stays stable and fits worktree registry names', () => {
   assert.equal(mainTeamId(session), main.id);

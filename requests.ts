@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readdirSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { mkdir, readJson, repoRoot, root, writeJson } from './registry.ts';
@@ -8,17 +9,35 @@ import { mkdir, readJson, repoRoot, root, writeJson } from './registry.ts';
 // main session" (2026-11-30).
 // The name is the pane's Herdr alias ("red-camel"), which the user sees on the pane and in HAM
 // addresses; outside Herdr only the role and the repository are shown.
-function paneAlias() {
+function paneCommand() {
   const pane = process.env.HERDR_PANE_ID;
   if (process.env.HERDR_ENV !== '1' || !pane) return undefined;
+  return { file: process.env.HERDR_BIN_PATH || 'herdr', args: ['pane', 'get', pane] };
+}
+const paneOptions = { encoding: 'utf8', timeout: 1500 } as const;
+const paneInfo = (out: string) => (JSON.parse(out) as { result?: { pane?: { tokens?: { alias?: unknown }; label?: unknown } } }).result?.pane;
+const nonempty = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
+const execPane = promisify(execFile);
+
+// Main teams want the alias token, not the pane label, and do not wait for Herdr during startup.
+export async function paneAlias() {
+  const command = paneCommand();
+  if (!command) return undefined;
   try {
-    const out = execFileSync(process.env.HERDR_BIN_PATH || 'herdr', ['pane', 'get', pane], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] });
-    const found = (JSON.parse(out) as { result?: { pane?: { tokens?: { alias?: unknown }; label?: unknown } } }).result?.pane;
-    const alias = typeof found?.tokens?.alias === 'string' ? found.tokens.alias.trim() : '';
-    return alias || (typeof found?.label === 'string' ? found.label.trim() : '') || undefined;
+    const { stdout } = await execPane(command.file, command.args, paneOptions);
+    return nonempty(paneInfo(stdout)?.tokens?.alias);
   } catch { return undefined; }
 }
-export const asker = (cwd: string, role = 'main session') => `[${[role, paneAlias()].filter(Boolean).join(' ')} · ${basename(repoRoot(cwd) ?? cwd)}]`;
+function askerPaneName() {
+  const command = paneCommand();
+  if (!command) return undefined;
+  try {
+    const out = execFileSync(command.file, command.args, { ...paneOptions, stdio: ['ignore', 'pipe', 'ignore'] });
+    const pane = paneInfo(out);
+    return nonempty(pane?.tokens?.alias) ?? nonempty(pane?.label);
+  } catch { return undefined; }
+}
+export const asker = (cwd: string, role = 'main session') => `[${[role, askerPaneName()].filter(Boolean).join(' ')} · ${basename(repoRoot(cwd) ?? cwd)}]`;
 
 // A close request waits for the user in a dialog. When the session ends while it waits (a pi upgrade
 // restarted one that way), the tool call is cut off without a result and nothing says the close never

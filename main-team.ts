@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { exec, exists, getLead, getTeam, isLive, locked, members, repoRoot, root, teamDir, teams, type Participant, type Team } from './registry.ts';
+import { exec, exists, getLead, getTeam, isLive, locked, members, repoRoot, root, teamDir, teams, writeJson, type Participant, type Team } from './registry.ts';
 
 export function mainTeamId(session: string): string {
   const hex = session.replaceAll('-', '').toLowerCase();
@@ -17,10 +17,22 @@ export function findMainTeam(session?: string) {
   return team?.kind === 'main' && team.session === session ? team : undefined;
 }
 
-export function mainRecord(session: string, cwd: string, preset: string): Team {
+export function mainRecord(session: string, cwd: string, preset: string, sessionName?: string): Team {
   const worktree = realpathSync(cwd);
-  return { id: mainTeamId(session), kind: 'main', session, preset, worktree, repo: repoRoot(worktree) ?? worktree,
+  return { id: mainTeamId(session), kind: 'main', session, sessionName, preset, worktree, repo: repoRoot(worktree) ?? worktree,
     branch: '', base: '', baseCommit: '', goal: '', createdAt: Date.now() };
+}
+
+export function refreshMainTeamName(id: string, claim: Pick<Participant, 'pid' | 'sessionId' | 'startedAt'>, sessionName?: string) {
+  return locked(join(root, `.participants-${id}.lock`), () => {
+    const team = getTeam(id);
+    const lead = getLead(id);
+    // A slow lookup from a previous owner must not retitle the pane that took over the session.
+    if (team?.kind !== 'main' || team.session !== claim.sessionId || lead?.sessionId !== claim.sessionId ||
+        lead.pid !== claim.pid || lead.startedAt !== claim.startedAt || team.sessionName === sessionName) return false;
+    writeJson(join(teamDir(id), 'team.json'), { ...team, sessionName }, false);
+    return true;
+  }, 3);
 }
 
 export function processIdentity(pid: number) {

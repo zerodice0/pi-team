@@ -23,14 +23,16 @@ test('explicit main addresses work, while worktree broadcasts exclude main teams
   assert.throws(() => recipients(lead(a), 'lead@*', registry), /exact/);
 });
 
-test('main labels stay readable and retain origin after the registry record is pruned', () => {
-  assert.equal(mailLabeler([], [a])(`lead@${a}`), 'main');
+test('main mail labels use the team title without losing origin after pruning', () => {
+  const [first, second] = all;
+  assert.equal(mailLabeler([], [{ ...first, sessionName: 'brown-panda' }])(`lead@${a}`), 'main team · brown-panda');
+  assert.equal(mailLabeler([], [first])(`lead@${a}`), 'main team · repo');
   assert.equal(mailLabeler([{ event: 'sent', at: 0, mainLeads: [a] }], [], true)(`lead@${a}`), 'main');
-  const multi = mailLabeler([], [a, b]);
-  assert.equal(multi(`lead@${a}`), 'main · 123456');
-  assert.equal(multi(`lead@${b}`), 'main · 654321');
+  const multi = mailLabeler([], [first, second]);
+  assert.equal(multi(`lead@${a}`), 'main team · repo (123456)');
+  assert.equal(multi(`lead@${b}`), 'main team · repo (654321)');
   assert.equal(multi(`task-1@${a}`), 'task-1');
-  assert.equal(mailLabeler([], [a], true)('lead@work-a'), 'lead@work-a');
+  assert.equal(mailLabeler([], [first], true)('lead@work-a'), 'lead@work-a');
 });
 
 test('loader-first and main-mode-first share one registration and expose only the intended mail tools', () => {

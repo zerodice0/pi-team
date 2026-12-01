@@ -3,17 +3,18 @@ import { Editor, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent }
 import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
-import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, live, modelName, oneLine, pad, row, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
-import { clipText, getLead, git, goalDetail, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, scopedTeams, worthShowing, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
+import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, live, modelName, oneLine, pad, row, routesLine, teamDetails, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
+import { teamOverrides, type Overrides } from './overrides.ts';
+import { clipText, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, scopedTeams, worthShowing, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
 import { subagentFeed } from './subagents.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 
-// Surfaces show the title; the ID, preset and alias appear only where an address is needed (board).
+// The board shows stable IDs for addressing; main teams show the preset with the checkout details.
 export const teamLabel = (t: Team) => `${teamIcon(t)} ${teamTitle(t)}`;
-export const teamIds = (t: Team) => [t.id, t.preset, t.alias && (t.aliasLabel ?? t.alias), t.description && oneLine(t.description)].filter(Boolean).join(' · ');
+export const teamIds = (t: Team) => [t.id, t.kind !== 'main' && t.preset, t.alias && (t.aliasLabel ?? t.alias), t.description && oneLine(t.description)].filter(Boolean).join(' · ');
 
 const branches = new Map<string, { name: string; until: number }>();
 export function status(t: Team) {
@@ -86,12 +87,12 @@ function card(d: Info, selected: boolean, inner: number, thisSession: boolean): 
   const rail: Segment = selected ? ['▌ ', 'title'] : ['  '];
   const { mark, tone, summary, summaryTone } = headline(d);
   const t = d.team;
-  const goal = wrap(goalDetail(t), inner - 4, 2);
+  const details = teamDetails(t, inner - 4);
   const main = t.kind === 'main';
   const diff = main ? '' : diffShort(d.diff) || (d.diff === 'not yet recorded' ? '' : oneLine(d.diff));
   return [
     { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: thisSession ? [['this session', 'label'], [' · '], [summary, summaryTone]] : [[summary, summaryTone]] },
-    ...goal.map(text => ({ left: [rail, ['  '], [text, selected ? 'name' : 'label']] as Segment[] })),
+    ...details.map(text => ({ left: [rail, ['  '], [text, selected ? 'name' : 'label']] as Segment[] })),
     { left: [rail, ['  '], [teamIds(t), 'label']] },
     { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), count(d.sent.length, 'message'), diff].filter(Boolean).join(' · '), 'label']] },
     { left: [rail, ['  '], [[tilde(t.worktree), !main && t.branch].filter(Boolean).join(' · '), 'label']] },
@@ -196,11 +197,14 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
   let all = false;
   let hidden = 0;
   let inRepo = true;
+  let ownRoutes: Overrides = {};
   const load = (): Info[] => {
     const scope = scopedTeams(ctx.cwd, viewer);
     hidden = scope.elsewhere.length;
     inRepo = !!scope.repo;
     const listed = all ? [...scope.here, ...scope.elsewhere] : scope.here;
+    const own = listed.find(t => ownTeam(t, viewer));
+    ownRoutes = own ? teamOverrides(own) : {};
     return listed.sort((a, b) => Number(ownTeam(b, viewer)) - Number(ownTeam(a, viewer))).map(status);
   };
   const initialKey = initial;
@@ -262,8 +266,10 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         const height = Math.max(12, Math.min(tui.terminal.rows - 2, 40));
         const header: Line[] = d && view ? (() => {
           const { mark, tone, summary: state, summaryTone } = headline(d);
-          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: thisSession(d) ? [['this session', 'label'], [' · '], [state, summaryTone]] : [[state, summaryTone]] },
-            ...(view === 1 ? wrap(goalDetail(d.team), inner - 2, 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []), blank];
+          const own = thisSession(d);
+          const routes = view === 1 && own ? routesLine(ownRoutes, inner) : undefined;
+          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: own ? [['this session', 'label'], [' · '], [state, summaryTone]] : [[state, summaryTone]] },
+            ...(view === 1 ? teamDetails(d.team, inner - 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []), ...(routes ? [routes] : []), blank];
         })() : [];
         // The reply box takes the bottom of the frame; the view above keeps scrolling.
         const box = composing ? editor.render(inner).slice(-Math.max(3, Math.floor(height / 3))) : [];
@@ -286,7 +292,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           begin = Math.max(0, Math.min(top, Math.max(bottom - room, Math.min(offset, top))));
           offset = begin;
         } else {
-          const label = mailLabeler(d.events, data.filter(t => t.team.kind === 'main').map(t => t.team.id));
+          const label = mailLabeler(d.events, data.map(t => t.team));
           if (view === 1) body = roster(d, inner, label);
           else if (view === 2) {
             const history = d.team.kind === 'main' && thisSession(d) ? mainMessages(loadHistory(), inner, label(`lead@${d.team.id}`)) : [];
@@ -374,10 +380,18 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       return progress ? [`${p.key} ${formatProgress(progress)}`] : [];
     }));
     const listed = active.filter(d => d.team.kind !== 'main' || d.rows.length);
+    const widgetTitle = (t: Team) => clipText(teamTitle(t), t.kind === 'main' ? 48 : 24);
+    const mainTitles = new Map<string, number>();
+    for (const { team } of listed) if (team.kind === 'main') {
+      const title = widgetTitle(team);
+      mainTitles.set(title, (mainTitles.get(title) ?? 0) + 1);
+    }
     const teamText = listed.map(d => {
       const t = d.team;
       const { working, finished } = headline(d);
-      return `${teamIcon(t)} ${clipText(teamTitle(d.team), 24)}${t.kind === 'main' ? ` (${t.preset})` : ''} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length}${t.kind !== 'main' || d.sent.length ? ` ✉${d.sent.length}` : ''}`}`;
+      const title = widgetTitle(t);
+      const label = t.kind === 'main' && (mainTitles.get(title) ?? 0) > 1 ? `${clipText(title, 39)} (${t.id.slice(-6)})` : title;
+      return `${teamIcon(t)} ${label} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length}${t.kind !== 'main' || d.sent.length ? ` ✉${d.sent.length}` : ''}`}`;
     }).join(' · ');
     // Keep test counts on the left so a long list of teams does not clip them first.
     const preset = listed.some(d => d.team.kind === 'main' && ownTeam(d.team, viewer)) ? undefined : mainPreset;

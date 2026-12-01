@@ -2,7 +2,7 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { join } from 'node:path';
 import { candidates, levels, presetCatalog, type Role } from './presets.ts';
-import { locked, mkdir, readJson, root, teamDir, writeJson } from './registry.ts';
+import { locked, mkdir, readJson, root, teamDir, writeJson, type Team } from './registry.ts';
 
 // Temporary routing changes on top of a preset: a role's effort, a model tried before its
 // candidates, or the whole candidate chain of another preset's same role (models, with that preset's
@@ -20,6 +20,10 @@ export function ambientScope(): Scope | undefined {
 export function readOverrides(scope?: Scope): Overrides {
   if (!scope) return {};
   try { return readJson<Overrides>(scopePath(scope)) ?? {}; } catch { return {}; }
+}
+export function teamOverrides(team: Team): Overrides {
+  if (team.kind === 'main') return readOverrides(team.session ? { main: team.session } : undefined);
+  return readOverrides({ team: team.id });
 }
 export function setOverride(scope: Scope, role: string, patch: RoleOverride | null) {
   const path = scopePath(scope);

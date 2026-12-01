@@ -16,6 +16,8 @@ export function teamDir(team: string) {
 export interface Team {
   id: string; preset: string; repo: string; worktree: string; branch: string; base: string; baseCommit: string;
   kind?: 'main'; session?: string;
+  /** Herdr alias of the main session's pane, when available. */
+  sessionName?: string;
   baseBranch?: string; goal: string; createdAt: number; workspace?: string; pane?: string;
   /** Primary Herdr workspace that `herdr worktree create` opened for this repository on pi-team's behalf. */
   hostWorkspace?: string;
@@ -73,7 +75,9 @@ export function goalParts(goal: string) {
   // first is the title candidate (no closing period); sentence keeps it for showing the goal itself.
   return { first: first.replace(/[.。]$/u, ''), sentence: first, rest: [line, ...lines.slice(1)].filter(Boolean).join(' ') };
 }
-export const teamTitle = (t: Team) => t.kind === 'main' ? `main · ${flat(t.branch || basename(t.worktree) || t.worktree)}`
+export const teamFolder = (t: Team) => flat(basename(t.worktree)) || flat(t.worktree);
+export const teamTitle = (t: Team) => t.kind === 'main'
+  ? `main team · ${(typeof t.sessionName === 'string' && flat(t.sessionName)) || teamFolder(t)}`
   : t.title || clipText(goalParts(t.goal).first, TITLE_MAX) || t.id;
 // The goal text to show under the title, without repeating a title taken from it.
 export function goalDetail(t: Team) {
@@ -257,12 +261,26 @@ export function ledger(team: string) {
   lines.pop(); // Ignore an in-progress append until its terminating newline exists.
   return lines.map(line => JSON.parse(line) as LedgerEntry);
 }
-export function mailLabeler(events: readonly LedgerEntry[], listedMainIds: readonly string[] = [], full = false) {
-  const main = new Set([...listedMainIds, ...events.flatMap(e => e.mainLeads ?? [])]);
+export function mailLabeler(events: readonly LedgerEntry[], listed: readonly Team[] = [], full = false) {
+  const titles = new Map(listed.filter(t => t.kind === 'main').map(t => [t.id, teamTitle(t)]));
+  const main = new Set([...titles.keys(), ...events.flatMap(e => e.mainLeads ?? [])]);
+  for (const id of main) {
+    if (titles.has(id)) continue;
+    try {
+      const team = getTeam(id);
+      if (team?.kind === 'main') titles.set(id, teamTitle(team));
+    } catch { /* The ledger still identifies a main lead even without its team record. */ }
+  }
+  const counts = new Map<string, number>();
+  for (const title of titles.values()) counts.set(title, (counts.get(title) ?? 0) + 1);
   return (address?: string) => {
     if (!address) return '?';
     const [key, team] = address.split('@');
-    if (key === 'lead' && main.has(team)) return main.size > 1 ? `main · ${team.slice(-6)}` : 'main';
+    if (key === 'lead' && main.has(team)) {
+      const title = titles.get(team);
+      if (title) return (counts.get(title) ?? 0) > 1 ? `${title} (${team.slice(-6)})` : title;
+      return main.size > 1 ? `main · ${team.slice(-6)}` : 'main';
+    }
     return full ? address : key;
   };
 }
