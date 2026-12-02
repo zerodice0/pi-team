@@ -5,6 +5,7 @@ import { ago, offlineFor, STALE_MS } from './disk.ts';
 import { formatProgress, visibleProgress, type TestProgress } from './progress.ts';
 import { goalDetail, teamFolder, type Team } from './registry.ts';
 import type { Overrides } from './overrides.ts';
+import { mainState, mainStateLabel, optionLetter, type MainState } from './main-state.ts';
 
 // Shared drawing for the side panel and the board: one titanium surface, a quiet border, gold for
 // the product's name and the current choice, and color only where a state means something.
@@ -15,7 +16,7 @@ export const palette = {
 } as const;
 export type Tone = Exclude<keyof typeof palette, 'panel'>;
 export type Segment = [text: string, tone?: Tone, bold?: boolean];
-export type Line = { left: Segment[]; right?: Segment[] };
+export type Line = { left: Segment[]; right?: Segment[]; keepRight?: boolean };
 export type Info = ReturnType<typeof status>;
 const rgb = (hex: string) => { const n = Number.parseInt(hex.slice(1), 16); return `${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}`; };
 export const fg = (tone: Tone, text: string, bold = false) => `${bold ? '\x1b[1m' : ''}\x1b[38;2;${rgb(palette[tone])}m${text}\x1b[39m${bold ? '\x1b[22m' : ''}`;
@@ -80,6 +81,17 @@ export const noMembersLine = (indent = '  '): Line => ({ left: [[indent], ['no m
 export const teamHeadingRight = (own: boolean, summary: string, tone: Tone): Segment[] =>
   own ? [['this session', 'label'], [' · '], [summary, tone]] : [[summary, tone]];
 
+export function mainQuestionLine(team: Team, width: number, indent = '  '): Line[] {
+  const state = team.kind === 'main' && team.mainState;
+  if (!state || state.phase !== 'needs-you') return [];
+  const { summary, options } = state.question;
+  const suffix = options.length ? ` (${options.map((_, i) => optionLetter(i)).join('/')})` : '';
+  const prefix = `${indent}? `;
+  const available = width - prefix.length;
+  const text = available > suffix.length ? clip(summary, available - suffix.length) + suffix : clip(summary + suffix, available);
+  return [{ left: [[prefix + text, 'warn']] }];
+}
+
 export function routesLine(overrides: Overrides, width: number): Line | undefined {
   const entries = Object.entries(overrides).flatMap(([role, override]) => {
     const level = typeof override?.level === 'string' ? override.level : '';
@@ -114,20 +126,27 @@ export function diffShort(diff: string) {
   const minus = /(\d+) deletion/.exec(diff)?.[1];
   return plus || minus ? `+${plus ?? 0} −${minus ?? 0}` : diff === 'clean' ? 'no changes' : '';
 }
-// One reading of a team's state for every surface: the lead may sit idle while its members work.
+const mainGlyph: Record<MainState['phase'], [string, Tone]> = {
+  working: glyph.working, waiting: ['⏳', 'ok'], 'needs-you': ['?', 'warn'], done: glyph.done,
+};
 export function headline(d: Info) {
   const working = d.rows.filter(p => live.has(p.state)).length + d.pending.length;
-  const finished = d.rows.filter(p => !live.has(p.state)).length;
-  const main = d.team.kind === 'main';
-  const state = working && (main || d.state === 'idle' || d.state === 'working') ? 'working' : d.state;
+  const finished = d.rows.length - (working - d.pending.length);
+  if (d.team.kind === 'main') {
+    // Older sessions may not have published a main state yet.
+    const main = d.team.mainState ?? mainState(d.state === 'working', working);
+    const [mark, tone] = mainGlyph[main.phase];
+    return { state: main.phase, mark, tone, summary: mainStateLabel(main), summaryTone: tone, working, finished };
+  }
+  const state = working && (d.state === 'idle' || d.state === 'working') ? 'working' : d.state;
   const [mark, tone] = glyph[state] ?? ['?', 'label'];
   const summary = d.state === 'done' ? ['done', diffShort(d.diff)].filter(Boolean).join(' · ')
-    : !main && (d.state === 'stale' || (d.state === 'stopped' && !working)) ? `lead offline ${ago(offlineFor(d.team, d.lead) ?? 0)}`
+    : d.state === 'stale' || (d.state === 'stopped' && !working) ? `lead offline ${ago(offlineFor(d.team, d.lead) ?? 0)}`
     : d.state === 'starting' ? 'starting'
     : [working && `${working} working`, finished && `${finished} done`].filter(Boolean).join(' · ') || d.state;
   // A lead gone for a day is how teams end up forgotten with gigabytes of builds: make it stand out.
-  const away = !main && (d.state === 'stale' || d.state === 'stopped') ? offlineFor(d.team, d.lead) ?? 0 : 0;
-  const summaryTone: Tone = d.state === 'done' ? 'good' : away >= STALE_MS ? 'crit' : !main && d.state === 'stale' ? 'warn' : 'label';
+  const away = d.state === 'stale' || d.state === 'stopped' ? offlineFor(d.team, d.lead) ?? 0 : 0;
+  const summaryTone: Tone = d.state === 'done' ? 'good' : away >= STALE_MS ? 'crit' : d.state === 'stale' ? 'warn' : 'label';
   return { state, mark, tone, summary, summaryTone, working, finished };
 }
 
@@ -147,7 +166,7 @@ export function paint(segments: Segment[], width: number) {
 // A framed row: │ left … right │ on the panel surface, one space of padding inside each border.
 export function row(line: Line, width: number, rightShare = 0.5) {
   const inner = width - 4;
-  const right = line.right ? paint(line.right, Math.max(0, Math.floor(inner * rightShare))) : { out: '', used: 0 };
+  const right = line.right ? paint(line.right, Math.max(0, line.keepRight ? inner : Math.floor(inner * rightShare))) : { out: '', used: 0 };
   const left = paint(line.left, inner - right.used - (right.used ? 1 : 0));
   const gap = ' '.repeat(Math.max(0, inner - left.used - right.used));
   return `${BG}${fg('border', '│')} ${left.out}${gap}${right.out} ${fg('border', '│')}${BG_OFF}`;

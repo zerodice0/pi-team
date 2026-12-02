@@ -91,7 +91,7 @@ function card(d: Info, selected: boolean, inner: number, thisSession: boolean): 
   const main = t.kind === 'main';
   const diff = main ? '' : diffShort(d.diff) || (d.diff === 'not yet recorded' ? '' : oneLine(d.diff));
   return [
-    { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: teamHeadingRight(thisSession, summary, summaryTone) },
+    { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: teamHeadingRight(thisSession, summary, summaryTone), keepRight: main },
     ...details.map(text => ({ left: [rail, ['  '], [text, selected ? 'name' : 'label']] as Segment[] })),
     { left: [rail, ['  '], [teamIds(t), 'label']] },
     { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), count(d.sent.length, 'message'), diff].filter(Boolean).join(' · '), 'label']] },
@@ -269,7 +269,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           const { mark, tone, summary: state, summaryTone } = headline(d);
           const own = thisSession(d);
           const routes = view === 1 && own ? routesLine(ownRoutes, inner) : undefined;
-          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: teamHeadingRight(own, state, summaryTone) },
+          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: teamHeadingRight(own, state, summaryTone), keepRight: d.team.kind === 'main' },
             ...(view === 1 ? teamDetails(d.team, inner - 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []), ...(routes ? [routes] : []), blank];
         })() : [];
         // The reply box takes the bottom of the frame; the view above keeps scrolling.
@@ -388,12 +388,13 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
     }
     const teamText = active.map(d => {
       const t = d.team;
-      const { working, finished } = headline(d);
+      const { working, finished, summary } = headline(d);
       const title = widgetTitle(t);
       const main = t.kind === 'main';
       const label = main && (mainTitles.get(title) ?? 0) > 1 ? `${clipText(title, 39)} (${t.id.slice(-6)})` : title;
       const preset = main && ownTeam(t, viewer) ? ` · ${oneLine(t.preset)}` : '';
-      return `${teamIcon(t)} ${label}${preset} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length}${!main || d.sent.length ? ` ✉${d.sent.length}` : ''}`}`;
+      if (main) return `${teamIcon(t)} ${label}${preset} ${summary}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
+      return `${teamIcon(t)} ${label}${preset} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length} ✉${d.sent.length}`}`;
     }).join(' · ');
     // Keep test counts on the left so a long list of teams does not clip them first.
     const next = [ownTest && `test: ${formatProgress(ownTest)}`, ...teamTests, teamText && `teams: ${teamText}`].filter(Boolean).join(' · ');

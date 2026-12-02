@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import type { MainState } from './main-state.ts';
 import { exec, exists, getLead, getTeam, isLive, locked, members, repoRoot, root, teamDir, teams, writeJson, type Participant, type Team } from './registry.ts';
 
 export function mainTeamId(session: string): string {
@@ -23,16 +24,26 @@ export function mainRecord(session: string, cwd: string, preset: string, session
     branch: '', base: '', baseCommit: '', goal: '', createdAt: Date.now() };
 }
 
-export function refreshMainTeamName(id: string, claim: Pick<Participant, 'pid' | 'sessionId' | 'startedAt'>, sessionName?: string) {
+type LeadClaim = Pick<Participant, 'pid' | 'sessionId' | 'startedAt'>;
+function updateMainTeam(id: string, claim: LeadClaim, change: (team: Team) => Team | undefined) {
   return locked(join(root, `.participants-${id}.lock`), () => {
     const team = getTeam(id);
     const lead = getLead(id);
-    // A slow lookup from a previous owner must not retitle the pane that took over the session.
+    // A previous owner must not overwrite the team after another Pi takes over its lead row.
     if (team?.kind !== 'main' || team.session !== claim.sessionId || lead?.sessionId !== claim.sessionId ||
-        lead.pid !== claim.pid || lead.startedAt !== claim.startedAt || team.sessionName === sessionName) return false;
-    writeJson(join(teamDir(id), 'team.json'), { ...team, sessionName }, false);
-    return true;
+        lead.pid !== claim.pid || lead.startedAt !== claim.startedAt) return false;
+    const next = change(team);
+    if (next) writeJson(join(teamDir(id), 'team.json'), next, false);
+    return !!next;
   }, 3);
+}
+
+export function refreshMainTeamName(id: string, claim: LeadClaim, sessionName?: string) {
+  return updateMainTeam(id, claim, team => team.sessionName !== sessionName ? { ...team, sessionName } : undefined);
+}
+
+export function writeMainState(id: string, claim: LeadClaim, mainState: MainState) {
+  return updateMainTeam(id, claim, team => ({ ...team, mainState }));
 }
 
 export function processIdentity(pid: number) {

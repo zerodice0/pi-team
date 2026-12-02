@@ -1,10 +1,15 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
 import { join } from 'node:path';
 import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
-import { getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamDir, teamTitle, writeJson, type Participant } from './registry.ts';
+import { clipText, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamDir, teamTitle, writeJson, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
-import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamName } from './main-team.ts';
+import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamName, writeMainState } from './main-team.ts';
+import { mainState, optionLetter, type MainQuestion, type MainState } from './main-state.ts';
+import { mainHerdrState } from './herdr-status.ts';
+import { oneLine } from './frame.ts';
+import { maskSecrets } from './step.ts';
 import { paneAlias } from './requests.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
@@ -33,11 +38,13 @@ export function occupiedSlots(role: string, rows: readonly Pick<Participant, 'ro
     return sum + Math.max(0, (launch.counts.get(role) ?? 0) - matched);
   }, 0);
 }
-type AsyncRunStatus = { status?: string; pid?: number; bootId?: string; pidNamespaceScope?: string };
+type AsyncRunStatus = { state?: string; status?: string; pid?: number; bootId?: string; pidNamespaceScope?: string;
+  steps?: { agent: string; status: string; sessionFile?: string }[] };
 export function reservationActive(status: AsyncRunStatus | undefined, probe: (pid: number) => boolean,
   local: { bootId?: string; pidNamespaceScope?: string } = {}) {
   if (!status) return true; // Startup can precede the first readable status file.
-  if (status.status && status.status !== 'running' && status.status !== 'queued') return false;
+  const state = status.state ?? status.status;
+  if (state && state !== 'running' && state !== 'queued') return false;
   if (status.pidNamespaceScope && status.pidNamespaceScope !== local.pidNamespaceScope) return true;
   if (status.bootId && local.bootId && status.bootId !== local.bootId) return false;
   return !status.pid || probe(status.pid);
@@ -114,6 +121,80 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     setMainDisplaySession(next ? key : undefined);
   };
   let paneName: { ready: boolean; value?: string } | undefined;
+  const launching = new Map<string, LaunchReservation>();
+  const background = new Map<string, LaunchReservation>();
+  const herdr = mainHerdrState(pi);
+  let state: MainState | undefined;
+  let question: MainQuestion | undefined;
+  let working = false;
+  let usedMembers = false;
+  let timer: NodeJS.Timeout | undefined;
+  const pendingRuns = () => [...background].flatMap(([id, pending]) => {
+    let status: AsyncRunStatus | undefined;
+    try { if (pending.dir) status = readJson(join(pending.dir, 'status.json')); }
+    catch { /* A temporarily unreadable receipt does not release the reservation. */ }
+    if (reservationActive(status, runnerLive, localRunScope)) return [{ pending, status }];
+    background.delete(id);
+    return [];
+  });
+  const syncState = (sound = true) => {
+    const id = owner()?.team;
+    const claim = lead.row();
+    if (!id || !claim) return;
+    const rows = members(id);
+    const liveRows = rows.filter(isLive);
+    const pending = pendingRuns().reduce((total, { pending, status }) => {
+      // A runner may have queued children before their participant records exist. Once registered,
+      // the live row is the same child (even when resuming a session from a different run ID).
+      const runRoles = pending.counts.size ? [...pending.counts.keys()] : roles;
+      if (status?.steps?.length) return total + status.steps.filter(step =>
+        (step.status === 'pending' || step.status === 'running') && runRoles.some(role => mainAgentName(role) === step.agent) &&
+        !liveRows.some(row => row.sessionFile && row.sessionFile === step.sessionFile)).length;
+      return total + [...pending.counts].reduce((count, [role, n]) => count + Math.max(0, n - rows.filter(row =>
+        row.role === role && pending.runId && runHasSession(pending.runId, row.sessionFile)).length), 0);
+    }, 0);
+    const count = liveRows.length + pending;
+    usedMembers ||= count > 0;
+    const next = mainState(working, count, question);
+    if (JSON.stringify(state) === JSON.stringify(next) || !writeMainState(id, claim, next)) return;
+    const entering = state?.phase !== next.phase;
+    state = next;
+    herdr(next, sound && entering && (next.phase === 'needs-you' || (next.phase === 'done' && usedMembers)));
+    if (next.phase === 'done') usedMembers = false;
+    refresh();
+  };
+  const tick = (sound = true) => { try { syncState(sound); } catch { /* Retry a busy registry on the next tick. */ } };
+  const askTool = 'team_ask';
+  let askRegistered = false;
+  const enableAsk = () => {
+    if (!askRegistered) {
+      pi.registerTool({
+        name: askTool, label: 'Ask the user', description: 'Mark the main team as needing the user’s decision before continuing.',
+        defaultActive: false,
+        parameters: Type.Object({
+          question: Type.String({ description: 'A short summary of what you need the user to decide.' }),
+          options: Type.Optional(Type.Array(Type.String({ description: 'A short option.' }), { maxItems: 26 })),
+        }),
+        async execute(_id, { question: text, options = [] }) {
+          if (!preset) throw new Error('team_ask is only available in main mode.');
+          const summary = clipText(oneLine(maskSecrets(text)), 160);
+          if (!summary) throw new Error('Provide a non-empty question.');
+          question = { summary, options: options.map(text => clipText(oneLine(maskSecrets(text)), 80)) };
+          syncState();
+          const letters = options.map((_, i) => optionLetter(i)).join('/');
+          return { details: {}, content: [{ type: 'text', text: `End your turn now. Put the full question${letters ? ` and the lettered choices (${letters})` : ''} in your reply to the user.` }] };
+        },
+      });
+      askRegistered = true;
+    }
+    if (!pi.getActiveTools().includes(askTool)) pi.setActiveTools([...pi.getActiveTools(), askTool]);
+  };
+  const stopState = () => {
+    clearInterval(timer); timer = undefined;
+    herdr();
+    state = undefined; question = undefined; working = false; usedMembers = false;
+    if (askRegistered) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool));
+  };
   const active = new Map<string, Registration>();
   const unregister = () => { for (const r of active.values()) r.dispose(); active.clear(); roles = []; };
   const register = (presets: Presets, name: string) => {
@@ -147,12 +228,18 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         if (existing && (existing.kind !== 'main' || existing.session !== key)) throw new Error(`Team ID ${team.id} is already in use.`);
         writeJson(join(teamDir(team.id), 'team.json'), {
           ...team, sessionName: paneName?.ready ? team.sessionName : existing?.sessionName,
-          createdAt: existing?.createdAt ?? team.createdAt,
+          createdAt: existing?.createdAt ?? team.createdAt, mainState: existing?.mainState,
         });
       });
       setPreset(name);
       mailMode(true);
-    } catch (e) { inbox.stop(); unregister(); setPreset(); mailMode(false); throw e; }
+      enableAsk();
+      const saved = getTeam(team.id)?.mainState;
+      if (!state && saved?.phase === 'needs-you') question = saved.question;
+      working = !ctx.isIdle();
+      tick(false);
+      timer ??= setInterval(() => tick(), 1000).unref();
+    } catch (e) { inbox.stop(); unregister(); stopState(); setPreset(); mailMode(false); throw e; }
     try { inbox.start(ctx); }
     catch (e) {
       const message = `pi-team: cannot open the main team's inbox: ${String(e)}`;
@@ -183,6 +270,9 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     unregister();
     try { remove(scopePath({ main: key })); } catch { /* nothing to drop */ }
     if (preset) pi.appendEntry(entryType, { preset: null });
+    question = undefined;
+    tick(false);
+    stopState();
     setPreset();
     try { inbox.stop(); }
     finally { mailMode(false); lead.stop(); }
@@ -222,14 +312,28 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     try { pruneMainTeams(key); }
     catch (e) { notify(`pi-team: could not prune old main teams: ${String(e)}`, 'warning'); }
   });
-  pi.on('session_shutdown', () => { paneName = undefined; unregister(); setPreset(); mailMode(false); });
+  pi.on('session_shutdown', () => {
+    paneName = undefined; unregister(); stopState(); setPreset(); mailMode(false);
+    launching.clear(); background.clear();
+  });
+  pi.on('input', event => {
+    if (!preset || event.source === 'extension') return;
+    usedMembers = false;
+    question = undefined;
+    tick(false);
+  });
+  pi.on('agent_start', () => { if (preset) { working = true; tick(); } });
   pi.on('agent_settled', (_event, ctx) => {
-    if (preset && ctx.hasUI) void offerFallback(ctx).catch(e => ctx.ui.notify(`pi-team: ${String(e)}`, 'warning'));
+    launching.clear();
+    if (!preset || !ctx.isIdle()) return;
+    working = false;
+    tick();
+    if (ctx.hasUI) void offerFallback(ctx).catch(e => ctx.ui.notify(`pi-team: ${String(e)}`, 'warning'));
   });
   pi.on('before_agent_start', event => {
-    if (!preset || !roles.length) return;
+    if (!preset) return;
     const registered = new Set(pi.getAllTools().map(t => t.name));
-    const missing = delegationTools.filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
+    const missing = [...(roles.length ? delegationTools : []), askTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
     if (missing.length) {
       pi.setActiveTools([...pi.getActiveTools(), ...missing]);
       const selected = event.systemPromptOptions.selectedTools;
@@ -244,6 +348,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single command.',
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
         '- When the goal is unclear, ask the user before delegating.',
+        '- When you need the user’s decision before continuing, call team_ask and end your turn.',
       ].join('\n'),
       addedConditions,
       routingGuide(presets, preset, 'pi-team.'),
@@ -252,8 +357,6 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     ].filter(Boolean).join('\n\n');
   });
   type Launch = { agent?: string; model?: unknown; options?: Launch; tasks?: Launch[]; chain?: (Launch & { parallel?: Launch[] })[] };
-  const launching = new Map<string, LaunchReservation>();
-  const background = new Map<string, LaunchReservation>();
   pi.on('tool_call', event => {
     if (event.toolName !== 'subagent') return;
     const input = event.input as Launch & { action?: string };
@@ -282,16 +385,11 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     }
     if (!counts.size) return;
     const rows = members(mainTeamId(key));
-    for (const [id, pending] of background) {
-      try {
-        const status = pending.dir ? readJson<AsyncRunStatus>(join(pending.dir, 'status.json')) : undefined;
-        if (!reservationActive(status, runnerLive, localRunScope)) background.delete(id);
-      } catch { /* Keep the reservation until pi-subagents confirms completion. */ }
-    }
+    const pending = pendingRuns().map(({ pending }) => pending);
     for (const [role, n] of counts) {
       const max = presets[preset]?.[role]?.max;
       if (!max) continue;
-      const running = occupiedSlots(role, rows, [...launching.values(), ...background.values()]);
+      const running = occupiedSlots(role, rows, [...launching.values(), ...pending]);
       if (running + n > max) return { block: true, reason: `${role}: ${running} running or starting, limit ${max}; cannot start ${n} more. Wait for a member to finish or choose a different role.` };
     }
     launching.set(event.toolCallId, { counts });
@@ -300,12 +398,18 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     if (event.toolName !== 'subagent') return;
     const launch = launching.get(event.toolCallId);
     launching.delete(event.toolCallId);
+    if (!preset || event.isError) return;
+    if (launch) usedMembers = true;
     const receipt = event.details as { asyncId?: string; asyncDir?: string } | undefined;
-    if (launch && !event.isError && receipt?.asyncId) background.set(receipt.asyncId, { ...launch, runId: receipt.asyncId, dir: receipt.asyncDir });
+    if (receipt?.asyncId && (launch || event.input.action === 'resume')) {
+      background.set(receipt.asyncId, { counts: launch?.counts ?? new Map(), runId: receipt.asyncId, dir: receipt.asyncDir });
+      tick();
+    }
   });
-  pi.events.on('subagent:async-complete', raw => { const id = (raw as { runId?: string }).runId; if (id) background.delete(id); });
-  pi.on('agent_settled', () => launching.clear());
-  pi.on('session_shutdown', () => { launching.clear(); background.clear(); });
+  pi.events.on('subagent:async-complete', raw => {
+    const id = (raw as { runId?: string }).runId;
+    if (id && background.delete(id)) tick();
+  });
 
   return {
     preset: () => preset,

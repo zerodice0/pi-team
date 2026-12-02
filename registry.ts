@@ -5,6 +5,7 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import { execFileSync } from 'node:child_process';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import { visibleProgress, type TestProgress } from './progress.ts';
+import type { MainState } from './main-state.ts';
 
 export const root = join(getAgentDir(), 'teams');
 export const namePattern = /^[a-z0-9-]{1,32}$/;
@@ -15,7 +16,7 @@ export function teamDir(team: string) {
 }
 export interface Team {
   id: string; preset: string; repo: string; worktree: string; branch: string; base: string; baseCommit: string;
-  kind?: 'main'; session?: string;
+  kind?: 'main'; session?: string; mainState?: MainState;
   /** Herdr alias of the main session's pane, when available. */
   sessionName?: string;
   baseBranch?: string; goal: string; createdAt: number; workspace?: string; pane?: string;

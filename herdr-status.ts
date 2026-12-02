@@ -1,8 +1,10 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { execFile } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { status } from './board.ts';
 import { activity, diffShort, live } from './frame.ts';
 import { getTeam, participantProgress, teamIcon, teamTitle, type Team } from './registry.ts';
+import { mainStateLabel, type MainState } from './main-state.ts';
 
 // The lead publishes who the team is and what it is doing as Herdr metadata tokens, so the
 // agents and spaces sidebars can show `$team` and `$team_now` rows. Tokens are a flat map per
@@ -18,7 +20,11 @@ export function nowToken(d: ReturnType<typeof status>, testsOnly = false) {
   const people = [...(d.lead ? [d.lead] : []), ...d.rows];
   const tests = people.filter(p => participantProgress(p));
   const parts = tests.map(p => `${p.key} ${activity(p, p === d.lead ? d.state : p.state)}`);
-  if (testsOnly) return parts.length ? clip(parts.join(' · '), 120) : null;
+  if (testsOnly) {
+    const main = d.team.kind === 'main' ? d.team.mainState : undefined;
+    if (main?.phase === 'waiting' || main?.phase === 'done') parts.unshift(mainStateLabel(main));
+    return parts.length ? clip(parts.join(' · '), 120) : null;
+  }
   if (d.state === 'done' && !parts.length) return ['✓ done', diffShort(d.diff)].filter(Boolean).join(' · ');
   if (d.lead?.tool && !tests.some(p => p.key === 'lead')) parts.push(`lead ${activity(d.lead, d.state)}`);
   for (const p of d.rows.filter(p => live.has(p.state) && !tests.includes(p))) parts.push(`${p.key} ${activity(p, p.state)}`);
@@ -27,6 +33,24 @@ export function nowToken(d: ReturnType<typeof status>, testsOnly = false) {
   const finished = d.rows.filter(p => !live.has(p.state)).length;
   if (finished) parts.push(`${finished} done`);
   return clip(parts.join(' · '), 120);
+}
+
+// Herdr's Pi integration owns the pane dot and counts blocked spans from all extensions.
+export function mainHerdrState(pi: ExtensionAPI, notify = (title: string, body: string, sound: 'request' | 'done') => {
+  execFile('herdr', ['notification', 'show', title, '--body', body, '--sound', sound], { timeout: 1500 }, () => {});
+}) {
+  let blocked: string | undefined;
+  return (state?: MainState, sound = false) => {
+    if (process.env.HERDR_ENV !== '1' || !process.env.HERDR_PANE_ID || !process.env.HERDR_SOCKET_PATH) return;
+    const label = state?.phase === 'needs-you' ? state.question.summary : undefined;
+    if (blocked !== label) {
+      if (blocked !== undefined) pi.events.emit('herdr:blocked', { active: false });
+      blocked = label;
+      if (label !== undefined) pi.events.emit('herdr:blocked', { active: true, label });
+    }
+    if (sound && state?.phase === 'needs-you') notify(mainStateLabel(state), state.question.summary, 'request');
+    if (sound && state?.phase === 'done') notify(mainStateLabel(state), 'Main team', 'done');
+  };
 }
 
 function request(socketPath: string, method: string, params: object) {
@@ -61,7 +85,7 @@ export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undef
       const id = typeof team === 'function' ? team() : team.id;
       const current = id ? getTeam(id) : undefined;
       if (fixedTeam && !current) return;
-      // Main panes did not publish general team metadata. Publish just their team's recent tests.
+      // Main panes publish their waiting/done state and recent tests, not the worktree team token.
       const tokens: Record<string, string | null> = fixedTeam && current ? { team: teamToken(current), team_now: nowToken(status(current)) }
         : { team_now: current ? nowToken(status(current), true) : null };
       if (!last && !tokens.team_now && !fixedTeam) return;
