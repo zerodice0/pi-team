@@ -412,7 +412,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     leadLevelRef = () => leadLevel;
     registerLeadRoute(pi, team, () => leadLevel);
     registerModels(pi, presets, undefined, { skipOrchestrator: true });
-    leadCompaction(pi, Number(process.env.PI_TEAM_LEAD_COMPACT_TOKENS ?? 200_000));
+    leadCompaction(pi, Number(process.env.PI_TEAM_LEAD_COMPACT_TOKENS ?? 400_000));
     watchDirectWork(pi);
     registerMailbox(pi, lead.owner, lead.update);
     snapshots(pi, team);

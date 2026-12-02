@@ -128,15 +128,19 @@ function turnCompaction(pi: ExtensionAPI, o: Options) {
   });
 }
 
-// The lead keeps a fixed threshold (PI_TEAM_LEAD_COMPACT_TOKENS, default 200k): 40% of its 1M-token
-// window would let it grow to 400k.
+// The lead keeps a fixed threshold (PI_TEAM_LEAD_COMPACT_TOKENS, default 400k), capped at 80% of a
+// smaller window (a 272k-token lead compacts at about 217k). With the lead's 1-hour cache, rereading a
+// large context costs little per turn (about $0.036 a turn at 200k, plus about $0.018 per extra 100k),
+// while one compaction costs $3-5 (the summary, then rewriting the cache) and drops detail; at 200k a
+// lead compacted every 30-60 minutes and each summary grew on the previous one (16k, 29k, 51k chars).
 export function leadCompaction(pi: ExtensionAPI, compactAt: number) {
   if (!(compactAt > 0)) return;
   turnCompaction(pi, { threshold: window => Math.min(compactAt, window * 0.8), instructions: leadInstructions, who: 'lead', settle: true });
 }
 // Members compact at a share of the context window of the model they run on (PI_TEAM_MEMBER_COMPACT_RATIO).
-// The default 0.2 matches the lead's 200k on the 1M-token windows teams use; 0.4 would let a member reach
-// 400k. A member exits when its run ends, so it does not compact after settling.
+// The default 0.2 (200k on a 1M-token window) stays below the lead's threshold: members use a 5-minute
+// cache, so a large context costs them more per turn. A member exits when its run ends, so it does not
+// compact after settling.
 export function memberCompaction(pi: ExtensionAPI) {
   const ratio = Number(process.env.PI_TEAM_MEMBER_COMPACT_RATIO ?? 0.2);
   if (!(ratio > 0 && ratio < 1)) return;
