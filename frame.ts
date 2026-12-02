@@ -133,8 +133,8 @@ export function headline(d: Info) {
   const working = d.rows.filter(p => live.has(p.state)).length + d.pending.length;
   const finished = d.rows.length - (working - d.pending.length);
   if (d.team.kind === 'main') {
-    // Older sessions may not have published a main state yet.
-    const main = d.team.mainState ?? mainState(d.state === 'working', working);
+    // An offline lead cannot update its last phase as outstanding members finish.
+    const main = (d.mainOnline ? d.team.mainState : undefined) ?? mainState(d.mainOnline && d.state === 'working', working);
     const [mark, tone] = mainGlyph[main.phase];
     return { state: main.phase, mark, tone, summary: mainStateLabel(main), summaryTone: tone, working, finished };
   }

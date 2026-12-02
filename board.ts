@@ -9,6 +9,7 @@ import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLa
 import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
+import { mainLeadLive } from './main-team.ts';
 import { subagentFeed } from './subagents.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 
@@ -49,8 +50,11 @@ export function status(t: Team) {
     if (registered && Math.abs((registered.startedAt ?? 0) - (entry.startedAt ?? 0)) <= 30_000) matched.add(registered.key);
     else pending.push({ role, ...entry });
   }
-  const state = lead?.state === 'done' && isLive(lead) && (pending.length || rows.some(p => live.has(p.state))) ? 'working' : leadState(lead, t.createdAt);
-  return { team: t, state, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending };
+  const leadPhase = leadState(lead, t.createdAt);
+  const state = lead?.state === 'done' && isLive(lead) && (pending.length || rows.some(p => live.has(p.state))) ? 'working' : leadPhase;
+  // A stopped lead may miss its last write under contention although its Pi process stays open.
+  const mainOnline = t.kind === 'main' && leadPhase !== 'stale' && mainLeadLive(lead, t.session);
+  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;
 const home = process.env.HOME ?? '';

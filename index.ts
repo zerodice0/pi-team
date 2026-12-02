@@ -326,7 +326,7 @@ export default async function piTeam(pi: ExtensionAPI) {
   // Main mode restores its preset in its own session_start, which runs before this one.
   if (main) {
     pi.on('session_start', () => refresh());
-    herdrStatus(pi, () => main.owner()?.team);
+    herdrStatus(pi, () => main.owner()?.team, main.state);
   }
   if (targets && mainMail) {
     registerModels(pi, presets, undefined, { skipOrchestrator: true });

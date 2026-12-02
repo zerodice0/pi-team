@@ -30,6 +30,10 @@ const overflow = /context(?:[ _-]window| length)|too long|maximum context|prompt
 const delegationTools = ['subagent', 'subagent_supervisor', 'bg_wait', 'team_peers', 'team_send'];
 
 interface LaunchReservation { counts: Map<string, number>; runId?: string; dir?: string }
+interface MainReload { background: Map<string, LaunchReservation>; question?: MainQuestion; usedMembers: boolean; count: number }
+// /reload replaces extension instances without exiting Pi; only the matching session takes this handoff.
+const RELOAD = Symbol.for('pi-team.main-reload');
+const shared = globalThis as { [RELOAD]?: Map<string, MainReload> };
 export function occupiedSlots(role: string, rows: readonly Pick<Participant, 'role' | 'sessionFile' | 'key' | 'pid' | 'state'>[],
   reservations: readonly LaunchReservation[], live = isLive) {
   const registered = rows.filter(r => r.role === role);
@@ -111,6 +115,15 @@ function pruneOverrides() {
 export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mailMode: (enabled: boolean) => void, refresh: () => void) {
   let preset: string | undefined;
   let roles: string[] = [];
+  // Run before participant clears its claim, so cleanup cannot write over a different owner.
+  pi.on('session_shutdown', event => {
+    if (preset && event.reason === 'reload') {
+      (shared[RELOAD] ??= new Map()).set(key, { background: new Map(background), question, usedMembers, count });
+    }
+    clearStateRecord(question);
+    paneName = undefined; stopState(); unregister(); setPreset(); mailMode(false);
+    launching.clear(); background.clear();
+  });
   const lead = participant(pi, undefined, () => 'orchestrator', true, undefined, refresh);
   const owner = () => preset ? lead.owner() : undefined;
   const inbox = mailboxReceiver(pi, owner, undefined, lead.row);
@@ -125,10 +138,14 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   const background = new Map<string, LaunchReservation>();
   const herdr = mainHerdrState(pi);
   let state: MainState | undefined;
+  let published: string | undefined;
   let question: MainQuestion | undefined;
   let working = false;
   let usedMembers = false;
+  let count = 0;
   let timer: NodeJS.Timeout | undefined;
+  let initialHerdr: NodeJS.Immediate | undefined;
+  let deferredSound = false;
   const pendingRuns = () => [...background].flatMap(([id, pending]) => {
     let status: AsyncRunStatus | undefined;
     try { if (pending.dir) status = readJson(join(pending.dir, 'status.json')); }
@@ -137,10 +154,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     background.delete(id);
     return [];
   });
-  const syncState = (sound = true) => {
-    const id = owner()?.team;
-    const claim = lead.row();
-    if (!id || !claim) return;
+  const memberCount = (id: string) => {
     const rows = members(id);
     const liveRows = rows.filter(isLive);
     const pending = pendingRuns().reduce((total, { pending, status }) => {
@@ -153,17 +167,42 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
       return total + [...pending.counts].reduce((count, [role, n]) => count + Math.max(0, n - rows.filter(row =>
         row.role === role && pending.runId && runHasSession(pending.runId, row.sessionFile)).length), 0);
     }, 0);
-    const count = liveRows.length + pending;
+    return liveRows.length + pending;
+  };
+  const clearStateRecord = (resumeQuestion?: MainQuestion) => {
+    const id = owner()?.team;
+    const claim = lead.row();
+    if (id && claim) {
+      try { writeMainState(id, claim, undefined, resumeQuestion); }
+      catch { /* The display also ignores inactive leads if cleanup cannot acquire the lock. */ }
+    }
+  };
+  const tick = (sound = true) => {
+    const id = owner()?.team;
+    const claim = lead.row();
+    if (!id || !claim) return;
+    try { count = memberCount(id); }
+    catch { /* Keep the last count instead of declaring completion on a read failure. */ }
     usedMembers ||= count > 0;
     const next = mainState(working, count, question);
-    if (JSON.stringify(state) === JSON.stringify(next) || !writeMainState(id, claim, next)) return;
-    const entering = state?.phase !== next.phase;
-    state = next;
-    herdr(next, sound && entering && (next.phase === 'needs-you' || (next.phase === 'done' && usedMembers)));
-    if (next.phase === 'done') usedMembers = false;
-    refresh();
+    const serialized = JSON.stringify(next);
+    if (serialized !== JSON.stringify(state)) {
+      const entering = state?.phase !== next.phase;
+      state = next;
+      const notify = sound && entering && (next.phase === 'needs-you' || (next.phase === 'done' && usedMembers));
+      if (initialHerdr) { if (entering) deferredSound = notify; }
+      else herdr(next, notify);
+      if (next.phase === 'done') usedMembers = false;
+    }
+    // Herdr follows the local phase even if another Pi has taken over the record or the lock is busy.
+    if (serialized === published) return;
+    try {
+      if (writeMainState(id, claim, next)) {
+        published = serialized;
+        refresh();
+      }
+    } catch { /* Retry an unpublished phase on the next tick. */ }
   };
-  const tick = (sound = true) => { try { syncState(sound); } catch { /* Retry a busy registry on the next tick. */ } };
   const askTool = 'team_ask';
   let askRegistered = false;
   const enableAsk = () => {
@@ -180,7 +219,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
           const summary = clipText(oneLine(maskSecrets(text)), 160);
           if (!summary) throw new Error('Provide a non-empty question.');
           question = { summary, options: options.map(text => clipText(oneLine(maskSecrets(text)), 80)) };
-          syncState();
+          tick();
           const letters = options.map((_, i) => optionLetter(i)).join('/');
           return { details: {}, content: [{ type: 'text', text: `End your turn now. Put the full question${letters ? ` and the lettered choices (${letters})` : ''} in your reply to the user.` }] };
         },
@@ -191,8 +230,10 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   };
   const stopState = () => {
     clearInterval(timer); timer = undefined;
+    clearImmediate(initialHerdr); initialHerdr = undefined; deferredSound = false;
     herdr();
-    state = undefined; question = undefined; working = false; usedMembers = false;
+    state = undefined; published = undefined; question = undefined;
+    working = false; usedMembers = false; count = 0;
     if (askRegistered) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool));
   };
   const active = new Map<string, Registration>();
@@ -219,7 +260,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     if (!presets[name]) throw unknownPreset(cwd, name);
     return presets;
   };
-  function activate(presets: Presets, name: string, ctx: ExtensionContext) {
+  function activate(presets: Presets, name: string, ctx: ExtensionContext, restoring = false, reload?: MainReload) {
     register(presets, name);
     try {
       const team = mainRecord(key, ctx.cwd, name, paneName?.value);
@@ -229,15 +270,29 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         writeJson(join(teamDir(team.id), 'team.json'), {
           ...team, sessionName: paneName?.ready ? team.sessionName : existing?.sessionName,
           createdAt: existing?.createdAt ?? team.createdAt, mainState: existing?.mainState,
+          mainResumeQuestion: existing?.mainResumeQuestion,
         });
       });
       setPreset(name);
       mailMode(true);
       enableAsk();
-      const saved = getTeam(team.id)?.mainState;
-      if (!state && saved?.phase === 'needs-you') question = saved.question;
+      if (!state && reload) {
+        for (const [id, run] of reload.background) background.set(id, run);
+        ({ question, usedMembers, count } = reload);
+      } else if (restoring && !state) {
+        const saved = getTeam(team.id);
+        question = saved?.mainState?.phase === 'needs-you' ? saved.mainState.question : saved?.mainResumeQuestion;
+      }
       working = !ctx.isIdle();
-      tick(false);
+      if (restoring) {
+        // Herdr may not have run its session_start handler when Pi restores this team.
+        initialHerdr = setImmediate(() => {
+          initialHerdr = undefined;
+          herdr(state, deferredSound);
+          deferredSound = false;
+        }).unref();
+        tick(!question); // Restore the blocked dot without replaying the request sound.
+      } else tick(false);
       timer ??= setInterval(() => tick(), 1000).unref();
     } catch (e) { inbox.stop(); unregister(); stopState(); setPreset(); mailMode(false); throw e; }
     try { inbox.start(ctx); }
@@ -270,8 +325,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     unregister();
     try { remove(scopePath({ main: key })); } catch { /* nothing to drop */ }
     if (preset) pi.appendEntry(entryType, { preset: null });
-    question = undefined;
-    tick(false);
+    clearStateRecord();
     stopState();
     setPreset();
     try { inbox.stop(); }
@@ -284,6 +338,8 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
 
   pi.on('session_start', async (event, ctx) => {
     key = ctx.sessionManager.getSessionId();
+    const reload = event.reason === 'reload' ? shared[RELOAD]?.get(key) : undefined;
+    shared[RELOAD]?.delete(key);
     process.env.PI_TEAM_MAIN_KEY = key;
     const lookup: NonNullable<typeof paneName> = { ready: false };
     paneName = lookup;
@@ -303,7 +359,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     }
     const notify = (message: string, kind: 'info' | 'warning') => { if (ctx.hasUI) ctx.ui.notify(message, kind); else process.stderr.write(`${message}\n`); };
     try {
-      if (saved) activate(presetOf(saved), saved, ctx); // the session restores its own model
+      if (saved) activate(presetOf(saved), saved, ctx, true, reload); // the session restores its own model
       else if (saved !== null && (event.reason === 'startup' || event.reason === 'new')) {
         const host = hostPreset();
         if (host && !process.argv.some(a => a === '--model' || a.startsWith('--model='))) notify(await use(host, ctx), 'info');
@@ -311,10 +367,6 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     } catch (e) { notify(`pi-team main mode: ${e instanceof Error ? e.message : String(e)}`, 'warning'); }
     try { pruneMainTeams(key); }
     catch (e) { notify(`pi-team: could not prune old main teams: ${String(e)}`, 'warning'); }
-  });
-  pi.on('session_shutdown', () => {
-    paneName = undefined; unregister(); stopState(); setPreset(); mailMode(false);
-    launching.clear(); background.clear();
   });
   pi.on('input', event => {
     if (!preset || event.source === 'extension') return;
@@ -414,6 +466,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   return {
     preset: () => preset,
     owner,
+    state: () => state,
     progress: lead.progress,
     target(cwd: string): RouteTarget | undefined {
       if (!preset) return undefined;

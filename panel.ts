@@ -68,7 +68,7 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
     left: [[state === 'working' ? spin(0, now) : mark, tone], [' '], [teamLabel(d.team), 'name', true]],
     right: teamHeadingRight(own, mode === 'summary' && d.team.kind !== 'main' ? counts : summary, summaryTone),
     keepRight: d.team.kind === 'main',
-  }, ...(own ? mainQuestionLine(d.team, inner) : [])];
+  }, ...(own && state === 'needs-you' ? mainQuestionLine(d.team, inner) : [])];
   const details = teamDetails(d.team, inner - 2, d.state === 'done' ? 1 : 2);
   lines.push(...details.map(text => ({ left: [['  '], [text, 'name']] as Segment[] })));
   const routes = routesLine(overrides, inner);

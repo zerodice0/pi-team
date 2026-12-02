@@ -16,15 +16,15 @@ const clip = (s: string, n: number) => [...s].length > n ? `${[...s].slice(0, n 
 export function teamToken(team: Team) {
   return clip(`${teamIcon(team)} ${teamTitle(team)}`, 80);
 }
-export function nowToken(d: ReturnType<typeof status>, testsOnly = false) {
-  const people = [...(d.lead ? [d.lead] : []), ...d.rows];
+export function nowToken(d: ReturnType<typeof status> | undefined, testsOnly = false, main?: MainState) {
+  const people = [...(d?.lead ? [d.lead] : []), ...(d?.rows ?? [])];
   const tests = people.filter(p => participantProgress(p));
-  const parts = tests.map(p => `${p.key} ${activity(p, p === d.lead ? d.state : p.state)}`);
+  const parts = tests.map(p => `${p.key} ${activity(p, d && p === d.lead ? d.state : p.state)}`);
   if (testsOnly) {
-    const main = d.team.kind === 'main' ? d.team.mainState : undefined;
     if (main?.phase === 'waiting' || main?.phase === 'done') parts.unshift(mainStateLabel(main));
     return parts.length ? clip(parts.join(' · '), 120) : null;
   }
+  if (!d) return null;
   if (d.state === 'done' && !parts.length) return ['✓ done', diffShort(d.diff)].filter(Boolean).join(' · ');
   if (d.lead?.tool && !tests.some(p => p.key === 'lead')) parts.push(`lead ${activity(d.lead, d.state)}`);
   for (const p of d.rows.filter(p => live.has(p.state) && !tests.includes(p))) parts.push(`${p.key} ${activity(p, p.state)}`);
@@ -39,9 +39,10 @@ export function nowToken(d: ReturnType<typeof status>, testsOnly = false) {
 export function mainHerdrState(pi: ExtensionAPI, notify = (title: string, body: string, sound: 'request' | 'done') => {
   execFile('herdr', ['notification', 'show', title, '--body', body, '--sound', sound], { timeout: 1500 }, () => {});
 }) {
+  const enabled = process.env.HERDR_ENV === '1' && !!process.env.HERDR_PANE_ID && !!process.env.HERDR_SOCKET_PATH;
   let blocked: string | undefined;
   return (state?: MainState, sound = false) => {
-    if (process.env.HERDR_ENV !== '1' || !process.env.HERDR_PANE_ID || !process.env.HERDR_SOCKET_PATH) return;
+    if (!enabled) return;
     const label = state?.phase === 'needs-you' ? state.question.summary : undefined;
     if (blocked !== label) {
       if (blocked !== undefined) pi.events.emit('herdr:blocked', { active: false });
@@ -66,7 +67,7 @@ function request(socketPath: string, method: string, params: object) {
   });
 }
 
-export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undefined)) {
+export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undefined), localState?: () => MainState | undefined) {
   const pane = process.env.HERDR_PANE_ID;
   const socketPath = process.env.HERDR_SOCKET_PATH;
   if (process.env.HERDR_ENV !== '1' || !pane || !socketPath || process.platform === 'win32') return;
@@ -83,11 +84,18 @@ export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undef
     busy = true;
     try {
       const id = typeof team === 'function' ? team() : team.id;
-      const current = id ? getTeam(id) : undefined;
-      if (fixedTeam && !current) return;
-      // Main panes publish their waiting/done state and recent tests, not the worktree team token.
-      const tokens: Record<string, string | null> = fixedTeam && current ? { team: teamToken(current), team_now: nowToken(status(current)) }
-        : { team_now: current ? nowToken(status(current), true) : null };
+      const current = () => { const record = id ? getTeam(id) : undefined; return record && status(record); };
+      let tokens: Record<string, string | null>;
+      if (fixedTeam) {
+        const d = current();
+        if (!d) return;
+        tokens = { team: teamToken(d.team), team_now: nowToken(d) };
+      } else {
+        // Tests come from the registry, but the pane's phase is local even without write ownership.
+        let d: ReturnType<typeof status> | undefined;
+        try { d = current(); } catch { /* The local phase doesn't require registry data. */ }
+        tokens = { team_now: nowToken(d, true, localState?.()) };
+      }
       if (!last && !tokens.team_now && !fixedTeam) return;
       const next = JSON.stringify(tokens);
       if (next === last) return;

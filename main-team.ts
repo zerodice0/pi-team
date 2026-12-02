@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { MainState } from './main-state.ts';
+import type { MainQuestion, MainState } from './main-state.ts';
 import { exec, exists, getLead, getTeam, isLive, locked, members, repoRoot, root, teamDir, teams, writeJson, type Participant, type Team } from './registry.ts';
 
 export function mainTeamId(session: string): string {
@@ -42,8 +42,8 @@ export function refreshMainTeamName(id: string, claim: LeadClaim, sessionName?: 
   return updateMainTeam(id, claim, team => team.sessionName !== sessionName ? { ...team, sessionName } : undefined);
 }
 
-export function writeMainState(id: string, claim: LeadClaim, mainState: MainState) {
-  return updateMainTeam(id, claim, team => ({ ...team, mainState }));
+export function writeMainState(id: string, claim: LeadClaim, mainState?: MainState, mainResumeQuestion?: MainQuestion) {
+  return updateMainTeam(id, claim, team => ({ ...team, mainState, mainResumeQuestion }));
 }
 
 export function processIdentity(pid: number) {
