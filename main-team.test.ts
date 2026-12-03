@@ -21,8 +21,10 @@ const main: Team = { id: 'm-0123456789ab-6789ab', kind: 'main', session, preset:
 const worktree: Team = { ...main, id: 'example', kind: undefined, session: undefined, worktree: '/worktrees/team-example', branch: 'pi-team/example' };
 
 test('main team titles use the alias stored on their own session, not the shared branch', () => {
-  const first = mainRecord(session, process.cwd(), 'claude', 'brown-panda');
-  const second = mainRecord('other-session', first.worktree, 'claude', 'blue-otter');
+  const first = mainRecord(session, process.cwd(), 'claude', { sessionName: 'brown-panda', pane: 'w1:p1', workspace: 'w1' });
+  const second = mainRecord('other-session', first.worktree, 'claude', { sessionName: 'blue-otter' });
+  assert.equal(first.pane, 'w1:p1');
+  assert.equal(first.workspace, 'w1');
   assert.equal(first.worktree, second.worktree);
   assert.notEqual(first.id, second.id);
   assert.equal(JSON.parse(JSON.stringify(first)).sessionName, 'brown-panda');

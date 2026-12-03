@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { visibleWidth, type OverlayOptions, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { status, teamLabel } from './board.ts';
+import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
 import { activity, clip, divider, edge, fg, glyph, headline, live, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, row, routesLine, spin, SPIN_MS, teamDetails, teamHeadingRight, type Info, type Line, type Segment } from './frame.ts';
@@ -125,6 +126,8 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   let timer: NodeJS.Timeout | undefined;
   let visible = false;
   let drag: { x: number; y: number; ox: number; oy: number } | undefined;
+  let focusRequest: AbortController | undefined;
+  const cancelFocus = () => { focusRequest?.abort(); focusRequest = undefined; };
   const saved = readJson<Position>(positionFile);
   // Version 1 stored offsetY relative to the old 11-row top margin.
   const savedY = saved ? saved.v === 2 ? saved.offsetY : saved.offsetY + DEFAULT_Y : DEFAULT_Y;
@@ -199,6 +202,17 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
       terminalSize = tui.terminal;
       close = () => done();
       const blank: Line = { left: [] };
+      const herdr = herdrEnvironment();
+      const teamRows = new Map<number, Team>();
+      const jump = async (team: Team) => {
+        if (!herdr || !visible || focusRequest) return;
+        const request = focusRequest = new AbortController();
+        try {
+          const found = await focusTeamPane(herdr, team, ownTeam(team, { team: current, session }), request.signal);
+          if (!found && !request.signal.aborted) ctx.ui.notify(`pi-team: no Herdr pane found for ${team.id}`, 'warning');
+        } finally { if (focusRequest === request) focusRequest = undefined; }
+      };
+      const clicks = teamPaneClicks(team => void jump(team));
       return {
         render(width: number) {
           drawnWidth = width;
@@ -217,17 +231,23 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
           // Teams come first, but keep the subagents' rule and header line in view.
           const teamRoom = subs.length && blocks.length && room > MIN_BODY + 2 ? room - 2 : room;
           const body: (Line | 'rule')[] = [];
+          teamRows.clear();
+          const addBlock = (lines: Line[], i: number) => {
+            const team = herdr && !loadError ? data[i]?.team : undefined;
+            if (team) lines.forEach((_, j) => teamRows.set(body.length + j + 2, team));
+            body.push(...lines);
+          };
           for (const [i, block] of blocks.entries()) {
             const need = block.length + (i ? 1 : 0);
             if (body.length + need > teamRoom) {
               const left = blocks.length - i;
               // A first team taller than the room is cut rather than dropped.
-              if (i === 0) body.push(...block.slice(0, teamRoom - 1));
+              if (i === 0) addBlock(block.slice(0, teamRoom - 1), i);
               if (body.length < teamRoom) body.push({ left: [['  '], [i === 0 ? '… more in /team board' : `+${left} more team${left === 1 ? '' : 's'} · /team board`, 'label']] });
               break;
             }
             if (i) body.push('rule');
-            body.push(...block);
+            addBlock(block, i);
           }
           if (subs.length) {
             const rule = body.length ? 1 : 0;
@@ -257,7 +277,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
             drag = { x: event.screenX, y: event.screenY, ox: clampX(options.offsetX ?? 0, tui.terminal.columns), oy: clampY(options.offsetY ?? DEFAULT_Y, tui.terminal.rows) };
             return { capture: true };
           }
-          if (!drag) return undefined;
+          if (!drag) return herdr ? clicks(event, event.x > 0 && event.x < event.width - 1 ? teamRows.get(event.y) : undefined) : undefined;
           if (event.type === 'drag' || event.type === 'move') {
             options.offsetX = clampX(drag.ox + event.screenX - drag.x, tui.terminal.columns);
             options.offsetY = clampY(drag.oy + event.screenY - drag.y, tui.terminal.rows);
@@ -279,7 +299,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
     let ticks = 0;
     timer = setInterval(() => { if (++ticks % (REFRESH_MS / SPIN_MS) === 0) load(); else check(); }, SPIN_MS).unref();
   };
-  const hide = () => { visible = false; clearInterval(timer); timer = undefined; feed.stop(); handle?.setHidden(true); rerender?.(); };
+  const hide = () => { visible = false; cancelFocus(); clearInterval(timer); timer = undefined; feed.stop(); handle?.setHidden(true); rerender?.(); };
   const toggle = (ctx: ExtensionContext) => visible ? hide() : show(ctx);
   // ctrl+shift+t needs a terminal that reports modified keys; alt+t works everywhere.
   for (const key of ['ctrl+shift+t', 'alt+t'] as const) {
@@ -288,7 +308,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   // Contexts from event handlers share the ui object other extensions call; see quietAsyncWidget.
   let eventCtx: ExtensionContext | undefined;
   pi.on('session_start', (_e, ctx) => { eventCtx = ctx; });
-  pi.on('session_shutdown', () => { eventCtx = undefined; clearInterval(timer); timer = undefined; visible = false; feed.stop(); close?.(); });
+  pi.on('session_shutdown', () => { eventCtx = undefined; clearInterval(timer); timer = undefined; visible = false; cancelFocus(); feed.stop(); close?.(); });
   return {
     toggle,
     command(args: string, ctx: ExtensionContext) {

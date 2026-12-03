@@ -10,6 +10,7 @@ import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
 import { mainLeadLive } from './main-team.ts';
+import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { subagentFeed } from './subagents.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 
@@ -227,7 +228,22 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
   let note: [string, Tone] | undefined;
   const target = (id: string) => own && sender?.key === 'lead' && sender.team === id ? 'you' : sender && sender.key !== 'lead' && sender.team === id ? 'lead' : `lead@${id}`;
   const canReply = (d: Info) => d.team.kind !== 'main' || (!thisSession(d) && (!sender || sender.key === 'lead' || sender.team === d.team.id));
+  const herdr = herdrEnvironment();
+  const closing = new AbortController();
   await ctx.ui.custom<void>((tui, _theme, _keys, done) => {
+    let focusing = false;
+    let teamRows: (Team | undefined)[] = [];
+    const jump = async (team: Team) => {
+      if (!herdr || focusing) return;
+      focusing = true;
+      const found = await focusTeamPane(herdr, team, ownTeam(team, viewer), closing.signal);
+      focusing = false;
+      if (closing.signal.aborted) return;
+      if (found) { done(); return; }
+      note = [`pi-team: no Herdr pane found for ${team.id}`, 'warn'];
+      tui.requestRender();
+    };
+    const clicks = teamPaneClicks(team => void jump(team));
     const editor = new Editor(tui, {
       borderColor: text => fg('title', text),
       selectList: { selectedPrefix: t => fg('title', t), selectedText: t => fg('title', t), description: t => fg('label', t), scrollInfo: t => fg('label', t), noMatch: t => fg('warn', t) },
@@ -286,6 +302,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         room = Math.max(3, height - 4 - header.length - (refreshError ? 1 : 0) - compose.length);
         let body: Line[];
         let begin = 0;
+        teamRows = [];
         const noTeams: Line = { left: [['  '], [!inRepo && !all ? 'This folder is not a Git repository' : hidden && !all ? 'No teams in this repository' : 'No teams yet', 'name', true]] };
         if (!d) body = [noTeams, { left: [['  '], [hidden && !all ? `a shows ${count(hidden, 'team')} in other repositories` : '/team start [preset or alias] -- <goal>', 'label']] }];
         else if (view === 0) {
@@ -296,6 +313,10 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           const bottom = top + cards[selected].length;
           begin = Math.max(0, Math.min(top, Math.max(bottom - room, Math.min(offset, top))));
           offset = begin;
+          if (herdr && !composing) {
+            const teams = cards.flatMap((lines, i) => [...(i ? [undefined] : []), ...lines.map(() => data[i].team)]);
+            teamRows = [undefined, undefined, ...teams.slice(begin, begin + room)];
+          }
         } else {
           const label = mailLabeler(d.events, data.map(t => t.team));
           if (view === 1) body = roster(d, inner, label);
@@ -315,7 +336,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         const key = (k: string, what: string) => `${fg('name', k)} ${fg('label', what)}`;
         const keys = composing
           ? ` ${[key('enter', 'send'), key('shift+enter', 'new line'), key('pgup/pgdn', 'scroll'), key('esc', 'cancel')].join(fg('dim', '  '))} `
-          : ` ${[view === 0 ? key('↑↓', 'select') : key('↑↓', 'scroll'), view === 0 ? key('enter', 'open') : key('←→', 'team'), key('tab', 'view'), ...(d && canReply(d) ? [key('s', 'reply')] : []), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
+          : ` ${[view === 0 ? key('↑↓', 'select') : key('↑↓', 'scroll'), view === 0 ? key('enter', herdr ? 'focus pane' : 'open') : key('←→', 'team'), key('tab', 'view'), ...(d && canReply(d) ? [key('s', 'reply')] : []), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
         return [
           edge(width, ['╭', '╮'], ` ${fg('title', 'pi-team board', true)}${hidden ? fg('label', all ? ' · all repositories' : inRepo ? ' · this repository' : ' · no repository') : ''} `, ` ${tabs} `),
           row(blank, width),
@@ -326,6 +347,10 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           edge(width, ['╰', '╯'], keys, scroll),
         ];
       },
+      handleMouse(event: TuiMouseEvent) {
+        if (!herdr || view !== 0 || composing) return undefined;
+        return clicks(event, event.x > 0 && event.x < event.width - 1 ? teamRows[event.y] : undefined);
+      },
       handleInput(key: string) {
         if (composing) {
           if (matchesKey(key, 'escape')) { composing = undefined; editor.setText(''); focus(); }
@@ -335,7 +360,8 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           tui.requestRender();
           return;
         }
-        if (matchesKey(key, 'escape')) { done(undefined); return; }
+        if (matchesKey(key, 'escape')) { closing.abort(); done(); return; }
+        if (focusing) return;
         const d = data[selected];
         if (key === 's') {
           if (d && canReply(d)) { composing = d.team.id; note = undefined; focus(); tui.requestRender(); }
@@ -350,7 +376,10 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         }
         if (matchesKey(key, 'tab')) { view = (view + 1) % views.length; offset = 0; }
         else if (matchesKey(key, 'shift+tab')) { view = (view + views.length - 1) % views.length; offset = 0; }
-        else if (matchesKey(key, 'enter') && view === 0 && data.length) { view = 1; offset = 0; }
+        else if (matchesKey(key, 'enter') && view === 0 && d) {
+          if (herdr) { void jump(d.team); return; }
+          view = 1; offset = 0;
+        }
         else if (matchesKey(key, 'left') && view) move(selected - 1);
         else if (matchesKey(key, 'right') && view) move(selected + 1);
         else if (matchesKey(key, 'up')) { if (view === 0) selected = Math.max(0, selected - 1); else offset = Math.max(0, offset - 1); }
@@ -363,6 +392,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
       invalidate() { editor.invalidate(); },
     };
   }, { overlay: true, overlayOptions: { width: '94%', minWidth: 60, anchor: 'center' } }).finally(() => {
+    closing.abort();
     clearInterval(timer);
   });
 }

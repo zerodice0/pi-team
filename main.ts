@@ -5,12 +5,13 @@ import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
 import { clipText, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamDir, teamTitle, writeJson, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
-import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamName, writeMainState } from './main-team.ts';
+import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamPane, writeMainState, type MainPane } from './main-team.ts';
 import { mainState, optionLetter, type MainQuestion, type MainState } from './main-state.ts';
 import { mainHerdrState } from './herdr-status.ts';
 import { oneLine } from './frame.ts';
 import { maskSecrets } from './step.ts';
-import { paneAlias } from './requests.ts';
+import { lookupMainPane } from './requests.ts';
+import { herdrEnvironment } from './herdr-focus.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
@@ -121,7 +122,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
       (shared[RELOAD] ??= new Map()).set(key, { background: new Map(background), question, usedMembers, count });
     }
     clearStateRecord(question);
-    paneName = undefined; stopState(); unregister(); setPreset(); mailMode(false);
+    paneLocation = undefined; stopState(); unregister(); setPreset(); mailMode(false);
     launching.clear(); background.clear();
   });
   const lead = participant(pi, undefined, () => 'orchestrator', true, undefined, refresh);
@@ -133,7 +134,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     preset = next;
     setMainDisplaySession(next ? key : undefined);
   };
-  let paneName: { ready: boolean; value?: string } | undefined;
+  let paneLocation: { ready: boolean; value: MainPane } | undefined;
   const launching = new Map<string, LaunchReservation>();
   const background = new Map<string, LaunchReservation>();
   const herdr = mainHerdrState(pi);
@@ -263,12 +264,12 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   function activate(presets: Presets, name: string, ctx: ExtensionContext, restoring = false, reload?: MainReload) {
     register(presets, name);
     try {
-      const team = mainRecord(key, ctx.cwd, name, paneName?.value);
+      const team = mainRecord(key, ctx.cwd, name, paneLocation?.value);
       lead.start(ctx, team, () => {
         const existing = getTeam(team.id);
         if (existing && (existing.kind !== 'main' || existing.session !== key)) throw new Error(`Team ID ${team.id} is already in use.`);
         writeJson(join(teamDir(team.id), 'team.json'), {
-          ...team, sessionName: paneName?.ready ? team.sessionName : existing?.sessionName,
+          ...team, sessionName: paneLocation?.ready ? team.sessionName : existing?.sessionName,
           createdAt: existing?.createdAt ?? team.createdAt, mainState: existing?.mainState,
           mainResumeQuestion: existing?.mainResumeQuestion,
         });
@@ -341,16 +342,17 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     const reload = event.reason === 'reload' ? shared[RELOAD]?.get(key) : undefined;
     shared[RELOAD]?.delete(key);
     process.env.PI_TEAM_MAIN_KEY = key;
-    const lookup: NonNullable<typeof paneName> = { ready: false };
-    paneName = lookup;
-    // Start the bounded query once, but don't wait for Herdr before restoring or drawing the team.
-    void paneAlias().then(value => {
-      if (paneName !== lookup) return;
+    const herdr = herdrEnvironment();
+    const lookup: NonNullable<typeof paneLocation> = { ready: false, value: { pane: herdr?.pane, workspace: herdr?.workspace } };
+    paneLocation = lookup;
+    // Record the pane immediately; the alias and workspace lookup must not delay startup.
+    void lookupMainPane(lookup.value).then(value => {
+      if (paneLocation !== lookup) return;
       lookup.value = value;
       lookup.ready = true;
       const id = owner()?.team;
       const claim = lead.row();
-      if (id && claim && refreshMainTeamName(id, claim, value)) refresh();
+      if (id && claim && refreshMainTeamPane(id, claim, value)) refresh();
     }).catch(() => { /* A display name must not prevent main mode from starting. */ });
     pruneOverrides();
     let saved: string | null | undefined;

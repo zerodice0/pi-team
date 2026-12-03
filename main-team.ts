@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { MainQuestion, MainState } from './main-state.ts';
@@ -18,9 +19,10 @@ export function findMainTeam(session?: string) {
   return team?.kind === 'main' && team.session === session ? team : undefined;
 }
 
-export function mainRecord(session: string, cwd: string, preset: string, sessionName?: string): Team {
+export type MainPane = Pick<Team, 'pane' | 'workspace' | 'sessionName'>;
+export function mainRecord(session: string, cwd: string, preset: string, location: MainPane = {}): Team {
   const worktree = realpathSync(cwd);
-  return { id: mainTeamId(session), kind: 'main', session, sessionName, preset, worktree, repo: repoRoot(worktree) ?? worktree,
+  return { id: mainTeamId(session), kind: 'main', session, ...location, preset, worktree, repo: repoRoot(worktree) ?? worktree,
     branch: '', base: '', baseCommit: '', goal: '', createdAt: Date.now() };
 }
 
@@ -38,8 +40,9 @@ function updateMainTeam(id: string, claim: LeadClaim, change: (team: Team) => Te
   }, 3);
 }
 
-export function refreshMainTeamName(id: string, claim: LeadClaim, sessionName?: string) {
-  return updateMainTeam(id, claim, team => team.sessionName !== sessionName ? { ...team, sessionName } : undefined);
+export function refreshMainTeamPane(id: string, claim: LeadClaim, { sessionName, pane, workspace }: MainPane) {
+  return updateMainTeam(id, claim, team => team.sessionName !== sessionName || team.pane !== pane || team.workspace !== workspace
+    ? { ...team, sessionName, pane, workspace } : undefined);
 }
 
 export function writeMainState(id: string, claim: LeadClaim, mainState?: MainState, mainResumeQuestion?: MainQuestion) {
@@ -57,8 +60,11 @@ export function processIdentity(pid: number) {
       if (start && boot) return `${boot}:${start}`;
     } catch { /* Use ps if procfs is unavailable. */ }
   }
-  try { return exec('ps', ['-p', String(pid), '-o', 'lstart='], process.cwd()) || undefined; }
-  catch { return undefined; }
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 150, killSignal: 'SIGKILL',
+    }).trim() || undefined;
+  } catch { return undefined; }
 }
 
 export function mainLeadLive(lead: Participant | undefined, session?: string) {

@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { readdirSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { mkdir, readJson, repoRoot, root, writeJson } from './registry.ts';
+import type { MainPane } from './main-team.ts';
 
 // Confirmation dialogs name the session that asks. With several panes open, a dialog in the main
 // session was taken for a request from the lead, whose pane had just said "close the team from the
@@ -15,18 +16,20 @@ function paneCommand() {
   return { file: process.env.HERDR_BIN_PATH || 'herdr', args: ['pane', 'get', pane] };
 }
 const paneOptions = { encoding: 'utf8', timeout: 1500 } as const;
-const paneInfo = (out: string) => (JSON.parse(out) as { result?: { pane?: { tokens?: { alias?: unknown }; label?: unknown } } }).result?.pane;
+const paneInfo = (out: string) => (JSON.parse(out) as { result?: { pane?: { tokens?: { alias?: unknown }; label?: unknown; workspace_id?: unknown } } }).result?.pane;
 const nonempty = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
 const execPane = promisify(execFile);
 
 // Main teams want the alias token, not the pane label, and do not wait for Herdr during startup.
-export async function paneAlias() {
+export async function lookupMainPane(location: MainPane): Promise<MainPane> {
   const command = paneCommand();
-  if (!command) return undefined;
+  if (!command) return location;
   try {
     const { stdout } = await execPane(command.file, command.args, paneOptions);
-    return nonempty(paneInfo(stdout)?.tokens?.alias);
-  } catch { return undefined; }
+    const pane = paneInfo(stdout);
+    return { ...location, sessionName: nonempty(pane?.tokens?.alias),
+      workspace: location.pane ? nonempty(pane?.workspace_id) ?? location.workspace : undefined };
+  } catch { return location; }
 }
 function askerPaneName() {
   const command = paneCommand();

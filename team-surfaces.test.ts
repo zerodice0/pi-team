@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout } from 'node:timers/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { visibleWidth } from '@earendil-works/pi-tui';
+import { visibleWidth, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import type { MainState } from './main-state.ts';
 import { after, test, type TestContext } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
@@ -24,8 +25,9 @@ const { headline, row } = await import('./frame.ts');
 const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
-const { status, widget } = await import('./board.ts');
-const { teamLines } = await import('./panel.ts');
+const { board, status, widget } = await import('./board.ts');
+const { teamLines, teamPanel } = await import('./panel.ts');
+const { focusTeamPane, herdrEnvironment } = await import('./herdr-focus.ts');
 
 function checkout(name: string) {
   const cwd = join(temp, name);
@@ -44,7 +46,8 @@ function lead(team: Team, overrides: Partial<Participant> = {}) {
     sessionId: team.session, processIdentity: processIdentity(process.pid), at: Date.now(), state: 'idle', tokens: 0, sideEffects: false, ...overrides });
 }
 function herdrEnv(t: TestContext, env: Record<string, string | undefined> = {}) {
-  const next = { HERDR_ENV: '1', HERDR_PANE_ID: 'test-pane', HERDR_SOCKET_PATH: join(temp, 'herdr.sock'), ...env };
+  const next = { HERDR_ENV: '1', HERDR_PANE_ID: 'test-pane', HERDR_SOCKET_PATH: join(temp, 'herdr.sock'),
+    HERDR_WORKSPACE_ID: undefined, HERDR_BIN_PATH: join(fakeBin, 'herdr'), ...env };
   for (const [key, value] of Object.entries(next)) {
     const set = (value?: string) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; };
     const previous = process.env[key];
@@ -54,7 +57,9 @@ function herdrEnv(t: TestContext, env: Record<string, string | undefined> = {}) 
 }
 const fakeBin = join(temp, 'bin');
 mkdirSync(fakeBin);
-writeFileSync(join(fakeBin, 'herdr'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+writeFileSync(join(fakeBin, 'herdr'), `#!/bin/sh
+printf '%s\\n' '{"result":{"pane":{"workspace_id":"test-workspace","tokens":{"alias":"test-alias"}}}}'
+`, { mode: 0o700 });
 function member(team: Team, state: Participant['state'] = 'done') {
   writeJson(join(teamDir(team.id), 'members', 'task-1.json'), { key: 'task-1', role: 'task', pid: process.pid,
     sessionId: 'member', at: Date.now(), state, tokens: 0, sideEffects: true });
@@ -220,7 +225,9 @@ test('main mode persists waiting and done, delivers questions even with a busy r
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   assert.equal(tools.has('team_ask'), false);
   await emit('session_start', { reason: 'startup' });
-  await setImmediate();
+  assert.equal(team().pane, 'test-pane');
+  await until(() => team().workspace === 'test-workspace');
+  assert.equal(team().sessionName, 'test-alias');
   assert.ok(active().includes('team_ask'));
   assert.deepEqual(state(), { phase: 'done' });
   setIdle(false);
@@ -379,4 +386,200 @@ test('the widget shows the shared main state label and clears when main mode is 
   setMainDisplaySession(undefined);
   refresh();
   assert.equal(line(), undefined);
+});
+
+async function focusServer(t: TestContext) {
+  const panes = new Map<string, { shell?: number; foreground?: number }>();
+  const calls: [string, string?][] = [];
+  const server = createServer(socket => {
+    let buffer = '';
+    socket.setEncoding('utf8');
+    socket.on('data', chunk => {
+      buffer += chunk;
+      if (!buffer.includes('\n')) return;
+      const { id, method, params } = JSON.parse(buffer) as { id: string; method: string; params: { pane_id?: string } };
+      const pane = params.pane_id;
+      calls.push([method, pane]);
+      let result;
+      if (method === 'pane.list') result = { panes: [...panes.keys()].map(pane_id => ({ pane_id })) };
+      if (method === 'pane.process_info' && pane && panes.has(pane)) {
+        const { shell, foreground } = panes.get(pane)!;
+        result = { process_info: { pane_id: pane, shell_pid: shell, foreground_processes: foreground ? [{ pid: foreground }] : [] } };
+      }
+      if (method === 'pane.focus' && pane && panes.has(pane)) result = { pane: { pane_id: pane, focused: true } };
+      socket.end(`${JSON.stringify({ id, result, error: result ? undefined : { code: 'not_found' } })}\n`);
+    });
+  });
+  // The Unix socket path length is limited; keep its name short and unique per test.
+  const path = join(temp, `${Math.random().toString(36).slice(2)}.sock`);
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(path, resolve); });
+  t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  herdrEnv(t, { HERDR_SOCKET_PATH: path });
+  return { panes, calls, focused: () => calls.filter(([method]) => method === 'pane.focus').map(([, pane]) => pane) };
+}
+
+function overlay(cwd: string, session = 'viewer') {
+  type Component = { render(width: number): string[]; handleInput?(key: string): void; handleMouse?(event: TuiMouseEvent): unknown };
+  let component: Component;
+  let close: () => void;
+  let closed = false;
+  const notices: string[] = [];
+  const ctx = {
+    cwd, hasUI: true, sessionManager: { getSessionId: () => session },
+    ui: {
+      setWidget() {}, notify(message: string) { notices.push(message); },
+      custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component,
+        options?: { onHandle?: (handle: unknown) => void }) {
+        return new Promise<void>(resolve => {
+          close = () => { closed = true; resolve(); };
+          component = factory({ terminal: { columns: 120, rows: 32 }, requestRender() {} }, undefined, undefined, close);
+          options?.onHandle?.({ setHidden() {} });
+        });
+      },
+    },
+  } as unknown as ExtensionContext;
+  return { ctx, notices, closed: () => closed, close: () => close(),
+    render: (width = 110) => component.render(width).map(stripVTControlCharacters),
+    key: (key: string) => component.handleInput?.(key),
+    mouse: (type: TuiMouseEvent['type'], y: number, x = 8, button: TuiMouseEvent['button'] = 'left') =>
+      component.handleMouse?.({ type, button, x, y, screenX: x, screenY: y, width: 60, height: 26, shift: false, alt: false, ctrl: false }),
+  };
+}
+async function until(check: () => boolean) {
+  for (let i = 0; i < 100 && !check(); i++) await setTimeout(10);
+  assert.ok(check(), 'expected state was not reached');
+}
+
+test('Herdr focus verifies the stored pane, falls back by live PID and does not focus an unverified pane', async t => {
+  const { panes, calls, focused } = await focusServer(t);
+  const cwd = checkout('resolve-pane');
+  const team = { ...fixture('resolve-pane', cwd), pane: 'w1:p1', workspace: 'w1' };
+  lead(team);
+  const herdr = herdrEnvironment()!;
+  const signal = new AbortController().signal;
+  panes.set('w1:p1', { shell: process.pid });
+  assert.equal(await focusTeamPane(herdr, team, false, signal), true);
+  assert.deepEqual(calls.splice(0), [['pane.process_info', 'w1:p1'], ['pane.focus', 'w1:p1']]);
+
+  panes.set('w1:p1', { shell: process.pid + 1 });
+  panes.set('w2:p3', { foreground: process.pid });
+  assert.equal(await focusTeamPane(herdr, team, false, signal), true);
+  assert.deepEqual(focused(), ['w2:p3']);
+  assert.ok(calls.some(([method]) => method === 'pane.list'));
+  assert.equal(await focusTeamPane(herdr, { ...team, pane: undefined }, false, signal), true);
+  assert.deepEqual(focused(), ['w2:p3', 'w2:p3']);
+
+  calls.length = 0;
+  panes.delete('w2:p3');
+  assert.equal(await focusTeamPane(herdr, team, false, signal), false);
+  assert.deepEqual(focused(), []);
+  calls.length = 0;
+  assert.equal(await focusTeamPane(herdr, team, true, signal), true);
+  lead(team, { state: 'stopped' });
+  assert.equal(await focusTeamPane(herdr, team, false, signal), false);
+  assert.deepEqual(calls, []);
+  assert.equal(herdrEnvironment(process.env, 'win32'), undefined);
+});
+
+test('the Herdr board routes Enter and motionless card clicks; Tab still opens details', async t => {
+  const { panes, focused } = await focusServer(t);
+  const cwd = checkout('board-jump');
+  const first = { ...fixture('board-jump-a', cwd), pane: 'w1:p2' };
+  const second = { ...fixture('board-jump-b', cwd, 'other-main'), pane: 'old-pane' };
+  for (const team of [first, second]) {
+    writeJson(join(teamDir(team.id), 'team.json'), team);
+    lead(team);
+  }
+  member(second, 'working');
+  panes.set('w1:p2', { shell: process.pid });
+  let u = overlay(cwd);
+  let running = board(u.ctx);
+  assert.match(u.render().at(-1)!, /enter focus pane/);
+  u.key('\t');
+  assert.doesNotMatch(u.render().at(-1)!, /enter focus pane/);
+  u.key('\r');
+  assert.deepEqual(focused(), []);
+  u.key('\x1b[Z');
+  u.render();
+  u.key('\r');
+  await running;
+  assert.deepEqual(focused(), ['w1:p2']);
+
+  panes.set('w1:p2', { shell: process.pid + 1 });
+  panes.set('w2:p1', { foreground: process.pid });
+  u = overlay(cwd);
+  running = board(u.ctx);
+  const row = u.render().findIndex(line => line.includes('board-jump-b'));
+  assert.ok(row > 2);
+  u.mouse('press', row - 1);
+  u.mouse('release', row - 1);
+  u.mouse('click', row - 1);
+  assert.deepEqual(focused(), ['w1:p2']);
+  u.mouse('press', row);
+  u.mouse('release', row);
+  u.mouse('click', row);
+  await running;
+  assert.deepEqual(focused(), ['w1:p2', 'w2:p1']);
+});
+
+test('outside Herdr the board keeps Enter for details and ignores card clicks', async t => {
+  herdrEnv(t, { HERDR_SOCKET_PATH: undefined });
+  const cwd = checkout('board-outside');
+  fixture('board-outside', cwd);
+  const u = overlay(cwd);
+  const running = board(u.ctx);
+  assert.match(u.render().at(-1)!, /enter open/);
+  for (const event of ['press', 'release', 'click'] as const) assert.equal(u.mouse(event, 2), undefined);
+  assert.match(u.render().at(-1)!, /enter open/);
+  u.key('\r');
+  assert.doesNotMatch(u.render().at(-1)!, /enter open/);
+  assert.equal(u.closed(), false);
+  u.key('\x1b');
+  await running;
+});
+
+test('a failed Herdr jump keeps the board open with a notice; own-team Enter just closes it', async t => {
+  const { focused } = await focusServer(t);
+  const cwd = checkout('board-missing');
+  const team = fixture('board-missing', cwd);
+  const u = overlay(cwd);
+  const running = board(u.ctx);
+  u.key('\r');
+  await until(() => u.render().some(line => line.includes('pi-team: no Herdr pane found for board-missing')));
+  assert.equal(u.closed(), false);
+  u.close();
+  await running;
+  const own = overlay(cwd);
+  const self = board(own.ctx, undefined, { team: team.id, key: 'lead' });
+  own.key('\r');
+  await self;
+  assert.deepEqual(focused(), []);
+});
+
+test('Herdr panel title drags and card drags do not focus; a card click does', async t => {
+  const { panes, focused } = await focusServer(t);
+  const cwd = checkout('panel-jump');
+  const team = { ...fixture('panel-jump', cwd), pane: 'w2:p1' };
+  writeJson(join(teamDir(team.id), 'team.json'), team);
+  lead(team);
+  panes.set('w2:p1', { foreground: process.pid });
+  const u = overlay(cwd);
+  const pi = { on() {}, registerShortcut() {}, events: { on: () => () => {}, emit: () => {} } } as unknown as ExtensionAPI;
+  const panel = teamPanel(pi);
+  panel.command('on', u.ctx);
+  t.after(() => { panel.command('off', u.ctx); u.close(); });
+  const row = u.render(60).findIndex(line => line.includes('panel-jump'));
+  assert.ok(row >= 2);
+  assert.deepEqual(u.mouse('press', 0), { capture: true });
+  assert.deepEqual(u.mouse('drag', row, 6), { handled: true, capture: true, render: true });
+  u.mouse('release', row, 6);
+  u.mouse('press', row);
+  u.mouse('drag', row + 1);
+  u.mouse('drag', row);
+  u.mouse('release', row);
+  u.mouse('click', row);
+  assert.deepEqual(focused(), []);
+  for (const event of ['press', 'release', 'click'] as const) u.mouse(event, row);
+  await until(() => focused().length === 1);
+  assert.deepEqual(focused(), ['w2:p1']);
 });
