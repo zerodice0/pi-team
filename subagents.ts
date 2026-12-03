@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { readFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Participant } from './registry.ts';
 import { ago } from './disk.ts';
@@ -20,15 +20,16 @@ export function launchGroups(input: Launch) {
     ...array(input.chain ?? input.options?.chain).map(step => step.parallel ? array(step.parallel) : [step]),
   ];
 }
-export function outputBinding(parent: Launch, child = parent) {
-  // A workflow output path also enables default output paths for children without overrides.
-  // pi-subagents treats the provider placeholder string "null" as omitted.
-  const output = [child.output, child.options?.output, parent.output, parent.options?.output]
-    .find(value => value !== undefined && value !== 'null');
-  return output === true || (typeof output === 'string' && output !== 'false' && output.length > 0);
+export function resolveLaunchOutput(input: Launch, cwd: string) {
+  // Structured tasks and chain take one output on the enclosing call, not on individual steps.
+  // pi-subagents derives their child paths from this aggregate path.
+  for (const args of [input, input.options]) {
+    const output = args?.output;
+    if (args && typeof output === 'string' && output && !['null', 'true', 'false'].includes(output) && !isAbsolute(output)) {
+      args.output = resolve(cwd, output);
+    }
+  }
 }
-export const outputBlock = (role: string) => ({ block: true,
-  reason: `${role} has no write or edit tool and cannot write files. Omit output; the report comes back in the result, and you can save it yourself.` });
 
 // This session's background subagents for the side panel, read through pi-subagents' in-process RPC
 // (docs/extension-api.md, "Refresh a host view without polling"): one `status` read when the panel

@@ -192,7 +192,7 @@
             "android-cli",
             "herdr-agent-messenger"
           ],
-          "prompt": "Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted; release it when done."
+          "prompt": "Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted. When done, run `device release <kind> <device>` for that claim; never use a bare release."
         },
         "game-dev": {
           "models": [
@@ -251,7 +251,7 @@
             "playwright",
             "herdr-agent-messenger"
           ],
-          "prompt": "Run the browser headless with ~/.agents/skills/playwright/scripts/playwright_cli.sh (the $CODEX_HOME path in the skill does not apply here) and always open with --browser chromium; never use --headed. Keep snapshots and screenshots under artifacts/ in the team worktree, close the browser when done, and do not modify product source. Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted; release it when done."
+          "prompt": "Run the browser headless with ~/.agents/skills/playwright/scripts/playwright_cli.sh (the $CODEX_HOME path in the skill does not apply here) and always open with --browser chromium; never use --headed. Keep snapshots and screenshots under artifacts/ in the team worktree, close the browser when done, and do not modify product source. Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted. When done, run `device release <kind> <device>` for that claim; never use a bare release."
         },
         "tech-writer": {
           "models": [

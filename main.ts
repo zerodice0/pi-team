@@ -18,7 +18,7 @@ import type { RouteTarget } from './routing.ts';
 import { addedConditions, attentionGuide, routingGuide } from './lifecycle.ts';
 import { repoSkills } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { launchGroups, outputBinding, outputBlock, runHasSession, type Launch } from './subagents.ts';
+import { launchGroups, resolveLaunchOutput, runHasSession, type Launch } from './subagents.ts';
 
 // Main mode: the main session runs on a preset's orchestrator as a fixed physical model (so the
 // thinking level, cache warming and cache stay as usual) and can delegate to that preset's roles
@@ -248,7 +248,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     working = false; usedMembers = false; count = 0;
     if (askRegistered || roleSkills) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool && name !== roleSkillsTool));
   };
-  const active = new Map<string, Registration & { canWrite: boolean }>();
+  const active = new Map<string, Registration>();
   const unregister = () => { for (const r of active.values()) r.dispose(); active.clear(); roles = []; };
   const register = (presets: Presets, name: string) => {
     unregister();
@@ -263,8 +263,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         pi.events.emit('pi-subagents:runtime-agent-register:v1', request);
         if (!request.result) throw new Error('pi-team main mode requires the pi-subagents 0.90 runtime agent API.');
         if (!request.result.ok) throw request.result.error;
-        const registration = request.result.registration;
-        active.set(role, { dispose: () => registration.dispose(), canWrite: definition.tools.some(t => t === 'write' || t === 'edit') });
+        active.set(role, request.result.registration);
         roles.push(role);
       }
     } catch (e) { unregister(); throw e; }
@@ -419,7 +418,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
       'Do not pass model. Give each member a complete brief (goal, background, scope it may change, done-when checks, what to report); it cannot see this conversation. It does have this repository\'s AGENTS.md and the user\'s global rules in its own prompt, so do not copy those; and it must read a fitting skill, or say why none fits, before its first command or edit.',
     ].filter(Boolean).join('\n\n');
   });
-  pi.on('tool_call', event => {
+  pi.on('tool_call', (event, ctx) => {
     if (event.toolName !== 'subagent') return;
     const input = event.input as Launch;
     const groups = launchGroups(input);
@@ -434,7 +433,6 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
       for (const call of group) {
         const role = roles.find(r => mainAgentName(r) === call?.agent);
         if (!role) continue;
-        if (active.get(role)?.canWrite === false && outputBinding(input, call)) return outputBlock(role);
         if (call.model !== undefined || call.options?.model !== undefined || input.options?.model !== undefined) {
           return { block: true, reason: 'Let the team role virtual model choose the physical model; do not pass model.' };
         }
@@ -451,6 +449,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
       const running = occupiedSlots(role, rows, [...launching.values(), ...pending]);
       if (running + n > max) return { block: true, reason: `${role}: ${running} running or starting, limit ${max}; cannot start ${n} more. Wait for a member to finish or choose a different role.` };
     }
+    resolveLaunchOutput(input, ctx.cwd);
     launching.set(event.toolCallId, { counts });
   });
   pi.on('tool_result', event => {

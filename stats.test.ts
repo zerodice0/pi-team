@@ -126,7 +126,8 @@ test('the retrospective counts lead coordination separately, including legacy HA
 test('review and scout reports can provide the required content in another order and format', () => {
   const review = `**Verification:** Read widget.ts:18–45 using review-skill; no tests executed.
 ## P0–P2 Findings
-- P1: widget.ts:31 returns before validating the selection.
+### P1: Unchecked selection
+widget.ts:31 returns before validating the selection.
 Artifact paths: none
 ### Verdict
 Request changes.
@@ -149,8 +150,10 @@ test('an empty section or a path citation alone does not provide required report
   const report = `## Verdict
 Request changes.
 ## Checks
+## Context
+Looked at the widget selection flow.
 ## Findings (P0–P2)
-P1: widget.ts:31 has an unchecked branch.
+### P1: widget.ts:31 has an unchecked branch.
 ## Files inspected
 widget.ts:18–45
 \`\`\`md
@@ -162,16 +165,16 @@ fake report section
   assert.doesNotMatch(retroReport('retro-fixture', [recordedRun('scout-1', 'scout', { report: short })]), /no report/);
 });
 
-test('the scout re-spawn signal needs at least half the union of read paths, and ignores revivals', () => {
-  const a = recordedRun('scout-1', 'scout', { readPaths: ['a', 'a', 'b', 'c'] });
-  const disjoint = recordedRun('scout-2', 'scout', { readPaths: ['d', 'e'] });
+test('the scout re-spawn signal needs at least half the smaller read set, and ignores revivals', () => {
+  const a = recordedRun('scout-1', 'scout', { readPaths: ['a', 'a', 'b', 'c', 'd', 'e', 'f'] });
+  const disjoint = recordedRun('scout-2', 'scout', { readPaths: ['x', 'y'] });
   const below = recordedRun('scout-3', 'scout', { readPaths: ['a', 'g', 'h'] });
-  const half = recordedRun('scout-4', 'scout', { readPaths: ['a', 'b', 'f'] });
+  const half = recordedRun('scout-4', 'scout', { readPaths: ['b', 'b', 'z'] });
   const resumed = recordedRun('scout-5', 'scout', { resumed: true, readPaths: ['a', 'b', 'c'] });
   const old = recordedRun('scout-6');
   assert.doesNotMatch(retroReport(a.team, [a, disjoint, below, resumed, old]), /resuming one would have avoided rereading/);
   const signal = retroReport(a.team, [a, disjoint, below, half, resumed, old]);
-  assert.match(signal, /scout runs scout-1 and scout-4 overlapped on 2 of 4 distinct read paths \(threshold ≥50%\)/);
+  assert.match(signal, /scout runs scout-1 and scout-4 overlapped on 1 of 2 distinct read paths in the smaller set \(threshold ≥50%\)/);
   assert.equal(signal.match(/overlapped on/g)?.length, 1);
 });
 

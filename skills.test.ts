@@ -27,14 +27,14 @@ test('modeler gets the complete bundled set, with routing and delivery checks in
 test('member reports lead with the short summary and keep the detailed headings', () => {
   const scout = defaults.presets.base.roles.scout;
   const prompt = roleAgent('mix', 'scout', { ...scout, models: [] }).systemPrompt;
-  assert.match(prompt, /Start your final response with a short Summary block, well under 1,500 characters: verdict or result.*open issues.*changed files.*artifact paths[^\n]*\n\nThen give the detailed report under these headings: Result; Checks.*Open issues; Changed files.*Artifacts/);
+  assert.match(prompt, /Open with a Summary well under 1,500 characters: the short form of Result \(1–2 sentences\), Open issues, Changed files and Artifacts \(paths\)[^\n]*\n\nThen use Result; Checks.*Open issues; Changed files; Artifacts\. Add details or refer back to the Summary\./);
 });
 
 test('mobile and QA members get HAM and must confirm a granted claim before using a device', () => {
   for (const role of ['mobile-dev', 'qa-tester'] as const) {
     const agent = roleAgent('mix', role, { ...defaults.presets.base.roles[role], models: [] });
     assert.ok(agent.skills.includes('herdr-agent-messenger'));
-    assert.match(agent.systemPrompt, /Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted; release it when done\./);
+    assert.match(agent.systemPrompt, /Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted\. When done, run `device release <kind> <device>` for that claim; never use a bare release\./);
   }
 });
 

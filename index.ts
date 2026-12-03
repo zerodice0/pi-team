@@ -27,12 +27,11 @@ import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { repoSkills, skillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { launchGroups, outputBinding, outputBlock, type Launch } from './subagents.ts';
+import { resolveLaunchOutput, type Launch } from './subagents.ts';
 import { backfillStats, directWork, loadStats, retroAsk, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
 import { errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
 interface Registration { dispose(): void }
-type RoleRegistration = Registration & { canWrite: boolean };
 interface RequiredExtensionAPI {
   registerRequiredChildExtensions(input: { sessionId: string; extensions: { id: string; path: string }[]; requireForAllRunners: boolean }): Registration;
 }
@@ -45,7 +44,7 @@ async function requiredExtensions(): Promise<RequiredExtensionAPI> {
 // team's captured definition, even if another checkout regenerates that preset.
 const scopedAgent = (team: Team, role: string) => `pi-team.${team.preset}-${role}.team-${team.id}`;
 function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
-  const active = new Map<string, RoleRegistration>();
+  const active = new Map<string, Registration>();
   const dispose = () => { for (const registration of active.values()) registration.dispose(); active.clear(); };
   pi.on('session_start', () => {
     // Read at each start, so skills the repository adds while the team runs reach members after /reload.
@@ -60,8 +59,7 @@ function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
         pi.events.emit('pi-subagents:runtime-agent-register:v1', request);
         if (!request.result) throw new Error('pi-team requires the pi-subagents 0.90 runtime agent API.');
         if (!request.result.ok) throw request.result.error;
-        const registration = request.result.registration;
-        active.set(role, { dispose: () => registration.dispose(), canWrite: definition.tools.some(t => t === 'write' || t === 'edit') });
+        active.set(role, request.result.registration);
       }
     } catch (e) { dispose(); throw e; }
   });
@@ -205,7 +203,7 @@ function snapshots(pi: ExtensionAPI, team: Team) {
   });
   pi.on('session_shutdown', () => { clearInterval(timer); cancelReply?.(); });
 }
-export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active: Map<string, RoleRegistration>, reopened: () => void) {
+export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active: Map<string, Registration>, reopened: () => void) {
   const pending = new Map<string, string | undefined>();
   const prefix = `pi-team.${team.preset}-`;
   const suffix = `.team-${team.id}`;
@@ -222,7 +220,7 @@ export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, 
     if ((event as { status?: unknown } | undefined)?.status === 'started' && isMemberLaunch(event)) reopened();
   });
   pi.on('session_shutdown', () => { offAsync(); offForeground(); });
-  pi.on('tool_call', e => {
+  pi.on('tool_call', (e, ctx) => {
     if (e.toolName !== 'subagent') return;
     const input = e.input as Launch & Record<string, unknown>;
     const block = (reason: string) => ({ block: true, reason });
@@ -235,10 +233,6 @@ export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, 
       pending.set(e.toolCallId, undefined);
       return;
     }
-    for (const child of launchGroups(input).flat()) {
-      const role = roleOf(child.agent);
-      if (active.get(role)?.canWrite === false && outputBinding(input, child)) return outputBlock(role);
-    }
     const role = roleOf(input.agent);
     if (!role || role === 'orchestrator' || !Object.hasOwn(presets[team.preset], role)) return block(`Unknown team agent ${String(input.agent)}. Use one of: ${roleList(presets, team.preset).join(', ')}.`);
     if (role === 'image' && imageDisabled()) return block(`Image role disabled: ${imageDisabled()}`);
@@ -248,6 +242,7 @@ export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, 
     if (!active.has(role)) return block(`Team role ${role} is not registered in this session.`);
     const max = presets[team.preset][role].max;
     if (max && members(team.id).filter(m => m.role === role && isLive(m)).length + [...pending.values()].filter(r => r === role).length >= max) return block(`${role}: maximum ${max} concurrent members.`);
+    resolveLaunchOutput(input, ctx.cwd);
     pending.set(e.toolCallId, role);
     input.agent = scopedAgent(team, role);
   });

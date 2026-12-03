@@ -78,7 +78,9 @@ export const reportCheck = (result: string | undefined, skillNames: string[] = [
   const sections = reportHeadings.map((): string[] => []);
   const text = (result ?? '').replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\s*\1\s*$/gm, '');
   let section = -1;
+  let sectionLevel = 6;
   for (const raw of text.split('\n')) {
+    const level = /^\s*(#{1,6})\s/.exec(raw)?.[1].length;
     const line = raw.trim().replace(/^(?:#{1,6}|[-+*]|\d+\.)\s+/, '').replace(/\*\*|__/g, '');
     let label = false;
     for (const [i, pattern] of reportLabels.entries()) {
@@ -88,13 +90,14 @@ export const reportCheck = (result: string | undefined, skillNames: string[] = [
       const tail = /^\s*(?:\(([^)]*)\)\s*)?(?:[:–—-]\s*(.*)|$)/.exec(rest);
       if (!tail) continue;
       section = i;
+      sectionLevel = level ?? 6;
       const value = tail[2]?.trim() || (/^(?:none|not run|없음)$/i.test(tail[1]?.trim() ?? '') ? tail[1] : undefined);
       if (value) sections[i].push(value);
       label = true;
       break;
     }
     if (label) continue;
-    if (/^\s*#{1,6}\s/.test(raw)) { section = -1; continue; }
+    if (level !== undefined && level <= sectionLevel) { section = -1; continue; }
     const absence = absentReportContent.find(([, pattern]) => pattern.test(line));
     if (absence) sections[absence[0]].push(line);
     else if (section >= 0 && line) sections[section].push(line);
@@ -713,8 +716,8 @@ export function retroReport(teamId: string, all = loadStats()) {
       const scouts = fresh.map(r => ({ key: r.key, reads: new Set(r.readPaths) })).filter(r => r.reads.size);
       for (const [i, a] of scouts.entries()) for (const b of scouts.slice(i + 1)) {
         const shared = [...a.reads].filter(path => b.reads.has(path)).length;
-        const union = a.reads.size + b.reads.size - shared;
-        if (shared / union >= 0.5) notes.push(`scout runs ${a.key} and ${b.key} overlapped on ${shared} of ${union} distinct read paths (threshold ≥50%): check whether resuming one would have avoided rereading.`);
+        const smaller = Math.min(a.reads.size, b.reads.size);
+        if (shared / smaller >= 0.5) notes.push(`scout runs ${a.key} and ${b.key} overlapped on ${shared} of ${smaller} distinct read paths in the smaller set (threshold ≥50%): check whether resuming one would have avoided rereading.`);
       }
     } else if (fresh.length > 1) {
       notes.push(`${role} started fresh ${fresh.length} times in this team: check whether resuming one member would have avoided rereading (${fresh.map(r => k(r.maxContext)).join(', ')} max context).`);

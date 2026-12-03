@@ -234,42 +234,50 @@ function session(cwd: string, key: string, installMain = true) {
     setIdle: (value: boolean) => { idle = value; }, active: () => active };
 }
 
-test('main mode checks write and edit capability for single launches and visible workflow children', async t => {
-  const { emit } = session(checkout('main-output'), 'main-output-owner');
+test('main mode resolves direct and structured team outputs against the caller cwd', async t => {
+  const cwd = checkout('main-output');
+  const { emit } = session(cwd, 'main-output-owner');
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
   const call = (input: object) => emit('tool_call', { toolName: 'subagent', toolCallId: 'out', input });
-  const scout = { agent: 'pi-team.scout', task: 'Inspect the routes.' };
-  const reader = { agent: 'pi-team.reader', task: 'Inspect the repository.' };
+  const scout = { agent: 'pi-team.scout', task: 'Inspect the routes.', cwd: 'child' };
   const editor = { agent: 'pi-team.editor', task: 'Revise the notes.' };
   const out = 'artifacts/notes/x.md';
-  const reason = /no write or edit tool.*report comes back in the result.*save it yourself/;
   for (const input of [
-    { ...scout, output: out }, { ...scout, options: { output: out } }, { ...scout, output: true },
-    { ...scout, action: 'null', options: { output: out } }, { tasks: [editor, { ...scout, output: out }] }, { tasks: [reader], options: { output: out } },
-    { chain: [{ ...reader, options: { output: out } }] }, { chain: [{ parallel: [{ ...scout, output: out }] }] },
-  ]) assert.match((await call(input))?.reason ?? '', reason);
-  for (const input of [scout, { ...scout, output: false }, { ...scout, options: { output: 'null' } },
-    { ...editor, output: out }, { tasks: [{ ...scout, output: false }, { ...editor, output: out }] }]) {
+    { ...scout, output: out }, { ...scout, options: { output: out } },
+    { ...scout, action: 'null', options: { output: out } },
+    { tasks: [editor, scout], output: out }, { chain: [scout, { parallel: [editor] }], options: { output: out } },
+  ]) {
     assert.equal(await call(input), undefined);
+    assert.equal(input.output ?? input.options?.output, join(cwd, out));
+  }
+  for (const output of [false, true, 'null', 'false', 'true', '', join(cwd, 'absolute.md')]) {
+    const input = { ...scout, options: { output } };
+    assert.equal(await call(input), undefined);
+    assert.equal(input.options.output, output);
+  }
+  for (const input of [{ agent: 'outside-team', output: out }, { action: 'resume', id: 'original', output: out }]) {
+    assert.equal(await call(input), undefined);
+    assert.equal(input.output, out);
   }
 });
 
-test('the lead explains the read-only output restriction before its general workflow guard', async t => {
+test('the lead resolves read-only team outputs in its worktree and still disallows workflows', async t => {
   const cwd = checkout('lead-output');
   const team = { ...fixture('lead-output', cwd), preset: 'test' };
   const { emit, api } = session(cwd, 'lead-output-owner', false);
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
-  const roles = new Map([['scout', { canWrite: false, dispose() {} }], ['editor', { canWrite: true, dispose() {} }]]);
+  const roles = new Map([['scout', { dispose() {} }]]);
   guardDelegation(api, team, sessionPresets, roles, () => {});
   const call = (input: object) => emit('tool_call', { toolName: 'subagent', toolCallId: 'out', input });
-  const scout = { agent: 'pi-team.test-scout', options: { output: 'artifacts/notes/x.md' } };
-  for (const input of [scout, { tasks: [scout] }, { chain: [{ parallel: [scout] }] }]) {
-    assert.match((await call(input))?.reason ?? '', /scout has no write or edit tool.*Omit output/);
-  }
-  assert.equal(await call({ ...scout, options: {} }), undefined);
-  assert.equal(await call({ agent: 'pi-team.test-editor', output: 'artifacts/notes/x.md' }), undefined);
-  assert.ok((await call({ tasks: [{ agent: 'pi-team.test-editor' }] }))?.block, 'lead workflows remain disallowed');
+  const scout = { agent: 'pi-team.test-scout', task: 'Inspect the routes.' };
+  const out = 'artifacts/notes/x.md';
+  const input = { ...scout, options: { output: out } };
+  assert.equal(await call(input), undefined);
+  assert.equal(input.options.output, join(cwd, out));
+  const workflow = { tasks: [scout], output: out };
+  assert.ok((await call(workflow))?.block);
+  assert.equal(workflow.output, out);
 });
 
 test('main and lead prompts treat a long-running tool notice as a status signal only', async t => {

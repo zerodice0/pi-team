@@ -96,10 +96,11 @@ export const cacheRetention = () => shellLead || 'long';
 // rewrites it saved (about 2.2M): members rarely pause past five minutes. Teams whose members wait
 // long (device runs, long builds) can set long.
 export const memberCacheRetention = () => shellMember || 'short';
+export const attentionGuide = '- If a needs-attention notice only reports a long-running tool or no recent output, check status once if unsure; do not steer or tell the user unless the run is stuck or failed.';
+
 // The lead works like main mode: small work itself, the rest to members. Each rule is one the lead
 // can check while working; a plain "delegate big work" let small jobs grow inside the lead (on
 // 2026-11-26 a lead with a 250k context ran bash 247 times, 78% of its cost).
-export const attentionGuide = '- If a needs-attention notice only reports a long-running tool or no recent output, check status once if unsure; do not steer or tell the user unless the run is stuck or failed.';
 const balance = [
   'Do small work yourself and delegate the rest. Your context is re-read on every turn, so keep it for the user and for decisions:',
   '- Do it yourself when it is small: answering from what you know, reading one or two known files, an edit of a few lines in a file you already know, a git or file command with short output.',
