@@ -1,4 +1,6 @@
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { Type } from 'typebox';
 import type { Role } from './presets.ts';
@@ -8,10 +10,12 @@ import { coreSkills, skillCatalog } from './skills.ts';
 export const roleSkillsTool = 'team_role_skills';
 const entryType = 'pi-team-role-skills';
 type Scope = { preset: string; roles: Record<string, Role> };
-type SavedLoad = { role: string; callId?: string; bytes?: number; count?: number };
+type LoadIdentity = { role: string; callId?: string; loadId?: string };
 type Bundle = { reference: string; bytes: number; count: number };
-type Loaded = Bundle & Pick<SavedLoad, 'callId'>;
-const size = ({ bytes, count }: Bundle) => `${bytes} bytes of core skill text, ${count} catalog ${count === 1 ? 'skill' : 'skills'}`;
+type SavedLoad = LoadIdentity & Partial<Pick<Bundle, 'bytes' | 'count'>>;
+type Loaded = LoadIdentity & Bundle;
+type LoadDetails = { role?: string; loadId?: string };
+const size = ({ bytes, count }: Pick<Bundle, 'bytes' | 'count'>) => `${bytes} bytes of core skill text, ${count} catalog ${count === 1 ? 'skill' : 'skills'}`;
 
 function resolveBundle(role: string, item: Role, cwd: string): Bundle {
   const wanted = new Set([...(item.core ?? []), ...(item.skills ?? [])]);
@@ -41,8 +45,23 @@ function savedLoad(value: unknown): SavedLoad | undefined {
   if (!value || typeof value !== 'object' || !('role' in value) || typeof value.role !== 'string') return;
   return { role: value.role,
     callId: 'callId' in value && typeof value.callId === 'string' ? value.callId : undefined,
+    loadId: 'loadId' in value && typeof value.loadId === 'string' ? value.loadId : undefined,
     bytes: 'bytes' in value && typeof value.bytes === 'number' ? value.bytes : undefined,
     count: 'count' in value && typeof value.count === 'number' ? value.count : undefined };
+}
+
+function loadReference(message: AgentMessage, load: SavedLoad): string | undefined {
+  if (message.role !== 'toolResult' || message.toolName !== roleSkillsTool || message.isError || message.toolCallId !== load.callId) return;
+  const content = message.content[0];
+  if (content?.type !== 'text') return;
+  const details = message.details;
+  if (details && typeof details === 'object' && 'loadId' in details) {
+    if (load.loadId && details.loadId === load.loadId && 'role' in details && details.role === load.role) return content.text;
+    return;
+  }
+  // Before load IDs were stored, only successful loads used this heading. Do not treat a list or unload as a reference.
+  if (!load.loadId && load.bytes !== undefined && load.count !== undefined &&
+      content.text.startsWith(`Loaded ${load.role} skills: ${size({ bytes: load.bytes, count: load.count })}.\n\n`)) return content.text;
 }
 
 // The session entry is authoritative; the team record mirrors just the names for the panel and board.
@@ -62,8 +81,10 @@ export function writeLoadedRoleSkills(id: string, claim: Pick<Participant, 'pid'
 export function registerRoleSkills(pi: ExtensionAPI, cwd: string, scope: () => Scope | undefined,
   publish: (roles: string[]) => void, defaultActive: boolean) {
   const loaded = new Map<string, Loaded>();
+  const runSections = new Map<string, string>();
   const save = (preset: string, roles: SavedLoad[]) => pi.appendEntry(entryType, { preset, roles });
-  const snapshot = () => [...loaded].map(([role, { callId, bytes, count }]) => ({ role, callId, bytes, count }));
+  const snapshot = () => [...loaded.values()].map(({ role, callId, loadId, bytes, count }) => ({ role, callId, loadId, bytes, count }));
+  const hasLoadResult = (messages: AgentMessage[], load: Loaded) => messages.some(message => loadReference(message, load) === load.reference);
   const mirror = () => {
     try { publish([...loaded.keys()]); }
     catch (error) { if (!(error instanceof RegistryLockBusy)) throw error; }
@@ -82,41 +103,42 @@ export function registerRoleSkills(pi: ExtensionAPI, cwd: string, scope: () => S
         const load = savedLoad(value);
         if (!load || !valid(active, load.role) || loaded.has(load.role)) continue;
         // The unfiltered branch retains the original load result even after compaction.
-        const result = load.callId && branch.findLast(e => e.type === 'message' && e.message.role === 'toolResult' &&
-          e.message.toolName === roleSkillsTool && e.message.toolCallId === load.callId);
-        if (result && result.type === 'message' && result.message.role === 'toolResult' && !result.message.isError) {
-          const reference = result.message.content[0];
-          if (reference?.type === 'text' && load.bytes !== undefined && load.count !== undefined) {
-            loaded.set(load.role, { reference: reference.text, bytes: load.bytes, count: load.count, callId: load.callId });
-            continue;
-          }
+        const result = load.callId && branch.findLast(e => e.type === 'message' && loadReference(e.message, load) !== undefined);
+        const reference = result && result.type === 'message' ? loadReference(result.message, load) : undefined;
+        if (reference !== undefined && load.bytes !== undefined && load.count !== undefined) {
+          loaded.set(load.role, { ...load, reference, bytes: load.bytes, count: load.count });
+          continue;
         }
         const bundle = resolveBundle(load.role, active.roles[load.role], cwd);
-        if (bundle.bytes || bundle.count) loaded.set(load.role, { ...bundle, callId: load.callId });
+        if (bundle.bytes || bundle.count) loaded.set(load.role, { ...load, ...bundle });
       }
     }
     mirror();
   };
   pi.on('session_tree', (_event, ctx) => restore(ctx));
-  pi.on('session_shutdown', () => loaded.clear());
+  pi.on('session_shutdown', () => { loaded.clear(); runSections.clear(); });
   pi.on('before_agent_start', (event, ctx) => {
+    runSections.clear();
     if (!loaded.size || !scope()) return;
-    // Use the projected context: compaction can keep a load result, so its presence matters, not the compaction itself.
-    const results = new Map(ctx.sessionManager.buildSessionProjection().messages.flatMap(message =>
-      message.role === 'toolResult' && message.toolName === roleSkillsTool && !message.isError ? [[message.toolCallId, message.content[0]]] : []));
+    // Compaction can keep a load result. Only add a section if its content is no longer visible.
+    const { messages } = ctx.sessionManager.buildSessionProjection();
     for (const [role, bundle] of loaded) {
-      const result = bundle.callId ? results.get(bundle.callId) : undefined;
-      if (result?.type !== 'text' || result.text !== bundle.reference) event.systemPromptOptions.sections[`pi-team-role-skills-${role}`] = bundle.reference;
+      if (hasLoadResult(messages, bundle)) continue;
+      event.systemPromptOptions.sections[`pi-team-role-skills-${role}`] = bundle.reference;
+      runSections.set(role, bundle.reference);
     }
   });
-  pi.registerTool({
+  const parameters = Type.Object({
+    action: Type.Union([Type.Literal('load'), Type.Literal('unload'), Type.Literal('list')]),
+    role: Type.Optional(Type.String({ description: 'Member role from the active preset. Required for load or unload.' })),
+  });
+  pi.registerTool<typeof parameters, LoadDetails>({
     name: roleSkillsTool, label: 'Role skills', defaultActive,
+    // A second load must see the first call's finalized result before deciding whether to replay it.
+    executionMode: 'sequential',
     description: 'Temporarily load or unload a member role’s skills (not its tools) for your own session, or list loaded roles and sizes. Load only when useful for your own work; delegate the role’s actual work to a member.',
-    parameters: Type.Object({
-      action: Type.Union([Type.Literal('load'), Type.Literal('unload'), Type.Literal('list')]),
-      role: Type.Optional(Type.String({ description: 'Member role from the active preset. Required for load or unload.' })),
-    }),
-    async execute(callId, { action, role }) {
+    parameters,
+    async execute(callId, { action, role }, _signal, _update, ctx) {
       const active = scope();
       if (!active) throw new Error('team_role_skills is only available to a team lead or in main mode.');
       if (action === 'list') return text(loaded.size ? [...loaded].map(([name, bundle]) => `- ${name}: ${size(bundle)}`).join('\n') : 'No role skills loaded.');
@@ -131,13 +153,19 @@ export function registerRoleSkills(pi: ExtensionAPI, cwd: string, scope: () => S
         mirror();
         return text(`Unloaded ${role} skills. The role's skills are no longer in effect. Skill text already in context stays until the next compaction and will not be re-added.`);
       }
-      if (loaded.has(role)) return text(`${role} skills are already loaded.`);
-      const bundle = resolveBundle(role, active.roles[role], cwd);
+      const prior = loaded.get(role);
+      // Compaction can remove the result mid-run, without another chance to add a section.
+      if (prior && (runSections.get(role) === prior.reference || hasLoadResult(ctx.sessionManager.buildSessionProjection().messages, prior))) {
+        return text(`${role} skills are already loaded.`);
+      }
+      const bundle = prior ?? resolveBundle(role, active.roles[role], cwd);
       if (!bundle.bytes && !bundle.count) return text(bundle.reference);
-      save(active.preset, [...snapshot(), { role, callId, bytes: bundle.bytes, count: bundle.count }]);
-      loaded.set(role, { ...bundle, callId });
+      const load = { role, callId, loadId: randomUUID(), bytes: bundle.bytes, count: bundle.count };
+      const roles = snapshot();
+      save(active.preset, prior ? roles.map(saved => saved.role === role ? load : saved) : [...roles, load]);
+      loaded.set(role, { ...bundle, ...load });
       mirror();
-      return text(bundle.reference);
+      return { ...text(bundle.reference), details: { role, loadId: load.loadId } };
     },
   });
   return {

@@ -37,7 +37,9 @@ function fixture(t: TestContext) {
   return { cwd, corePath, catalogPath, base, roles, session: SessionManager.inMemory(cwd), nextCallId: () => `call-${++nextId}` };
 }
 function runtime(f: ReturnType<typeof fixture>, preset = 'test') {
-  let execute!: (_id: string, input: { action: string; role?: string }) => Promise<{ content: { type: 'text'; text: string }[] }>;
+  let execute!: (_id: string, input: { action: string; role?: string }, signal: undefined, update: undefined, ctx: ExtensionContext) => Promise<{
+    content: { type: 'text'; text: string }[]; details: { role?: string; loadId?: string };
+  }>;
   const handlers = new Map<string, (event: { systemPromptOptions?: NormalizedBuildSystemPromptOptions }, ctx: ExtensionContext) => unknown>();
   const ctx = { sessionManager: f.session } as unknown as ExtensionContext;
   let displayed: string[] = [];
@@ -70,10 +72,9 @@ function runtime(f: ReturnType<typeof fixture>, preset = 'test') {
     leaveScope: () => { inScope = false; },
     setBusy: (value: boolean) => { busy = value; },
     tree: (leaf: string) => { f.session.branch(leaf); handlers.get('session_tree')!({}, ctx); },
-    tool: async (action: string, role?: string) => {
-      const toolCallId = f.nextCallId();
-      const { content } = await execute(toolCallId, { action, role });
-      f.session.appendMessage({ role: 'toolResult', toolCallId, toolName: roleSkillsTool, content, isError: false, timestamp: Date.now() });
+    tool: async (action: string, role?: string, toolCallId = f.nextCallId()) => {
+      const { content, details } = await execute(toolCallId, { action, role }, undefined, undefined, ctx);
+      f.session.appendMessage({ role: 'toolResult', toolCallId, toolName: roleSkillsTool, content, details, isError: false, timestamp: Date.now() });
       return content[0].text;
     },
   };
@@ -142,6 +143,47 @@ test('reload and compaction retain only one copy; unload removes the fallback an
   assert.equal(await reopened.tool('list'), 'No role skills loaded.');
 });
 
+test('load replays a reference lost to mid-run compaction but not one already in a section', async t => {
+  const f = fixture(t);
+  const s = runtime(f);
+  assert.equal(s.turn()[section], undefined);
+  const loaded = await s.tool('load', 'modeler', 'first-load');
+  const keep = user(f, 'Continue the run');
+  f.session.appendCompaction('Compacted during the run', keep, 1024);
+  assert.equal(await s.tool('load', 'modeler', 'replayed-load'), loaded);
+  assert.match(await s.tool('load', 'modeler'), /already loaded/);
+  const results = f.session.getBranch().flatMap(e => e.type === 'message' && e.message.role === 'toolResult' ? [e.message] : []);
+  assert.equal(results[0].toolCallId, 'first-load');
+  assert.equal(results[1].toolCallId, 'replayed-load');
+  assert.notDeepEqual(results[0].details, results[1].details);
+  rmSync(f.corePath);
+  const reopened = runtime(f);
+  reopened.restore();
+  assert.equal(reopened.turn()[section], undefined);
+  const keepLater = user(f, 'Continue after replay');
+  f.session.appendCompaction('Replay is now compacted', keepLater, 2048);
+  assert.equal(reopened.turn()[section], loaded);
+  assert.match(await reopened.tool('load', 'modeler'), /already loaded/);
+});
+
+test('reused provider call IDs cannot replace a marked load on restore or suppress its replay', async t => {
+  const f = fixture(t);
+  const s = runtime(f);
+  const loaded = await s.tool('load', 'modeler', 'call_0');
+  const keep = user(f, 'Do something else');
+  assert.match(await s.tool('list', undefined, 'call_0'), /^- modeler:/);
+  assert.match(await s.tool('unload', 'animator', 'call_0'), /not loaded/);
+  assert.equal(s.turn()[section], undefined);
+  assert.match(await s.tool('load', 'modeler', 'call_0'), /already loaded/);
+  rmSync(f.corePath);
+  const reopened = runtime(f);
+  reopened.restore();
+  assert.equal(reopened.turn()[section], undefined);
+  f.session.appendCompaction('The later results reuse the same ID', keep, 1024);
+  assert.equal(await reopened.tool('load', 'modeler', 'call_0'), loaded);
+  assert.equal(reopened.turn()[section], undefined);
+});
+
 test('tree navigation reads the chosen branch and uses the section only if its result is gone', async t => {
   const f = fixture(t);
   const s = runtime(f);
@@ -177,6 +219,22 @@ test('a busy team record does not block load, restore or unload', async t => {
   reopened.restore();
   assert.deepEqual(reopened.displayed(), []);
   assert.equal(await reopened.tool('list'), 'No role skills loaded.');
+});
+
+test('unmarked snapshots reuse a matching load heading, not later calls with the same ID', async t => {
+  const f = fixture(t);
+  const reference = `Loaded modeler skills: ${Buffer.byteLength(core)} bytes of core skill text, 2 catalog skills.\n\nLegacy core text.`;
+  f.session.appendCustomEntry('pi-team-role-skills', { preset: 'test', roles: [{ role: 'modeler', callId: 'call_0', bytes: Buffer.byteLength(core), count: 2 }] });
+  f.session.appendMessage({ role: 'toolResult', toolCallId: 'call_0', toolName: roleSkillsTool,
+    content: [{ type: 'text', text: reference }], details: {}, isError: false, timestamp: Date.now() });
+  const keep = user(f, 'Keep this part');
+  const s = runtime(f);
+  s.restore();
+  await s.tool('list', undefined, 'call_0');
+  s.restore();
+  assert.equal(s.turn()[section], undefined);
+  f.session.appendCompaction('Legacy load result compacted', keep, 1024);
+  assert.equal(s.turn()[section], reference);
 });
 
 test('old role-name-only snapshots remain loaded without a tool result to reuse', t => {
