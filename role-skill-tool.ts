@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { Type } from 'typebox';
 import type { Role } from './presets.ts';
-import { getLead, getTeam, locked, RegistryLockBusy, root, teamDir, text, writeJson, type Participant } from './registry.ts';
+import { getLead, getTeam, locked, RegistryLockBusy, root, text, writeTeam, type Participant } from './registry.ts';
 import { coreSkills, skillCatalog } from './skills.ts';
 
 export const roleSkillsTool = 'team_role_skills';
@@ -72,7 +72,7 @@ export function writeLoadedRoleSkills(id: string, claim: Pick<Participant, 'pid'
     if (!team || !lead || lead.pid !== claim.pid || lead.sessionId !== claim.sessionId || lead.startedAt !== claim.startedAt ||
         (team.kind === 'main' && team.session !== claim.sessionId)) return false;
     if (JSON.stringify(team.loadedRoleSkills ?? []) !== JSON.stringify(roles)) {
-      writeJson(join(teamDir(id), 'team.json'), { ...team, loadedRoleSkills: roles.length ? roles : undefined }, false);
+      writeTeam({ ...team, loadedRoleSkills: roles.length ? roles : undefined }, false);
     }
     return true;
   }, 3);

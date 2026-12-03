@@ -93,10 +93,25 @@ export function goalDetail(t: Team) {
 export function teamName(name: string) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 32).replace(/-+$/, '') || undefined;
 }
-// Animals rather than coloured squares or circles, which HAM already uses for agent identity.
-const defaultIcons = ['🦊', '🐙', '🦉', '🐝', '🦀', '🐳', '🦄', '🐢', '🦜', '🐧', '🦋', '🐬', '🦔', '🐞', '🦁', '🐼'];
-export const defaultIcon = (id: string) => defaultIcons[createHash('sha256').update(id).digest()[0] % defaultIcons.length];
-export const teamIcon = (team: Team) => team.icon ?? defaultIcon(team.id);
+// HAM already uses coloured squares and circles for agent identity. New teams without an explicit
+// icon scan the animals from a hash-derived starting point, reusing that first icon only if all are taken.
+const legacyIcons = ['🦊', '🐙', '🦉', '🐝', '🦀', '🐳', '🦄', '🐢', '🦜', '🐧', '🦋', '🐬', '🦔', '🐞', '🦁', '🐼'] as const;
+export const defaultIcons = [
+  ...legacyIcons,
+  '🐶', '🐱', '🐭', '🐹', '🐰', '🐻', '🐨', '🐯', '🐮', '🐷', '🐸', '🐵', '🐔', '🐤', '🦆', '🦅',
+  '🦇', '🐺', '🐗', '🐴', '🐛', '🐌', '🐜', '🦗', '🦂', '🐍', '🦎', '🦖', '🦕', '🦑', '🐠', '🐡',
+  '🦈', '🐊', '🦓', '🦍', '🐘', '🦏', '🦒', '🦘', '🦙', '🦛', '🦝', '🦚', '🦢', '🦡',
+] as const;
+const iconHash = (id: string) => createHash('sha256').update(id).digest()[0];
+export const teamIcon = (team: Team) => team.icon ?? legacyIcons[iconHash(team.id) % legacyIcons.length];
+export function pickTeamIcon(id: string, used: ReadonlySet<string>) {
+  const start = iconHash(id) % defaultIcons.length;
+  for (let i = 0; i < defaultIcons.length; i++) {
+    const icon = defaultIcons[(start + i) % defaultIcons.length];
+    if (!used.has(icon)) return icon;
+  }
+  return defaultIcons[start];
+}
 export function checkIcon(icon: unknown, where: string) {
   if (typeof icon !== 'string' || !icon || icon.length > 16 || /[\s\x00-\x1f\x7f-\x9f]/u.test(icon) || visibleWidth(icon) < 1 || visibleWidth(icon) > 2) {
     throw new Error(`${where}: icon must be one emoji or symbol at most two columns wide.`);
@@ -192,19 +207,45 @@ export function locked<T>(path: string, fn: () => T, retries = 50): T {
     try { return fn(); } finally { remove(path); }
   } finally { remove(owner); }
 }
+export const withTeamRegistryLock = <T>(fn: () => T) => locked(join(root, '.teams.lock'), fn);
 export const getTeam = (team: string) => readJson<Team>(join(teamDir(team), 'team.json'));
+export function writeTeam(team: Team, createParent = true) {
+  // Persist the old display choice the next time an iconless main record is written.
+  const record = team.kind === 'main' && team.icon == null ? { ...team, icon: teamIcon(team) } : team;
+  writeJson(join(teamDir(team.id), 'team.json'), record, createParent);
+}
 export function requireWorktree(team: Team, action: string) {
   if (team.kind === 'main') throw new Error(`Cannot ${action} main team ${team.id}: a main team ends with its session and has no worktree of its own.`);
 }
+const teamIds = () => names(root).filter(n => namePattern.test(n) && n !== 'archive' && n !== 'vendor');
 export function teams() {
-  return names(root).flatMap(n => {
-    if (!namePattern.test(n) || n === 'archive' || n === 'vendor') return [];
+  return teamIds().flatMap(n => {
     try {
       const t = getTeam(n);
       return t?.id === n && typeof t.repo === 'string' && typeof t.worktree === 'string' && typeof t.preset === 'string' &&
         typeof t.goal === 'string' && Number.isFinite(t.createdAt) ? [t] : [];
     } catch { return []; } // A damaged or inaccessible record does not make other teams disappear.
   });
+}
+// Worktree creation needs an icon for its Herdr label before it can publish team.json. Reserve it
+// under the registry lock, without exposing an unfinished team or holding the lock across Git/Herdr.
+export const teamIconReservationPath = (id: string) => join(teamDir(id), 'starting-icon.json');
+export function reservedTeamIcon(id: string) {
+  try {
+    const entry = readJson<{ pid: number; icon: string }>(teamIconReservationPath(id));
+    if (typeof entry?.icon === 'string' && pidLive(entry.pid)) return entry.icon;
+  } catch { /* Ignore a damaged or inaccessible reservation, like a damaged team record. */ }
+}
+// Call under the registry lock and publish either a reservation or the record before unlocking.
+export function unusedTeamIcon(id: string) {
+  const used = new Set<string>();
+  // Read reservations first: a creator can remove its reservation once its record is published.
+  for (const name of teamIds()) {
+    const icon = reservedTeamIcon(name);
+    if (icon) used.add(icon);
+  }
+  for (const team of teams()) used.add(teamIcon(team));
+  return pickTeamIcon(id, used);
 }
 // The main checkout a path belongs to. A linked worktree (a team's, or any other) resolves through
 // Git's common directory to the same repository as its main checkout, so a lead in its worktree and

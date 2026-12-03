@@ -3,9 +3,9 @@ import { Type } from 'typebox';
 import { join } from 'node:path';
 import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
-import { clipText, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamDir, teamTitle, writeJson, type Participant } from './registry.ts';
+import { clipText, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamTitle, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
-import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamPane, writeMainState, type MainPane } from './main-team.ts';
+import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
 import { mainState, optionLetter, type MainQuestion, type MainState } from './main-state.ts';
 import { mainHerdrState } from './herdr-status.ts';
 import { oneLine } from './frame.ts';
@@ -276,16 +276,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     register(presets, name);
     try {
       const team = mainRecord(key, ctx.cwd, name, paneLocation?.value);
-      lead.start(ctx, team, () => {
-        const existing = getTeam(team.id);
-        if (existing && (existing.kind !== 'main' || existing.session !== key)) throw new Error(`Team ID ${team.id} is already in use.`);
-        writeJson(join(teamDir(team.id), 'team.json'), {
-          ...team, sessionName: paneLocation?.ready ? team.sessionName : existing?.sessionName,
-          createdAt: existing?.createdAt ?? team.createdAt, mainState: existing?.mainState,
-          mainResumeQuestion: existing?.mainResumeQuestion,
-          loadedRoleSkills: existing?.preset === name ? existing.loadedRoleSkills : undefined,
-        });
-      });
+      lead.start(ctx, team, () => saveMainTeam(team, paneLocation?.ready));
       if (preset && preset !== name) roleSkills?.clear(preset);
       setPreset(name);
       mailMode(true);

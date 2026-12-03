@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { MainQuestion, MainState } from './main-state.ts';
-import { exec, exists, getLead, getTeam, isLive, locked, members, repoRoot, root, teamDir, teams, writeJson, type Participant, type Team } from './registry.ts';
+import { exec, exists, getLead, getTeam, isLive, locked, members, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeTeam, type Participant, type Team } from './registry.ts';
 
 export function mainTeamId(session: string): string {
   const hex = session.replaceAll('-', '').toLowerCase();
@@ -28,6 +28,26 @@ export function mainRecord(session: string, cwd: string, preset: string, locatio
     branch: '', base: '', baseCommit: '', goal: '', createdAt: Date.now() };
 }
 
+// The lead's participant lock protects restored fields; the shared registry lock serializes icon
+// allocation with other main teams and worktree starts.
+export function saveMainTeam(team: Team, paneReady?: boolean) {
+  withTeamRegistryLock(() => {
+    // A worktree start can replace its reservation with a record while we hold the registry lock.
+    const reserved = reservedTeamIcon(team.id);
+    const existing = getTeam(team.id);
+    if (existing ? existing.kind !== 'main' || existing.session !== team.session : reserved) {
+      throw new Error(`Team ID ${team.id} is already in use.`);
+    }
+    writeTeam({
+      ...team, sessionName: paneReady ? team.sessionName : existing?.sessionName,
+      icon: existing ? teamIcon(existing) : team.icon ?? unusedTeamIcon(team.id),
+      createdAt: existing?.createdAt ?? team.createdAt, mainState: existing?.mainState,
+      mainResumeQuestion: existing?.mainResumeQuestion,
+      loadedRoleSkills: existing?.preset === team.preset ? existing.loadedRoleSkills : undefined,
+    });
+  });
+}
+
 type LeadClaim = Pick<Participant, 'pid' | 'sessionId' | 'startedAt'>;
 function updateMainTeam(id: string, claim: LeadClaim, change: (team: Team) => Team | undefined) {
   return locked(join(root, `.participants-${id}.lock`), () => {
@@ -37,7 +57,7 @@ function updateMainTeam(id: string, claim: LeadClaim, change: (team: Team) => Te
     if (team?.kind !== 'main' || team.session !== claim.sessionId || lead?.sessionId !== claim.sessionId ||
         lead.pid !== claim.pid || lead.startedAt !== claim.startedAt) return false;
     const next = change(team);
-    if (next) writeJson(join(teamDir(id), 'team.json'), next, false);
+    if (next) writeTeam(next, false);
     return !!next;
   }, 3);
 }

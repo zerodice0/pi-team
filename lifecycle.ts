@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { generateAgents, imageDisabled, readPresets, unknownPreset, type Presets } from './presets.ts';
 import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
-import { appendLedger, checkIcon, cleanGoal, cleanTitle, clipText, defaultIcon, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, readText, requireWorktree, root, teamDir, teamName, teams, teamTitle, writeAtomic, writeJson, type Team, type LedgerEntry } from './registry.ts';
+import { appendLedger, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
 
 export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string }
 interface HerdrCreated { workspace: { workspace_id: string }; root_pane: { pane_id: string }; worktree: { path: string } }
@@ -278,9 +278,9 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
   const { porcelain: dirty, skipped } = p.fromDirty ? { porcelain: '', skipped: 0 } : dirtyState(repo);
   if (dirty) throw new Error(`Working tree is dirty. Ask the user to confirm before retrying with fromDirty: true (CLI: --from-dirty); the team starts from the committed base only. Untracked files that tools generate can be listed in .pi/teams/start-ignore (gitignore syntax).\n${dirtyList(dirty)}`);
   const skipNote = skipped ? ` Skipped ${skipped} untracked path${skipped === 1 ? '' : 's'} matched by start-ignore.` : '';
-  // Allocate and reserve the ID together so concurrent starts cannot pick the same name.
+  // Reserve the name and icon together so concurrent starts see both before creating worktrees.
   const archive = join(root, 'archive');
-  const id = locked(join(root, '.teams.lock'), () => {
+  const { id, icon, reservation } = withTeamRegistryLock(() => {
     const chosen = requested ?? alias?.key;
     let name = chosen ?? `${p.preset.slice(0, 23)}-${randomBytes(4).toString('hex')}`;
     const reserved = (candidate: string) => candidate === 'archive' || candidate === 'vendor' || candidate === 'stats';
@@ -297,8 +297,10 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
     const dir = teamDir(name);
     if (reserved(name)) throw new Error(`Reserved team name: ${name}`);
     if (exists(dir) || exists(join(archive, name))) throw new Error(`Team already exists: ${name}`);
-    mkdir(dir);
-    return name;
+    const icon = p.icon ?? alias?.icon ?? unusedTeamIcon(name);
+    const reservation = teamIconReservationPath(name);
+    writeJson(reservation, { pid: process.pid, icon });
+    return { id: name, icon, reservation };
   });
   const dir = teamDir(id);
   const branch = `pi-team/${id}`;
@@ -308,7 +310,7 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
   try {
     const worktree = join(dirname(repo), 'worktrees', basename(repo), `team-${id}`);
     team = { id, preset: p.preset, repo, worktree, branch, base, baseCommit, baseBranch: symbolic, goal: p.goal, createdAt: Date.now(),
-      alias: alias?.key, aliasLabel: alias?.names[0], icon: p.icon ?? alias?.icon ?? defaultIcon(id), description: alias?.description, title };
+      alias: alias?.key, aliasLabel: alias?.names[0], icon, description: alias?.description, title };
     mkdir(dirname(worktree));
     if (process.env.HERDR_PANE_ID) {
       const key = repoKey(repo);
@@ -339,7 +341,7 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
     mkdir(join(dir, 'members'));
     const promptPath = leadPromptPath(id);
     writeAtomic(promptPath, leadPrompt(team, captured));
-    writeJson(join(dir, 'team.json'), team);
+    writeTeam(team);
     const command = leadCommand(team, captured, ['--', p.goal]);
     // Herdr passes pane run's command tail as shell text, not as an argv array.
     if (team.pane) exec('herdr', ['pane', 'run', team.pane, command], repo);
@@ -347,9 +349,9 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
       : `Created ${id}: ${team.worktree} (${team.branch}).${skipNote} Launch the lead:\ncd ${quote(team.worktree)} && ${command}`;
   } catch (e) {
     if (!made) rmSync(dir, { recursive: true });
-    else if (!getTeam(id) && team) writeJson(join(dir, 'team.json'), team);
+    else if (!getTeam(id) && team) writeTeam(team);
     throw e;
-  }
+  } finally { remove(reservation); }
 }
 // Retitle a team. The ID, branch, worktree and addresses stay; panels, board and Herdr follow the title.
 export function retitle(id: string, title: string) {
@@ -360,7 +362,7 @@ export function retitle(id: string, title: string) {
     if (!current) throw new Error(`Unknown team: ${id}`);
     requireWorktree(current, 'retitle');
     const next = { ...current, title: clean };
-    writeJson(join(teamDir(id), 'team.json'), next);
+    writeTeam(next);
     return next;
   });
   let note = '';
@@ -380,7 +382,7 @@ export function setGoal(id: string, goal: string) {
     if (!current) throw new Error(`Unknown team: ${id}`);
     if (current.kind === 'main') throw new Error(`Main team ${id} has no goal to change.`);
     const next = { ...current, goal: text };
-    writeJson(join(teamDir(id), 'team.json'), next);
+    writeTeam(next);
     return { current, next };
   });
   try {
