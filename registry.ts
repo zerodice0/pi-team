@@ -17,6 +17,8 @@ export function teamDir(team: string) {
 export interface Team {
   id: string; preset: string; repo: string; worktree: string; branch: string; base: string; baseCommit: string;
   kind?: 'main'; session?: string; mainState?: MainState;
+  /** Role skills loaded by this team's own lead session. */
+  loadedRoleSkills?: string[];
   /** Inactive sessions can resume their question without advertising a live blocked phase. */
   mainResumeQuestion?: MainQuestion;
   /** Herdr alias of the main session's pane, when available. */

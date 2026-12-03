@@ -99,8 +99,15 @@ export function routesLine(overrides: Overrides, width: number): Line | undefine
     const detail = [level, model].filter(Boolean).join(' ');
     return detail ? [oneLine(`${role} ${detail}`)] : [];
   });
+  return cardListLine('routes: ', entries, width);
+}
+
+export function roleSkillsLine(roles: Team['loadedRoleSkills'], width: number): Line | undefined {
+  return cardListLine('skills: ', (roles ?? []).map(oneLine), width);
+}
+
+function cardListLine(prefix: string, entries: string[], width: number): Line | undefined {
   if (!entries.length) return;
-  const prefix = 'routes: ';
   const indent = '  ';
   const inner = width - indent.length;
   const full = prefix + entries.join(' · ');

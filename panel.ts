@@ -5,7 +5,7 @@ import { status, teamLabel } from './board.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
-import { activity, clip, divider, edge, fg, glyph, headline, live, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, row, routesLine, spin, SPIN_MS, teamDetails, teamHeadingRight, type Info, type Line, type Segment } from './frame.ts';
+import { activity, clip, divider, edge, fg, glyph, headline, live, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, roleSkillsLine, row, routesLine, spin, SPIN_MS, teamDetails, teamHeadingRight, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
 import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
@@ -74,6 +74,8 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   lines.push(...details.map(text => ({ left: [['  '], [text, 'name']] as Segment[] })));
   const routes = routesLine(overrides, inner);
   if (routes) lines.push(routes);
+  const skills = own ? roleSkillsLine(d.team.loadedRoleSkills, inner) : undefined;
+  if (skills) lines.push(skills);
   const isFollowUp = (e: Info['sent'][number]) => e.to === `lead@${d.team.id}` && fromMainSession(e);
   const followUp = d.sent.findLast(isFollowUp);
   if (followUp?.body) lines.push({ left: [['  + ', 'dim'], [oneLine(maskSecrets(followUp.body)), 'label']] });

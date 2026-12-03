@@ -26,6 +26,7 @@ import { routesView } from './routes-view.ts';
 import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { repoSkills, skillCatalog, skillSize } from './skills.ts';
+import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { backfillStats, directWork, loadStats, retroAsk, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
 import { errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
@@ -382,6 +383,11 @@ export default async function piTeam(pi: ExtensionAPI) {
     pi.on('session_shutdown', () => { registration?.dispose(); registration = undefined; });
     state = participant(pi, team, () => 'orchestrator', true, undefined, refresh);
     const lead = state;
+    const loadedSkills = registerRoleSkills(pi, cwd, () => ({ preset: team.preset, roles: presets[team.preset] }), roles => {
+      const claim = lead.row();
+      if (claim && writeLoadedRoleSkills(team.id, claim, roles)) refresh();
+    }, true);
+    pi.on('session_start', (_event, ctx) => loadedSkills.restore(ctx));
     trackRun(pi, team, lead.row);
     // The lead runs like main mode: on a fixed physical model, so pi's thinking level, idle cache
     // warming and prompt cache work as usual (a team/<preset>.orchestrator virtual model had none of
@@ -420,7 +426,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
     guardDelegation(pi, team, presets, registerRoleAgents(pi, team, presets), lead.reopened);
     if (orchestrator.tools || orchestrator.readOnly) pi.on('session_start', () => {
-      const allowed = orchestrator.tools && new Set([...orchestrator.tools, 'subagents_enable', 'subagent', 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', 'team_route']);
+      const allowed = orchestrator.tools && new Set([...orchestrator.tools, 'subagents_enable', 'subagent', 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', roleSkillsTool, 'team_route']);
       const available = allowed ? pi.getAllTools().map(t => t.name).filter(t => allowed.has(t)) : pi.getActiveTools();
       pi.setActiveTools(available.filter(t => !orchestrator.readOnly || (t !== 'write' && t !== 'edit')));
     });

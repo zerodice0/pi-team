@@ -3,7 +3,7 @@ import { Editor, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent }
 import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
-import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, row, routesLine, teamDetails, teamHeadingRight, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
+import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, teamDetails, teamHeadingRight, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
 import { teamOverrides, type Overrides } from './overrides.ts';
 import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { formatProgress, type TestProgress } from './progress.ts';
@@ -289,8 +289,10 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           const { mark, tone, summary: state, summaryTone } = headline(d);
           const own = thisSession(d);
           const routes = view === 1 && own ? routesLine(ownRoutes, inner) : undefined;
+          const skills = view === 1 ? roleSkillsLine(d.team.loadedRoleSkills, inner) : undefined;
           return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: teamHeadingRight(own, state, summaryTone), keepRight: d.team.kind === 'main' },
-            ...(view === 1 ? teamDetails(d.team, inner - 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []), ...(routes ? [routes] : []), blank];
+            ...(view === 1 ? teamDetails(d.team, inner - 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []),
+            ...(routes ? [routes] : []), ...(skills ? [skills] : []), blank];
         })() : [];
         // The reply box takes the bottom of the frame; the view above keeps scrolling.
         const box = composing ? editor.render(inner).slice(-Math.max(3, Math.floor(height / 3))) : [];

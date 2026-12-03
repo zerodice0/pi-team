@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { visibleWidth, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import type { MainState } from './main-state.ts';
@@ -27,6 +27,7 @@ const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
 const { board, status, widget } = await import('./board.ts');
 const { teamLines, teamPanel } = await import('./panel.ts');
+const { writeLoadedRoleSkills } = await import('./role-skill-tool.ts');
 const { focusTeamPane, herdrEnvironment } = await import('./herdr-focus.ts');
 
 function checkout(name: string) {
@@ -207,7 +208,7 @@ function session(cwd: string, key: string) {
       getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset: 'test' } }] },
   } as unknown as ExtensionContext;
   const main = mainMode(pi as unknown as ExtensionAPI,
-    () => ({ test: { orchestrator: { models: ['mock/main:off'] }, task: { models: ['mock/member:off'] } } }),
+    () => ({ test: { orchestrator: { models: ['mock/main:off'] }, task: { models: ['mock/member:off'], core: ['test-role-skill'] } } }),
     cwd, () => {}, () => {});
   const emit = async (name: string, event = {}) => {
     for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
@@ -224,7 +225,9 @@ test('main mode persists waiting and done, delivers questions even with a busy r
   const { tools, ctx, emit, blocked, main, listeners, team, state, setIdle, active } = session(cwd, 'lifecycle-owner');
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   assert.equal(tools.has('team_ask'), false);
+  assert.equal(tools.has('team_role_skills'), false);
   await emit('session_start', { reason: 'startup' });
+  assert.ok(active().includes('team_role_skills'));
   assert.equal(team().pane, 'test-pane');
   await until(() => team().sessionName === 'test-alias');
   assert.equal(team().workspace, undefined);
@@ -282,12 +285,20 @@ test('main mode persists waiting and done, delivers questions even with a busy r
   await emit('agent_start');
   assert.deepEqual(state(), { phase: 'working' });
   await tools.get('team_ask')!.execute('ask-again', { question: 'Go ahead?' });
+  const taskSkill = join(cwd, '.pi', 'skills', 'test-role-skill', 'SKILL.md');
+  mkdirSync(dirname(taskSkill), { recursive: true });
+  writeFileSync(taskSkill, '---\nname: test-role-skill\ndescription: Test main mode skills.\n---\nRole skill text.\n');
+  assert.match((await tools.get('team_role_skills')!.execute('load-task', { action: 'load', role: 'task' })).content[0].text, /Loaded task/);
+  assert.deepEqual(team().loadedRoleSkills, ['task']);
   await main.command('off', ctx);
   assert.deepEqual(blocked.slice(2), [{ active: true, label: 'Go ahead?' }, { active: false }]);
   assert.equal(state(), undefined);
   assert.equal(team().mainResumeQuestion, undefined);
   assert.ok(!active().includes('team_ask'));
+  assert.ok(!active().includes('team_role_skills'));
+  assert.equal(team().loadedRoleSkills, undefined);
   await assert.rejects(tools.get('team_ask')!.execute('off', { question: 'Not available?' }), /only available in main mode/);
+  await assert.rejects(tools.get('team_role_skills')!.execute('off', { action: 'list' }), /only available to a team lead or in main mode/);
 });
 
 test('reload carries pending starts; shutdown clears the published phase and resume defers its question', async t => {
@@ -480,6 +491,35 @@ test('Herdr focus verifies the stored pane, falls back by live PID and does not 
   assert.equal(await focusTeamPane(herdr, team, false, signal), false);
   assert.deepEqual(calls, []);
   assert.equal(herdrEnvironment(process.env, 'win32'), undefined);
+});
+
+test('the own panel card and board Team screen read and clear the same role skills line', async t => {
+  const cwd = checkout('role-skills');
+  const session = 'role-skills-owner';
+  setMainDisplaySession(session);
+  t.after(() => setMainDisplaySession(undefined));
+  const team = fixture(mainTeamId(session), cwd, session);
+  lead(team);
+  const line = ['skills: modeler · animator', 'dim'];
+  const read = () => getTeam(team.id)!;
+  const claim = { pid: process.pid, sessionId: session };
+  const panel = (own: boolean) => teamLines(status(read()), 56, Date.now(), 'detail', [read()], {}, own).map(l => l.left.at(-1));
+  assert.equal(writeLoadedRoleSkills(team.id, { ...claim, sessionId: 'different' }, ['unowned']), false);
+  assert.equal(read().loadedRoleSkills, undefined);
+  assert.equal(writeLoadedRoleSkills(team.id, claim, ['modeler', 'animator']), true);
+  assert.deepEqual(panel(true).find(item => item?.[0].startsWith('skills:')), line);
+  assert.ok(!panel(false).some(item => item?.[0].startsWith('skills:')));
+  for (const loaded of [true, false]) {
+    const u = overlay(cwd, session);
+    const running = board(u.ctx);
+    try {
+      u.key('\t');
+      assert.equal(u.render().some(row => row.includes(line[0])), loaded);
+    } finally { u.close(); await running; }
+    if (loaded) assert.equal(writeLoadedRoleSkills(team.id, claim, []), true);
+  }
+  assert.equal(read().loadedRoleSkills, undefined);
+  assert.ok(!panel(true).some(item => item?.[0].startsWith('skills:')));
 });
 
 test('the Herdr board routes Enter and motionless card clicks; Tab still opens details', async t => {

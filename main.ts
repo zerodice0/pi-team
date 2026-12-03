@@ -17,6 +17,7 @@ import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
 import { addedConditions, routingGuide } from './lifecycle.ts';
 import { repoSkills } from './skills.ts';
+import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { runHasSession } from './subagents.ts';
 
 // Main mode: the main session runs on a preset's orchestrator as a fixed physical model (so the
@@ -170,11 +171,11 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     }, 0);
     return liveRows.length + pending;
   };
-  const clearStateRecord = (resumeQuestion?: MainQuestion) => {
+  const clearStateRecord = (resumeQuestion?: MainQuestion, clearRoleSkills = false) => {
     const id = owner()?.team;
     const claim = lead.row();
     if (id && claim) {
-      try { writeMainState(id, claim, undefined, resumeQuestion); }
+      try { writeMainState(id, claim, undefined, resumeQuestion, clearRoleSkills); }
       catch { /* The display also ignores inactive leads if cleanup cannot acquire the lock. */ }
     }
   };
@@ -203,6 +204,16 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         refresh();
       }
     } catch { /* Retry an unpublished phase on the next tick. */ }
+  };
+  let roleSkills: ReturnType<typeof registerRoleSkills> | undefined;
+  const enableRoleSkills = (ctx: ExtensionContext, restoring: boolean) => {
+    roleSkills ??= registerRoleSkills(pi, cwd, () => preset ? { preset, roles: load()[preset] ?? {} } : undefined, names => {
+      const id = owner()?.team;
+      const claim = lead.row();
+      if (id && claim && writeLoadedRoleSkills(id, claim, names)) refresh();
+    }, false);
+    if (restoring) roleSkills.restore(ctx);
+    if (!pi.getActiveTools().includes(roleSkillsTool)) pi.setActiveTools([...pi.getActiveTools(), roleSkillsTool]);
   };
   const askTool = 'team_ask';
   let askRegistered = false;
@@ -235,7 +246,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     herdr();
     state = undefined; published = undefined; question = undefined;
     working = false; usedMembers = false; count = 0;
-    if (askRegistered) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool));
+    if (askRegistered || roleSkills) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool && name !== roleSkillsTool));
   };
   const active = new Map<string, Registration>();
   const unregister = () => { for (const r of active.values()) r.dispose(); active.clear(); roles = []; };
@@ -272,11 +283,14 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
           ...team, sessionName: paneLocation?.ready ? team.sessionName : existing?.sessionName,
           createdAt: existing?.createdAt ?? team.createdAt, mainState: existing?.mainState,
           mainResumeQuestion: existing?.mainResumeQuestion,
+          loadedRoleSkills: existing?.preset === name ? existing.loadedRoleSkills : undefined,
         });
       });
+      if (preset && preset !== name) roleSkills?.clear(preset);
       setPreset(name);
       mailMode(true);
       enableAsk();
+      enableRoleSkills(ctx, restoring);
       if (!state && reload) {
         for (const [id, run] of reload.background) background.set(id, run);
         ({ question, usedMembers, count } = reload);
@@ -323,10 +337,11 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
       { role: 'orchestrator', model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, level: pi.getThinkingLevel() });
   }
   function off() {
+    if (preset) roleSkills?.clear(preset);
     unregister();
     try { remove(scopePath({ main: key })); } catch { /* nothing to drop */ }
     if (preset) pi.appendEntry(entryType, { preset: null });
-    clearStateRecord();
+    clearStateRecord(undefined, true);
     stopState();
     setPreset();
     try { inbox.stop(); }
@@ -387,7 +402,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   pi.on('before_agent_start', event => {
     if (!preset) return;
     const registered = new Set(pi.getAllTools().map(t => t.name));
-    const missing = [...(roles.length ? delegationTools : []), askTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
+    const missing = [...(roles.length ? delegationTools : []), askTool, roleSkillsTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
     if (missing.length) {
       pi.setActiveTools([...pi.getActiveTools(), ...missing]);
       const selected = event.systemPromptOptions.selectedTools;

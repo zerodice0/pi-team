@@ -47,8 +47,9 @@ export function refreshMainTeamPane(id: string, claim: LeadClaim, { sessionName,
     ? { ...team, sessionName, pane, workspace: undefined } : undefined);
 }
 
-export function writeMainState(id: string, claim: LeadClaim, mainState?: MainState, mainResumeQuestion?: MainQuestion) {
-  return updateMainTeam(id, claim, team => ({ ...team, mainState, mainResumeQuestion }));
+export function writeMainState(id: string, claim: LeadClaim, mainState?: MainState, mainResumeQuestion?: MainQuestion, clearRoleSkills = false) {
+  return updateMainTeam(id, claim, team => ({ ...team, mainState, mainResumeQuestion,
+    loadedRoleSkills: clearRoleSkills ? undefined : team.loadedRoleSkills }));
 }
 
 export function processIdentity(pid: number) {
