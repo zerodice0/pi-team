@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { directCount, directWork, listedSkills, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
+import { directCount, directWork, listedSkills, reportCheck, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
 import { blenderSkillsDir } from './skills.ts';
 import { join } from 'node:path';
 
@@ -74,7 +74,7 @@ test('runs use a skill when they read it whole or run its script, without changi
   assert.doesNotMatch(retro, /report names skills/);
 });
 
-test('lead direct work excludes only Git history/index actions and HAM coordination', () => {
+test('lead direct work excludes Git history/index actions, HAM coordination and member report reads', () => {
   const bash = (command: string) => directWork('bash', { command });
   for (const command of [
     'git commit -m "fix: do this; then that"', 'git apply --cached fix.patch', 'git add .',
@@ -85,16 +85,101 @@ test('lead direct work excludes only Git history/index actions and HAM coordinat
     'python3 "$HOME/.agents/skills/herdr-agent-messenger/scripts/herdr_agent_messenger.py" status',
     'herdr_agent_messenger.py state', 'env -u PANE python3 -m ham status',
     'cat ~/.agents/skills/fluent-korean/SKILL.md',
+    'head -n 60 "/sessions/x/subagent-artifacts/123_pi-team.task_output.md"',
+    'sed -n "35,60p" .pi/subagents/artifacts/123_task_output.md',
   ]) assert.equal(bash(command), false, command);
   for (const command of [
     'git status --short', 'git diff --cached', 'git apply fix.patch', 'git apply --cached --check fix.patch',
     'git add --dry-run .', 'git push -n', 'git tag', 'git tag --list', 'git stash list', 'git worktree list',
     'git add a; npm test', 'echo "git add a"', 'git add "$(make)"', 'git commit -m ok >file',
     'python3 -m hamster status', 'python3 -c "print(1)" herdr_agent_messenger.py', 'make -n',
+    'cat /sessions/x/subagent-artifacts/123_task_output.md src/index.ts', 'sed -i "1d" subagent-artifacts/123_task_output.md',
   ]) assert.equal(bash(command), true, command);
   assert.equal(directWork('read', { path: '/file.ts' }), true);
   assert.equal(directWork('read', { path: '/skills/fluent-korean/SKILL.md' }), false);
+  assert.equal(directWork('read', { path: '/sessions/x/subagent-artifacts/123_task_output.md' }), false);
+  assert.equal(directWork('read', { path: '/sessions/x/subagent-artifacts/123_task_input.md' }), true);
+  assert.equal(directWork('read', { path: './artifacts/foo_output.md' }), true);
   assert.equal(directWork('edit', {}), true);
   assert.equal(directWork('write', {}), true);
   assert.equal(directCount({ tools: { bash: 7, read: 9, write: 2, edit: 1 }, coordinationBash: 4 }), 15);
+});
+
+const recordedRun = (key: string, role = 'scout', extra: Partial<RunStat> = {}): RunStat => ({
+  v: 1, team: 'retro-fixture', preset: 'mix', repo: 'fixture', role, key, sessionId: key, startedAt: 0, endedAt: 1,
+  state: 'done', resumed: false, models: [], turns: 10, cost: 0, maxContext: 100_000,
+  tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, skills: { listed: [], listedChars: 0, read: [] }, ...extra,
+});
+
+test('the retrospective counts lead coordination separately, including legacy HAM/Git counts', () => {
+  const lead = recordedRun('lead', 'orchestrator', {
+    tools: { read: 13, bash: 18 }, coordinationBash: 4,
+    coordination: { reports: { read: 6, bash: 1 }, ham: { bash: 2 }, git: { bash: 2 } },
+  });
+  assert.equal(directCount(lead), 16);
+  const retro = retroReport(lead.team, [lead]);
+  assert.match(retro, /direct work 16 \(bash 9, read 7\)/);
+  assert.match(retro, /coordination \(member report reads 7, HAM 2, Git 2, legacy HAM\/Git 4\)/);
+  assert.doesNotMatch(retro, /direct work calls/);
+});
+
+test('review and scout reports can provide the required content in another order and format', () => {
+  const review = `**Verification:** Read widget.ts:18–45 using review-skill; no tests executed.
+## P0–P2 Findings
+- P1: widget.ts:31 returns before validating the selection.
+Artifact paths: none
+### Verdict
+Request changes.
+- Files modified: none`;
+  const scout = `## Answer
+index.ts:240 dispatches the action.
+## What I checked
+Read index.ts and the linked command docs.
+No risks identified.
+No files changed.
+No artifacts were produced.`;
+  assert.deepEqual(reportCheck(review, ['review-skill']).missing, []);
+  assert.deepEqual(reportCheck(review, ['review-skill']).skills, ['review-skill']);
+  assert.deepEqual(reportCheck(scout).missing, []);
+  const runs = [recordedRun('scout-1', 'scout', { report: reportCheck(scout) }), recordedRun('reviewer-1', 'reviewer', { report: reportCheck(review) })];
+  assert.doesNotMatch(retroReport(runs[0].team, runs), /report not in the standard form/);
+});
+
+test('an empty section or a path citation alone does not provide required report content', () => {
+  const report = `## Verdict
+Request changes.
+## Checks
+## Findings (P0–P2)
+P1: widget.ts:31 has an unchecked branch.
+## Files inspected
+widget.ts:18–45
+\`\`\`md
+## Artifacts
+fake report section
+\`\`\``;
+  assert.deepEqual(reportCheck(report).missing, ['Checks', 'Changed files', 'Artifacts']);
+  const short = reportCheck('Result: yes\nChecks: none\nOpen issues: none\nChanges: none\nArtifacts: none');
+  assert.doesNotMatch(retroReport('retro-fixture', [recordedRun('scout-1', 'scout', { report: short })]), /no report/);
+});
+
+test('the scout re-spawn signal needs at least half the union of read paths, and ignores revivals', () => {
+  const a = recordedRun('scout-1', 'scout', { readPaths: ['a', 'a', 'b', 'c'] });
+  const disjoint = recordedRun('scout-2', 'scout', { readPaths: ['d', 'e'] });
+  const below = recordedRun('scout-3', 'scout', { readPaths: ['a', 'g', 'h'] });
+  const half = recordedRun('scout-4', 'scout', { readPaths: ['a', 'b', 'f'] });
+  const resumed = recordedRun('scout-5', 'scout', { resumed: true, readPaths: ['a', 'b', 'c'] });
+  const old = recordedRun('scout-6');
+  assert.doesNotMatch(retroReport(a.team, [a, disjoint, below, resumed, old]), /resuming one would have avoided rereading/);
+  const signal = retroReport(a.team, [a, disjoint, below, half, resumed, old]);
+  assert.match(signal, /scout runs scout-1 and scout-4 overlapped on 2 of 4 distinct read paths \(threshold ≥50%\)/);
+  assert.equal(signal.match(/overlapped on/g)?.length, 1);
+});
+
+test('a resumed original retains its one fresh launch, not another role spawn', () => {
+  const original = recordedRun('task-1', 'task', { resumed: true, brief: { chars: 150, missing: [] } });
+  const revival = recordedRun('task-2', 'task', { resumed: true });
+  const fresh = recordedRun('task-3', 'task');
+  const legacy = recordedRun('task-4', 'task', { task: 'You are reviving a previous subagent conversation. Original run: member-1' });
+  assert.doesNotMatch(retroReport(original.team, [original, revival, legacy]), /started fresh/);
+  assert.match(retroReport(original.team, [original, revival, fresh, legacy]), /task started fresh 2 times/);
 });

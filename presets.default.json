@@ -189,8 +189,10 @@
             "flutter-docs-latest",
             "kotlin-docs-latest",
             "swift-docs-latest",
-            "android-cli"
-          ]
+            "android-cli",
+            "herdr-agent-messenger"
+          ],
+          "prompt": "Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted; release it when done."
         },
         "game-dev": {
           "models": [
@@ -246,9 +248,10 @@
           ],
           "description": "Headless browser verification of web UIs with Playwright: navigate, interact, snapshot and screenshot",
           "skills": [
-            "playwright"
+            "playwright",
+            "herdr-agent-messenger"
           ],
-          "prompt": "Run the browser headless with ~/.agents/skills/playwright/scripts/playwright_cli.sh (the $CODEX_HOME path in the skill does not apply here) and always open with --browser chromium; never use --headed. Keep snapshots and screenshots under artifacts/ in the team worktree, close the browser when done, and do not modify product source."
+          "prompt": "Run the browser headless with ~/.agents/skills/playwright/scripts/playwright_cli.sh (the $CODEX_HOME path in the skill does not apply here) and always open with --browser chromium; never use --headed. Keep snapshots and screenshots under artifacts/ in the team worktree, close the browser when done, and do not modify product source. Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted; release it when done."
         },
         "tech-writer": {
           "models": [

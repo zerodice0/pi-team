@@ -15,10 +15,10 @@ import { herdrEnvironment } from './herdr-focus.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
-import { addedConditions, routingGuide } from './lifecycle.ts';
+import { addedConditions, attentionGuide, routingGuide } from './lifecycle.ts';
 import { repoSkills } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { runHasSession } from './subagents.ts';
+import { launchGroups, outputBinding, outputBlock, runHasSession, type Launch } from './subagents.ts';
 
 // Main mode: the main session runs on a preset's orchestrator as a fixed physical model (so the
 // thinking level, cache warming and cache stay as usual) and can delegate to that preset's roles
@@ -248,7 +248,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     working = false; usedMembers = false; count = 0;
     if (askRegistered || roleSkills) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool && name !== roleSkillsTool));
   };
-  const active = new Map<string, Registration>();
+  const active = new Map<string, Registration & { canWrite: boolean }>();
   const unregister = () => { for (const r of active.values()) r.dispose(); active.clear(); roles = []; };
   const register = (presets: Presets, name: string) => {
     unregister();
@@ -256,13 +256,15 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     try {
       for (const [role, item] of Object.entries(presets[name])) {
         if (role === 'orchestrator' || (role === 'image' && imageDisabled())) continue;
+        const definition = roleAgent(name, role, item, 'main', repo);
         const request: { version: 1; name: string; definition: object; result?: { ok: true; registration: Registration } | { ok: false; error: Error } } = {
-          version: 1, name: mainAgentName(role), definition: roleAgent(name, role, item, 'main', repo),
+          version: 1, name: mainAgentName(role), definition,
         };
         pi.events.emit('pi-subagents:runtime-agent-register:v1', request);
         if (!request.result) throw new Error('pi-team main mode requires the pi-subagents 0.90 runtime agent API.');
         if (!request.result.ok) throw request.result.error;
-        active.set(role, request.result.registration);
+        const registration = request.result.registration;
+        active.set(role, { dispose: () => registration.dispose(), canWrite: definition.tools.some(t => t === 'write' || t === 'edit') });
         roles.push(role);
       }
     } catch (e) { unregister(); throw e; }
@@ -409,6 +411,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
         '- When the goal is unclear, ask the user before delegating.',
         '- When you need the user’s decision before continuing, call team_ask and end your turn.',
+        attentionGuide,
       ].join('\n'),
       addedConditions,
       routingGuide(presets, preset, 'pi-team.'),
@@ -416,26 +419,22 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
       'Do not pass model. Give each member a complete brief (goal, background, scope it may change, done-when checks, what to report); it cannot see this conversation. It does have this repository\'s AGENTS.md and the user\'s global rules in its own prompt, so do not copy those; and it must read a fitting skill, or say why none fits, before its first command or edit.',
     ].filter(Boolean).join('\n\n');
   });
-  type Launch = { agent?: string; model?: unknown; options?: Launch; tasks?: Launch[]; chain?: (Launch & { parallel?: Launch[] })[] };
   pi.on('tool_call', event => {
     if (event.toolName !== 'subagent') return;
-    const input = event.input as Launch & { action?: string };
-    const array = <T>(value: T[] | undefined): T[] => Array.isArray(value) ? value : [];
-    const groups = [
-      [...(input.agent ? [input] : []), ...array(input.tasks ?? input.options?.tasks)],
-      ...array(input.chain ?? input.options?.chain).map(step => step?.parallel ? array(step.parallel) : [step]),
-    ];
+    const input = event.input as Launch;
+    const groups = launchGroups(input);
     const calls = groups.flat();
     const presets = load();
     const bad = calls.find(c => typeof c?.agent === 'string' && teamOnly(c.agent, presets))?.agent;
     if (bad) return { block: true, reason: `${bad} runs only inside a pi-team team. ${preset ? `Use ${roles.map(mainAgentName).join(', ')} here.` : 'Run /team main <preset> to delegate from the main session, or start a team.'}` };
-    if (!preset || input.action) return;
+    if (!preset || (input.action && input.action !== 'null')) return;
     const counts = new Map<string, number>();
     for (const group of groups) {
       const inGroup = new Map<string, number>();
       for (const call of group) {
         const role = roles.find(r => mainAgentName(r) === call?.agent);
         if (!role) continue;
+        if (active.get(role)?.canWrite === false && outputBinding(input, call)) return outputBlock(role);
         if (call.model !== undefined || call.options?.model !== undefined || input.options?.model !== undefined) {
           return { block: true, reason: 'Let the team role virtual model choose the physical model; do not pass model.' };
         }

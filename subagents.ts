@@ -7,6 +7,29 @@ import type { Participant } from './registry.ts';
 import { ago } from './disk.ts';
 import { clip, glyph, modelName, oneLine, spin, type Line } from './frame.ts';
 
+export type Launch = {
+  agent?: string; action?: string; model?: unknown; output?: unknown; options?: Launch;
+  tasks?: Launch[]; chain?: (Launch & { parallel?: Launch[] })[];
+};
+// Groups of children that can launch together. Scripted workflows resolve their children inside
+// pi-subagents, after this tool-call boundary; only structured children are visible here.
+export function launchGroups(input: Launch) {
+  const array = <T>(value: T[] | undefined): T[] => Array.isArray(value) ? value.filter(Boolean) : [];
+  return [
+    [...(input.agent ? [input] : []), ...array(input.tasks ?? input.options?.tasks)],
+    ...array(input.chain ?? input.options?.chain).map(step => step.parallel ? array(step.parallel) : [step]),
+  ];
+}
+export function outputBinding(parent: Launch, child = parent) {
+  // A workflow output path also enables default output paths for children without overrides.
+  // pi-subagents treats the provider placeholder string "null" as omitted.
+  const output = [child.output, child.options?.output, parent.output, parent.options?.output]
+    .find(value => value !== undefined && value !== 'null');
+  return output === true || (typeof output === 'string' && output !== 'false' && output.length > 0);
+}
+export const outputBlock = (role: string) => ({ block: true,
+  reason: `${role} has no write or edit tool and cannot write files. Omit output; the report comes back in the result, and you can save it yourself.` });
+
 // This session's background subagents for the side panel, read through pi-subagents' in-process RPC
 // (docs/extension-api.md, "Refresh a host view without polling"): one `status` read when the panel
 // opens, then one more after any change event, coalesced. Nothing is read while the panel is hidden.

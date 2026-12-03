@@ -11,6 +11,7 @@ import type { MainState } from './main-state.ts';
 import { after, test, type TestContext } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { Participant, Team } from './registry.ts';
+import type { Presets } from './presets.ts';
 
 const temp = mkdtempSync(join(tmpdir(), 'pi-team-surfaces-'));
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -25,6 +26,9 @@ const { headline, row } = await import('./frame.ts');
 const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
+const { guardDelegation } = await import('./index.ts');
+const { leadPrompt } = await import('./lifecycle.ts');
+const { loadStats, trackRun } = await import('./stats.ts');
 const { board, status, widget } = await import('./board.ts');
 const { teamLines, teamPanel } = await import('./panel.ts');
 const { writeLoadedRoleSkills } = await import('./role-skill-tool.ts');
@@ -177,15 +181,22 @@ test('Herdr pairs blocked events, gates signals outside Herdr, and only plays re
   ]);
 });
 
-function session(cwd: string, key: string) {
+const sessionPresets: Presets = { test: {
+  orchestrator: { models: ['mock/main:off'] }, task: { models: ['mock/member:off'], core: ['test-role-skill'] },
+  scout: { models: ['mock/member:off'], readOnly: true }, reader: { models: ['mock/member:off'], tools: ['read'] },
+  editor: { models: ['mock/member:off'], tools: ['read', 'edit'] },
+} };
+function session(cwd: string, key: string, installMain = true) {
   const handlers = new Map<string, ((event: any, context: ExtensionContext) => unknown)[]>();
   const listeners = new Map<string, (event: unknown) => void>();
   const blocked: unknown[] = [];
   const tools = new Map<string, { name: string; execute(id: string, args: object): Promise<{ content: { text: string }[] }> }>();
   let active: string[] = [];
   let idle = true;
+  let registerHandlers = installMain;
   const pi = {
     on(name: string, handler: (event: any, context: ExtensionContext) => unknown) {
+      if (!registerHandlers) return;
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
     events: {
@@ -198,6 +209,7 @@ function session(cwd: string, key: string) {
     },
     registerTool(tool: { name: string }) { tools.set(tool.name, tool as ReturnType<typeof tools.get> & object); },
     getActiveTools: () => active,
+    getAllTools: () => [...tools.values()],
     setActiveTools: (names: string[]) => { active = names; },
     getThinkingLevel: () => 'off',
     appendEntry() {},
@@ -208,15 +220,97 @@ function session(cwd: string, key: string) {
       getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset: 'test' } }] },
   } as unknown as ExtensionContext;
   const main = mainMode(pi as unknown as ExtensionAPI,
-    () => ({ test: { orchestrator: { models: ['mock/main:off'] }, task: { models: ['mock/member:off'], core: ['test-role-skill'] } } }),
+    () => sessionPresets,
     cwd, () => {}, () => {});
+  registerHandlers = true;
   const emit = async (name: string, event = {}) => {
-    for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
+    for (const handler of handlers.get(name) ?? []) {
+      const result = await handler(event, ctx);
+      if (name === 'tool_call' && (result as { block?: boolean } | undefined)?.block) return result as { block: true; reason: string };
+    }
   };
   const team = () => getTeam(mainTeamId(key))!;
-  return { tools, ctx, emit, blocked, main, listeners, team, state: () => team().mainState,
+  return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, state: () => team().mainState,
     setIdle: (value: boolean) => { idle = value; }, active: () => active };
 }
+
+test('main mode checks write and edit capability for single launches and visible workflow children', async t => {
+  const { emit } = session(checkout('main-output'), 'main-output-owner');
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  const call = (input: object) => emit('tool_call', { toolName: 'subagent', toolCallId: 'out', input });
+  const scout = { agent: 'pi-team.scout', task: 'Inspect the routes.' };
+  const reader = { agent: 'pi-team.reader', task: 'Inspect the repository.' };
+  const editor = { agent: 'pi-team.editor', task: 'Revise the notes.' };
+  const out = 'artifacts/notes/x.md';
+  const reason = /no write or edit tool.*report comes back in the result.*save it yourself/;
+  for (const input of [
+    { ...scout, output: out }, { ...scout, options: { output: out } }, { ...scout, output: true },
+    { ...scout, action: 'null', options: { output: out } }, { tasks: [editor, { ...scout, output: out }] }, { tasks: [reader], options: { output: out } },
+    { chain: [{ ...reader, options: { output: out } }] }, { chain: [{ parallel: [{ ...scout, output: out }] }] },
+  ]) assert.match((await call(input))?.reason ?? '', reason);
+  for (const input of [scout, { ...scout, output: false }, { ...scout, options: { output: 'null' } },
+    { ...editor, output: out }, { tasks: [{ ...scout, output: false }, { ...editor, output: out }] }]) {
+    assert.equal(await call(input), undefined);
+  }
+});
+
+test('the lead explains the read-only output restriction before its general workflow guard', async t => {
+  const cwd = checkout('lead-output');
+  const team = { ...fixture('lead-output', cwd), preset: 'test' };
+  const { emit, api } = session(cwd, 'lead-output-owner', false);
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  const roles = new Map([['scout', { canWrite: false, dispose() {} }], ['editor', { canWrite: true, dispose() {} }]]);
+  guardDelegation(api, team, sessionPresets, roles, () => {});
+  const call = (input: object) => emit('tool_call', { toolName: 'subagent', toolCallId: 'out', input });
+  const scout = { agent: 'pi-team.test-scout', options: { output: 'artifacts/notes/x.md' } };
+  for (const input of [scout, { tasks: [scout] }, { chain: [{ parallel: [scout] }] }]) {
+    assert.match((await call(input))?.reason ?? '', /scout has no write or edit tool.*Omit output/);
+  }
+  assert.equal(await call({ ...scout, options: {} }), undefined);
+  assert.equal(await call({ agent: 'pi-team.test-editor', output: 'artifacts/notes/x.md' }), undefined);
+  assert.ok((await call({ tasks: [{ agent: 'pi-team.test-editor' }] }))?.block, 'lead workflows remain disallowed');
+});
+
+test('main and lead prompts treat a long-running tool notice as a status signal only', async t => {
+  const cwd = checkout('attention');
+  const { emit } = session(cwd, 'attention-owner');
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  const sections: Record<string, string> = {};
+  await emit('before_agent_start', { systemPromptOptions: { sections } });
+  const pattern = /^- If a needs-attention notice only reports a long-running tool or no recent output, check status once if unsure; do not steer or tell the user unless the run is stuck or failed\.$/m;
+  assert.match(sections['pi-team-main'], pattern);
+  assert.match(leadPrompt({ ...fixture('lead-attention', cwd), preset: 'test' }, sessionPresets), pattern);
+});
+
+test('scout telemetry saves distinct successful read paths without merging resumed reads', async t => {
+  const cwd = checkout('scout-reads');
+  const team = fixture('scout-reads', cwd);
+  const { emit, api } = session(cwd, 'scout-reads-session', false);
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  const p: Participant = { key: 'scout-1', role: 'scout', state: 'done', pid: process.pid, at: Date.now(),
+    sessionId: 'scout-reads-session', sideEffects: false, tokens: 0 };
+  trackRun(api, team, () => p);
+  await emit('session_start', { reason: 'startup' });
+  const before = (prompt: string) => emit('before_agent_start', { systemPrompt: '', messageType: 'user', prompt });
+  const read = async (path: string, isError = false) => {
+    const event = { toolName: 'read', toolCallId: path };
+    await emit('tool_execution_start', { ...event, args: { path } });
+    await emit('tool_execution_end', { ...event, result: { content: [] }, isError });
+  };
+  await before('Goal: Inspect the repository.');
+  await read('a.ts');
+  await read(join(cwd, 'a.ts'));
+  await read('b.ts', true);
+  await read('subagent-artifacts/123_task_output.md');
+  await before('You are reviving a previous subagent conversation. Original run: scout-1');
+  await read('c.ts');
+  await emit('agent_settled');
+  const run = loadStats().find(r => r.team === team.id);
+  assert.equal(run?.resumed, true);
+  assert.deepEqual(run?.readPaths, ['a.ts']);
+});
 
 test('main mode persists waiting and done, delivers questions even with a busy registry, and releases blocked on off', async t => {
   const cwd = checkout('lifecycle');

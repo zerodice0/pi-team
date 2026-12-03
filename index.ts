@@ -27,10 +27,12 @@ import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { repoSkills, skillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
+import { launchGroups, outputBinding, outputBlock, type Launch } from './subagents.ts';
 import { backfillStats, directWork, loadStats, retroAsk, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
 import { errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
 interface Registration { dispose(): void }
+type RoleRegistration = Registration & { canWrite: boolean };
 interface RequiredExtensionAPI {
   registerRequiredChildExtensions(input: { sessionId: string; extensions: { id: string; path: string }[]; requireForAllRunners: boolean }): Registration;
 }
@@ -43,7 +45,7 @@ async function requiredExtensions(): Promise<RequiredExtensionAPI> {
 // team's captured definition, even if another checkout regenerates that preset.
 const scopedAgent = (team: Team, role: string) => `pi-team.${team.preset}-${role}.team-${team.id}`;
 function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
-  const active = new Map<string, Registration>();
+  const active = new Map<string, RoleRegistration>();
   const dispose = () => { for (const registration of active.values()) registration.dispose(); active.clear(); };
   pi.on('session_start', () => {
     // Read at each start, so skills the repository adds while the team runs reach members after /reload.
@@ -51,13 +53,15 @@ function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
     try {
       for (const [role, item] of Object.entries(presets[team.preset])) {
         if (role === 'orchestrator' || (role === 'image' && imageDisabled())) continue;
+        const definition = roleAgent(team.preset, role, item, 'team', repo);
         const request: { version: 1; name: string; definition: object; result?: { ok: true; registration: Registration } | { ok: false; error: Error } } = {
-          version: 1, name: scopedAgent(team, role), definition: roleAgent(team.preset, role, item, 'team', repo),
+          version: 1, name: scopedAgent(team, role), definition,
         };
         pi.events.emit('pi-subagents:runtime-agent-register:v1', request);
         if (!request.result) throw new Error('pi-team requires the pi-subagents 0.90 runtime agent API.');
         if (!request.result.ok) throw request.result.error;
-        active.set(role, request.result.registration);
+        const registration = request.result.registration;
+        active.set(role, { dispose: () => registration.dispose(), canWrite: definition.tools.some(t => t === 'write' || t === 'edit') });
       }
     } catch (e) { dispose(); throw e; }
   });
@@ -201,8 +205,14 @@ function snapshots(pi: ExtensionAPI, team: Team) {
   });
   pi.on('session_shutdown', () => { clearInterval(timer); cancelReply?.(); });
 }
-function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active: Map<string, Registration>, reopened: () => void) {
+export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active: Map<string, RoleRegistration>, reopened: () => void) {
   const pending = new Map<string, string | undefined>();
+  const prefix = `pi-team.${team.preset}-`;
+  const suffix = `.team-${team.id}`;
+  const roleOf = (agent: unknown) => {
+    const name = typeof agent === 'string' && agent.startsWith(prefix) ? agent.slice(prefix.length) : '';
+    return name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+  };
   const isMemberLaunch = (payload: unknown) => {
     const agent = (payload as { agent?: unknown } | undefined)?.agent;
     return typeof agent === 'string' && agent.startsWith(`pi-team.${team.preset}-`) && agent.endsWith(`.team-${team.id}`);
@@ -214,7 +224,7 @@ function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active:
   pi.on('session_shutdown', () => { offAsync(); offForeground(); });
   pi.on('tool_call', e => {
     if (e.toolName !== 'subagent') return;
-    const input = e.input as Record<string, unknown>;
+    const input = e.input as Launch & Record<string, unknown>;
     const block = (reason: string) => ({ block: true, reason });
     const options = input.options && typeof input.options === 'object' ? input.options : {};
     if (Object.hasOwn(input, 'model') || Object.hasOwn(options, 'model')) return block('Let the team role virtual model choose the physical model; do not pass model.');
@@ -225,12 +235,12 @@ function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, active:
       pending.set(e.toolCallId, undefined);
       return;
     }
-    const prefix = `pi-team.${team.preset}-`;
-    const agent = input.agent;
-    let role = typeof agent === 'string' && agent.startsWith(prefix) ? agent.slice(prefix.length) : '';
-    const suffix = `.team-${team.id}`;
-    if (role.endsWith(suffix)) role = role.slice(0, -suffix.length);
-    if (!role || role === 'orchestrator' || !Object.hasOwn(presets[team.preset], role)) return block(`Unknown team agent ${String(agent)}. Use one of: ${roleList(presets, team.preset).join(', ')}.`);
+    for (const child of launchGroups(input).flat()) {
+      const role = roleOf(child.agent);
+      if (active.get(role)?.canWrite === false && outputBinding(input, child)) return outputBlock(role);
+    }
+    const role = roleOf(input.agent);
+    if (!role || role === 'orchestrator' || !Object.hasOwn(presets[team.preset], role)) return block(`Unknown team agent ${String(input.agent)}. Use one of: ${roleList(presets, team.preset).join(', ')}.`);
     if (role === 'image' && imageDisabled()) return block(`Image role disabled: ${imageDisabled()}`);
     if (input.action || ['workflow', 'args', 'cwd', 'worktree', 'runner', 'profile', 'machine', 'gate', 'tasks', 'chain', 'script', 'isolation', 'agentScope', 'extensions', 'subagentOnlyExtensions'].some(k => Object.hasOwn(input, k) || Object.hasOwn(options, k))) {
       return block('Run a direct team role in this worktree without alternate launch options.');

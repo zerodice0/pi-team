@@ -99,6 +99,7 @@ export const memberCacheRetention = () => shellMember || 'short';
 // The lead works like main mode: small work itself, the rest to members. Each rule is one the lead
 // can check while working; a plain "delegate big work" let small jobs grow inside the lead (on
 // 2026-11-26 a lead with a 250k context ran bash 247 times, 78% of its cost).
+export const attentionGuide = '- If a needs-attention notice only reports a long-running tool or no recent output, check status once if unsure; do not steer or tell the user unless the run is stuck or failed.';
 const balance = [
   'Do small work yourself and delegate the rest. Your context is re-read on every turn, so keep it for the user and for decisions:',
   '- Do it yourself when it is small: answering from what you know, reading one or two known files, an edit of a few lines in a file you already know, a git or file command with short output.',
@@ -109,6 +110,7 @@ const balance = [
   '- For a follow-up on the same files, resume the member that did the previous round instead of starting a fresh one that has to reread everything: find its exact run id with subagent action "status" or "children.list" (a "Mission" id is not a run id), then call action "resume" with that id and a message. Start a fresh member only for a different role, when resume is rejected, or when the previous one has a very large context.',
   '- Call team_peers only when you need addresses, states or current steps.',
   '- Before telling the user what a member is doing, call team_peers and read its step: a long-running bash call may be a wait loop rather than a build or test.',
+  attentionGuide,
   '- When you finish with team_report status done, you get a retrospective draft built from the run records; follow its instructions briefly.',
   '- When a task needs knowledge a role does not carry, search installed skills with team_skills and give that one member the extra skills through the subagent skill option. New skills are not installed during a team run; mention the gap in your report instead.',
 ].join('\n');

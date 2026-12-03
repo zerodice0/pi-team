@@ -24,6 +24,20 @@ test('modeler gets the complete bundled set, with routing and delivery checks in
   for (const name of collisions) assert.equal(local.find(s => s.name === name)?.filePath, join(blenderSkillsDir, name, 'SKILL.md'));
 });
 
+test('member reports lead with the short summary and keep the detailed headings', () => {
+  const scout = defaults.presets.base.roles.scout;
+  const prompt = roleAgent('mix', 'scout', { ...scout, models: [] }).systemPrompt;
+  assert.match(prompt, /Start your final response with a short Summary block, well under 1,500 characters: verdict or result.*open issues.*changed files.*artifact paths[^\n]*\n\nThen give the detailed report under these headings: Result; Checks.*Open issues; Changed files.*Artifacts/);
+});
+
+test('mobile and QA members get HAM and must confirm a granted claim before using a device', () => {
+  for (const role of ['mobile-dev', 'qa-tester'] as const) {
+    const agent = roleAgent('mix', role, { ...defaults.presets.base.roles[role], models: [] });
+    assert.ok(agent.skills.includes('herdr-agent-messenger'));
+    assert.match(agent.systemPrompt, /Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted; release it when done\./);
+  }
+});
+
 test('repo skills override bundled skills for both listed and core skills, without giving a lead the bundle', t => {
   const root = mkdtempSync(join(tmpdir(), 'pi-team-skills-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
