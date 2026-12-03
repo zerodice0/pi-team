@@ -289,7 +289,8 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           const { mark, tone, summary: state, summaryTone } = headline(d);
           const own = thisSession(d);
           const routes = view === 1 && own ? routesLine(ownRoutes, inner) : undefined;
-          const skills = view === 1 ? roleSkillsLine(d.team.loadedRoleSkills, inner) : undefined;
+          const leadOnline = d.team.kind === 'main' ? d.mainOnline : isLive(d.lead) && leadState(d.lead, d.team.createdAt) !== 'stale';
+          const skills = view === 1 && leadOnline ? roleSkillsLine(d.team.loadedRoleSkills, inner) : undefined;
           return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: teamHeadingRight(own, state, summaryTone), keepRight: d.team.kind === 'main' },
             ...(view === 1 ? teamDetails(d.team, inner - 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []),
             ...(routes ? [routes] : []), ...(skills ? [skills] : []), blank];

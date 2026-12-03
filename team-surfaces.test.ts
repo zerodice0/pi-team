@@ -509,15 +509,27 @@ test('the own panel card and board Team screen read and clear the same role skil
   assert.equal(writeLoadedRoleSkills(team.id, claim, ['modeler', 'animator']), true);
   assert.deepEqual(panel(true).find(item => item?.[0].startsWith('skills:')), line);
   assert.ok(!panel(false).some(item => item?.[0].startsWith('skills:')));
-  for (const loaded of [true, false]) {
+  const shownOnBoard = async (id: string) => {
     const u = overlay(cwd, session);
-    const running = board(u.ctx);
-    try {
-      u.key('\t');
-      assert.equal(u.render().some(row => row.includes(line[0])), loaded);
-    } finally { u.close(); await running; }
-    if (loaded) assert.equal(writeLoadedRoleSkills(team.id, claim, []), true);
-  }
+    const running = board(u.ctx, id);
+    try { return u.render().some(row => row.includes(line[0])); }
+    finally { u.close(); await running; }
+  };
+  assert.equal(await shownOnBoard(team.id), true);
+  lead(team, { at: Date.now() - 11_000 });
+  assert.equal(await shownOnBoard(team.id), false);
+  assert.deepEqual(read().loadedRoleSkills, ['modeler', 'animator']);
+  lead(team);
+  assert.equal(writeLoadedRoleSkills(team.id, claim, []), true);
+  assert.equal(await shownOnBoard(team.id), false);
+
+  const worktree = fixture('role-skills-worktree', cwd);
+  lead(worktree, { sessionId: 'worktree-lead' });
+  assert.equal(writeLoadedRoleSkills(worktree.id, { pid: process.pid, sessionId: 'worktree-lead' }, ['modeler', 'animator']), true);
+  assert.equal(await shownOnBoard(worktree.id), true);
+  lead(worktree, { state: 'stopped' });
+  assert.equal(await shownOnBoard(worktree.id), false);
+  assert.deepEqual(getTeam(worktree.id)?.loadedRoleSkills, ['modeler', 'animator']);
   assert.equal(read().loadedRoleSkills, undefined);
   assert.ok(!panel(true).some(item => item?.[0].startsWith('skills:')));
 });
