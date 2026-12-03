@@ -343,9 +343,9 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     shared[RELOAD]?.delete(key);
     process.env.PI_TEAM_MAIN_KEY = key;
     const herdr = herdrEnvironment();
-    const lookup: NonNullable<typeof paneLocation> = { ready: false, value: { pane: herdr?.pane, workspace: herdr?.workspace } };
+    const lookup: NonNullable<typeof paneLocation> = { ready: false, value: { pane: herdr?.pane } };
     paneLocation = lookup;
-    // Record the pane immediately; the alias and workspace lookup must not delay startup.
+    // Record the pane immediately; the alias lookup must not delay startup.
     void lookupMainPane(lookup.value).then(value => {
       if (paneLocation !== lookup) return;
       lookup.value = value;

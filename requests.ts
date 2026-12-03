@@ -16,7 +16,7 @@ function paneCommand() {
   return { file: process.env.HERDR_BIN_PATH || 'herdr', args: ['pane', 'get', pane] };
 }
 const paneOptions = { encoding: 'utf8', timeout: 1500 } as const;
-const paneInfo = (out: string) => (JSON.parse(out) as { result?: { pane?: { tokens?: { alias?: unknown }; label?: unknown; workspace_id?: unknown } } }).result?.pane;
+const paneInfo = (out: string) => (JSON.parse(out) as { result?: { pane?: { tokens?: { alias?: unknown }; label?: unknown } } }).result?.pane;
 const nonempty = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
 const execPane = promisify(execFile);
 
@@ -27,8 +27,7 @@ export async function lookupMainPane(location: MainPane): Promise<MainPane> {
   try {
     const { stdout } = await execPane(command.file, command.args, paneOptions);
     const pane = paneInfo(stdout);
-    return { ...location, sessionName: nonempty(pane?.tokens?.alias),
-      workspace: location.pane ? nonempty(pane?.workspace_id) ?? location.workspace : undefined };
+    return { ...location, sessionName: nonempty(pane?.tokens?.alias) };
   } catch { return location; }
 }
 function askerPaneName() {

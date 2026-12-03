@@ -19,10 +19,12 @@ export function findMainTeam(session?: string) {
   return team?.kind === 'main' && team.session === session ? team : undefined;
 }
 
-export type MainPane = Pick<Team, 'pane' | 'workspace' | 'sessionName'>;
+// A main team stores its pane for focusing but never a workspace: pi-team versions that predate main
+// teams treat a recorded workspace as the team's own and may close it, which here is the user's workspace.
+export type MainPane = Pick<Team, 'pane' | 'sessionName'>;
 export function mainRecord(session: string, cwd: string, preset: string, location: MainPane = {}): Team {
   const worktree = realpathSync(cwd);
-  return { id: mainTeamId(session), kind: 'main', session, ...location, preset, worktree, repo: repoRoot(worktree) ?? worktree,
+  return { id: mainTeamId(session), kind: 'main', session, sessionName: location.sessionName, pane: location.pane, preset, worktree, repo: repoRoot(worktree) ?? worktree,
     branch: '', base: '', baseCommit: '', goal: '', createdAt: Date.now() };
 }
 
@@ -40,9 +42,9 @@ function updateMainTeam(id: string, claim: LeadClaim, change: (team: Team) => Te
   }, 3);
 }
 
-export function refreshMainTeamPane(id: string, claim: LeadClaim, { sessionName, pane, workspace }: MainPane) {
-  return updateMainTeam(id, claim, team => team.sessionName !== sessionName || team.pane !== pane || team.workspace !== workspace
-    ? { ...team, sessionName, pane, workspace } : undefined);
+export function refreshMainTeamPane(id: string, claim: LeadClaim, { sessionName, pane }: MainPane) {
+  return updateMainTeam(id, claim, team => team.sessionName !== sessionName || team.pane !== pane || team.workspace !== undefined
+    ? { ...team, sessionName, pane, workspace: undefined } : undefined);
 }
 
 export function writeMainState(id: string, claim: LeadClaim, mainState?: MainState, mainResumeQuestion?: MainQuestion) {

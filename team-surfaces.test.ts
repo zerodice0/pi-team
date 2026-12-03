@@ -226,7 +226,8 @@ test('main mode persists waiting and done, delivers questions even with a busy r
   assert.equal(tools.has('team_ask'), false);
   await emit('session_start', { reason: 'startup' });
   assert.equal(team().pane, 'test-pane');
-  await until(() => team().workspace === 'test-workspace');
+  await until(() => team().sessionName === 'test-alias');
+  assert.equal(team().workspace, undefined);
   assert.equal(team().sessionName, 'test-alias');
   assert.ok(active().includes('team_ask'));
   assert.deepEqual(state(), { phase: 'done' });
