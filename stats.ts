@@ -712,15 +712,19 @@ export function retroReport(teamId: string, all = loadStats()) {
     const fresh = mine.filter(r => !isRevivalNotice(r.task) && (!r.resumed || r.brief));
     if (role === 'orchestrator') {
       if (mine.length > 1) notes.push(`The lead used ${mine.length} sessions in this team.`);
-    } else if (role === 'scout') {
-      const scouts = fresh.map(r => ({ key: r.key, reads: new Set(r.readPaths) })).filter(r => r.reads.size);
-      for (const [i, a] of scouts.entries()) for (const b of scouts.slice(i + 1)) {
+    } else {
+      // Members of one role often run side by side on different work (two devices, two worktrees), and
+      // a run that is still going cannot be resumed. Flag a fresh launch only when it started after an
+      // earlier fresh run of the role had ended and the two read at least half of the smaller run's
+      // distinct paths in common; runs recorded without read paths give no signal.
+      const sized = fresh.map(r => ({ key: r.key, startedAt: r.startedAt, endedAt: r.endedAt, reads: new Set(r.readPaths) }))
+        .filter(r => r.reads.size).sort((x, y) => x.startedAt - y.startedAt);
+      for (const [i, a] of sized.entries()) for (const b of sized.slice(i + 1)) {
+        if (b.startedAt < a.endedAt) continue;
         const shared = [...a.reads].filter(path => b.reads.has(path)).length;
         const smaller = Math.min(a.reads.size, b.reads.size);
-        if (shared / smaller >= 0.5) notes.push(`scout runs ${a.key} and ${b.key} overlapped on ${shared} of ${smaller} distinct read paths in the smaller set (threshold ≥50%): check whether resuming one would have avoided rereading.`);
+        if (shared / smaller >= 0.5) notes.push(`${role} runs ${a.key} and ${b.key} overlapped on ${shared} of ${smaller} distinct read paths in the smaller set (threshold ≥50%), the second starting after the first ended: check whether resuming one would have avoided rereading.`);
       }
-    } else if (fresh.length > 1) {
-      notes.push(`${role} started fresh ${fresh.length} times in this team: check whether resuming one member would have avoided rereading (${fresh.map(r => k(r.maxContext)).join(', ')} max context).`);
     }
     if (past.length >= 3) {
       const ratio = avg(mine.map(r => r.cost)) / Math.max(1e-9, avg(past.map(r => r.cost)));

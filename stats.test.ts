@@ -166,11 +166,11 @@ fake report section
 });
 
 test('the scout re-spawn signal needs at least half the smaller read set, and ignores revivals', () => {
-  const a = recordedRun('scout-1', 'scout', { readPaths: ['a', 'a', 'b', 'c', 'd', 'e', 'f'] });
-  const disjoint = recordedRun('scout-2', 'scout', { readPaths: ['x', 'y'] });
-  const below = recordedRun('scout-3', 'scout', { readPaths: ['a', 'g', 'h'] });
-  const half = recordedRun('scout-4', 'scout', { readPaths: ['b', 'b', 'z'] });
-  const resumed = recordedRun('scout-5', 'scout', { resumed: true, readPaths: ['a', 'b', 'c'] });
+  const a = recordedRun('scout-1', 'scout', { startedAt: 0, endedAt: 1, readPaths: ['a', 'a', 'b', 'c', 'd', 'e', 'f'] });
+  const disjoint = recordedRun('scout-2', 'scout', { startedAt: 2, endedAt: 3, readPaths: ['x', 'y'] });
+  const below = recordedRun('scout-3', 'scout', { startedAt: 4, endedAt: 5, readPaths: ['a', 'g', 'h'] });
+  const half = recordedRun('scout-4', 'scout', { startedAt: 6, endedAt: 7, readPaths: ['b', 'b', 'z'] });
+  const resumed = recordedRun('scout-5', 'scout', { startedAt: 8, endedAt: 9, resumed: true, readPaths: ['a', 'b', 'c'] });
   const old = recordedRun('scout-6');
   assert.doesNotMatch(retroReport(a.team, [a, disjoint, below, resumed, old]), /resuming one would have avoided rereading/);
   const signal = retroReport(a.team, [a, disjoint, below, half, resumed, old]);
@@ -183,6 +183,20 @@ test('a resumed original retains its one fresh launch, not another role spawn', 
   const revival = recordedRun('task-2', 'task', { resumed: true });
   const fresh = recordedRun('task-3', 'task');
   const legacy = recordedRun('task-4', 'task', { task: 'You are reviving a previous subagent conversation. Original run: member-1' });
-  assert.doesNotMatch(retroReport(original.team, [original, revival, legacy]), /started fresh/);
-  assert.match(retroReport(original.team, [original, revival, fresh, legacy]), /task started fresh 2 times/);
+  assert.doesNotMatch(retroReport(original.team, [original, revival, legacy]), /avoided rereading/);
+  // Without recorded reads, two fresh members of a role are not evidence of a missed resume.
+  assert.doesNotMatch(retroReport(original.team, [original, revival, fresh, legacy]), /avoided rereading/);
+});
+
+test('fresh members of one role are flagged only when sequential and reading the same files', () => {
+  const at = (start: number, end: number) => ({ startedAt: start, endedAt: end });
+  const first = recordedRun('mobile-dev-1', 'mobile-dev', { ...at(0, 100), readPaths: ['a', 'b', 'c'] });
+  const parallel = recordedRun('mobile-dev-2', 'mobile-dev', { ...at(50, 150), readPaths: ['a', 'b', 'c'] });
+  const other = recordedRun('mobile-dev-3', 'mobile-dev', { ...at(200, 300), readPaths: ['x', 'y'] });
+  assert.doesNotMatch(retroReport(first.team, [first, parallel, other]), /avoided rereading/);
+  const again = recordedRun('mobile-dev-4', 'mobile-dev', { ...at(400, 500), readPaths: ['a', 'b', 'z'] });
+  const signal = retroReport(first.team, [first, parallel, other, again]);
+  assert.match(signal, /mobile-dev runs mobile-dev-1 and mobile-dev-4 overlapped on 2 of 3/);
+  assert.match(signal, /mobile-dev runs mobile-dev-2 and mobile-dev-4 overlapped/);
+  assert.doesNotMatch(signal, /mobile-dev-1 and mobile-dev-2/);
 });
