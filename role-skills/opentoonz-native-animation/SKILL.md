@@ -11,7 +11,18 @@ description: OpenToonz 1.8로 2D 애니메이션 장면(.tnz)을 코드로 작�
 
 1. **실행기를 찾습니다.** 시스템 패키지가 아니라 사용자 전용 설치일 수 있습니다. 이 호스트(winmini)의 실행기는 `~/.local/opt/opentoonz-1.8.0/bin/opentoonz-local`이며, 첫 인자로 `tcomposer`·`tconverter`를 받습니다. 실행기가 설정하는 라이브러리·Qt 플러그인 경로를 우회해 `root/usr/bin`의 실행 파일을 직접 부르지 않습니다.
 2. **공용 HOME을 확인합니다.** 이 실행기는 `HOME`을 설치본의 `home/`으로 고정하고 `TOONZROOT` 등을 그 아래로 지정합니다. 그래서 같은 설치본의 GUI·tcomposer를 다른 세션과 동시에 돌리면 설정과 캐시가 섞입니다. 시작 전에 `pgrep -a -x 'opentoonz|tcomposer'`가 비어 있는지 보고, 있으면 멈추고 조율합니다.
-3. **표시 환경을 읽습니다.** 에이전트 패널에는 `DISPLAY`가 비어 있을 수 있습니다. 매 실행 직전에 `systemctl --user show-environment`에서 `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`를 가져오고 `QT_QPA_PLATFORM=xcb`로 띄웁니다. `XAUTHORITY` 경로는 로그인마다 바뀌므로 기록된 값을 재사용하지 않습니다. 값을 추측하거나 Xvfb를 새로 설치하지 않습니다.
+3. **GUI는 자기 가상 세션에서 띄웁니다.** 사용자 화면의 `DISPLAY`는 기본으로 쓰지 않습니다. 화면이 꺼져 있으면(DPMS off) KWin이 새 X11 창을 숨긴 채 두어 창을 찾지도 캡처하지도 못하고, 화면이 켜져 있으면 앱이 사용자 화면을 차지합니다. 대신 GUI 조작 전체를 스크립트 하나로 만들어 KWin 가상 세션 안에서 실행합니다.
+
+   ```sh
+   env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u QT_QPA_PLATFORM \
+     kwin_wayland --virtual --xwayland --width 1920 --height 1080 \
+     --socket ot-<작업 이름>-$$ --exit-with-session <GUI 작업 스크립트>
+   ```
+
+   - 세션 안의 `DISPLAY`는 KWin이 정합니다(예: `:2`). 스크립트가 끝나면 KWin도 함께 끝납니다. 끝난 뒤 `kwin_wayland --virtual`과 자기 OpenToonz 프로세스가 남지 않았는지 확인합니다.
+   - 스크립트 안에서 `export QT_QPA_PLATFORM=xcb`를 직접 지정합니다. 바깥의 `QT_QPA_PLATFORM=offscreen`이 새어 들어오면, 실행기가 `${QT_QPA_PLATFORM:-xcb}`를 따르므로 창이 하나도 생기지 않습니다.
+   - 추가 설치나 sudo가 필요 없습니다(KWin 6.8.3에서 확인). Xvfb를 새로 설치하지 않습니다.
+   - `kwin_wayland`가 없는 호스트에서만 사용자 세션 값을 씁니다. 매 실행 직전에 `systemctl --user show-environment`에서 `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`를 가져옵니다. 여기에 `DISPLAY`가 없으면(Steam 게임 모드의 gamescope 세션 등) `/run/user/<uid>/gamescope-environment`를 확인합니다. 이 경로는 앱이 사용자 화면에 뜨므로, 그렇게 했다고 보고합니다. `XAUTHORITY` 경로는 로그인마다 바뀌므로 기록된 값을 재사용하지 않습니다.
 4. **도구를 확인합니다.** 창 조작에 `xdotool`, 창 캡처에 ImageMagick `import`, 인코딩에 `ffmpeg`·`ffprobe`, 픽셀 검사에 Pillow·numpy가 있는 Python이 필요합니다. PATH의 `python3`가 Pillow 없는 인터프리터로 잡힐 수 있으니 실제 인터프리터를 확인합니다.
 5. 작업 파일·렌더·캡처·로그는 작업 저장소 경로에 둡니다. `/tmp`에 두지 않으며, GUI의 `TMPDIR`도 작업 경로 아래로 지정합니다.
 
@@ -39,7 +50,10 @@ description: OpenToonz 1.8로 2D 애니메이션 장면(.tnz)을 코드로 작�
 
 ### 4. 실제 GUI에서 저장하고 다시 엽니다
 
-- 자기가 띄운 GUI 프로세스의 창만 다룹니다. `xdotool search --onlyvisible --pid <자기 PID>`로 창 ID를 찾고, `import -window <창 ID>`로 그 창만 캡처합니다. 전체 화면이나 다른 사람의 창을 캡처하지 않습니다.
+- 저장 세션과 재열기 세션은 각각 별도의 가상 세션 스크립트로 실행합니다(「시작하기 전에」 3번). 실행, 창 찾기, 키 입력, 캡처, 종료까지 모든 GUI 조작을 그 스크립트 안에서 끝냅니다. 세션을 띄워 두고 바깥에서 `DISPLAY=:N`으로 조작하는 방식은 확인되지 않았으므로 쓰지 않습니다.
+- 스크립트 안에서 `export QT_QPA_PLATFORM=xcb`와 `TMPDIR`(작업 경로 아래)을 지정한 뒤 실행기를 띄웁니다.
+- 자기가 띄운 GUI 프로세스의 창만 다룹니다. `xdotool search --onlyvisible --pid <자기 PID>`로 창 ID를 찾고, `import -window <창 ID>`로 그 창만 캡처합니다. 전체 화면이나 다른 사람의 창을 캡처하지 않습니다. rootless Xwayland에서는 root 창 캡처(`import -window root`, `magick x:root`)가 항상 실패하므로 쓰지 않습니다.
+- `--onlyvisible` 결과가 0개이거나 `import`가 「missing an image filename」으로 실패하면, 창이 숨겨진 것입니다. OpenToonz 문제가 아닙니다. 사용자 화면에서 띄우지 않았는지, 세션 안의 `QT_QPA_PLATFORM`이 `xcb`인지 확인합니다.
 - 다른 프로젝트 폴더의 장면을 열면 「OpenToonz 1.8 - Question」 대화상자가 프로젝트 전환을 묻습니다. 이 창도 자기 PID로 찾아 캡처한 뒤 응답합니다.
 - 저장은 Ctrl+S(장면만 저장)를 씁니다. Save All은 level 파일까지 다시 써서 원본 그림을 바꿀 수 있으므로 쓰지 않습니다.
 - 정상 종료 뒤 별도 실행으로 같은 장면을 다시 열어 level 연결이 깨지지 않았는지 캡처합니다. 캡처의 프레임 번호가 의도한 값인지 직접 확인합니다. frame 필드 클릭·입력으로 seek하는 좌표는 창 배치에 따라 달라지므로 캡처로 결과를 확인합니다.
@@ -52,6 +66,7 @@ description: OpenToonz 1.8로 2D 애니메이션 장면(.tnz)을 코드로 작�
 opentoonz-local tcomposer <scene.tnz> -o <out-dir>/<name>.png -range 1 <N> -nthreads 1
 ```
 
+- tcomposer는 표시 화면이 필요 없습니다. GUI 스크립트와 같은 가상 세션 안에서 돌려도 되고, 세션 밖에서 `env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY QT_QPA_PLATFORM=offscreen`으로 돌려도 됩니다. 두 방식과 사용자 화면에서 돌린 결과가 픽셀 단위로 같았습니다(2026-12 rogallyx·winmini). 사용자 화면의 `DISPLAY`를 빌리지 않습니다.
 - 출력은 `<name>.0001.png`부터 번호가 붙습니다. 기대한 파일 목록과 정확히 같은지, 모든 프레임의 크기·모드·알파 범위가 맞는지 확인합니다.
 - 이전 회차에서 채택한 구간이 있으면 새 렌더의 그 구간을 이전 렌더와 RGBA 전체 픽셀로 비교해 차이가 0인지 확인합니다. 바꾸려던 구간만 달라졌는지도 기록합니다.
 - 렌더는 무거운 작업입니다. 다른 세션의 렌더·빌드와 겹치지 않게 하고 `-nthreads 1`로 돌립니다.
