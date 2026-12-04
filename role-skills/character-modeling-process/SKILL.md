@@ -1,0 +1,68 @@
+---
+name: character-modeling-process
+description: Build, compare, and deliver recognizable 3D characters or mascots from drawings or written character sheets. Use before modeling, rigging, or making loop animations for them.
+---
+
+# Character modeling process
+
+Make the character recognizable from every direction before making it move. For a character-like
+mecha, use this process for the silhouette, proportions, and identity; follow
+`mech-modeling-process` (the sibling `../mech-modeling-process/SKILL.md`) for mechanical sub-parts
+and their fit and motion. Route work by the main risk: likeness to `character-modeler`, mechanical
+fit and motion to `mech-modeler`.
+
+## 1. Resolve the references before modeling
+- List every drawing and its view direction. Estimate the camera elevation separately for each
+  direction: a hand-drawn sprite may look down on the front but show the side nearly level.
+  Record the projection, elevation, scale, and baseline used for each comparison. Keep a level
+  camera set as well; do not reshape the character to correct a foreshortening effect.
+- List all features that disagree between views. For each, write a table row with the feature,
+  what each view shows, which view governs which dimension or shape, and why. For example, keep
+  front width and side depth when a muzzle reads differently across those views. Use the brief's
+  priority table if one exists; ask the lead how to resolve conflicts it does not cover.
+- Write a checklist of identity features, including counts, profiles, and placement. For a written
+  sheet without drawings, turn its requirements into a view-by-view checklist and ask the lead
+  about unresolved identity decisions. Mark inferred or unseen details instead of claiming a match.
+
+## 2. Set up repeatable comparisons
+- Segment each supplied drawing into part masks, including the face marks, appendages, and outline
+  where applicable. Measure named landmarks on the drawing and registered render, such as eye
+  centers, cheek bounds, muzzle root and tip, crest tips, appendage tips, and foot contacts.
+- Record view, feature, source and render coordinates, their difference, and the tolerance in
+  pixels at the comparison size (or as a fraction of character height). Use the brief's tolerance
+  if given; otherwise state the tolerance and its basis before comparing. Flag occluded landmarks
+  and use the agreed priority view for conflicts, without hiding the errors in other views.
+
+## 3. Build and correct the bare body first
+- Block out the bare body and identity features. Keep separate parts editable. Render side by side
+  with the reference at each estimated camera elevation, then inspect the level views. Check all
+  identity features from every direction where they should be visible, including three-quarter
+  views; record unexpected visibility or occlusion. Silhouette IoU is diagnostic, not a pass mark.
+- Repair the measured landmarks to the stated tolerance in their governing views. Adjust one part
+  per correction round. Save before/after renders and numbers; show unchanged parts did not move
+  using equivalent landmarks, bounds or evaluated geometry and transforms.
+- Do not impose a triangle budget unless the brief sets one. Use enough geometry for clean curves,
+  silhouettes, and outlines, and report evaluated and exported triangle counts.
+
+## 4. Add the look and costume to the accepted body
+- Get the bare body accepted first. Add one costume piece or accessory per round, then verify the
+  underlying body and identity measurements are unchanged. Keep a clean copy of each accepted stage.
+- Make colors, eyes, cheek marks, drawn shadow shapes, and outlines real exportable asset data.
+  Use mesh, vertex colors, baked textures, and glTF-supported materials as appropriate. Do not rely
+  on Blender-only nodes, Freestyle, or Line Art to supply any required look. Reopen the export and
+  confirm the look in a plain web GLB viewer, not just in Blender.
+
+## 5. Rig and animate after static acceptance
+- Rig only after the lead accepts the static model. Follow the brief's rigid and bending regions:
+  lock rigid pieces to their controls, deform only where called for, and make outlines follow the
+  same deformation as their surfaces. Check pose extremes for gaps, clipping, and broken outlines.
+- Make the first and last evaluated frames of each loop match, including bone transforms and shape
+  keys. Inspect the seam and neighboring frames at playback speed for pops or hitches. Check the
+  motion and silhouette in several directions; do not let non-human appendages read as human arms
+  when the design calls for fins, wings, or another distinct form.
+
+## 6. Deliver evidence with the asset
+- Follow `model-delivery-checks` for export and audit. Report the view-priority table, camera
+  settings, landmark deltas, known differences, and export counts with the comparison renders. For
+  loops, include pose and frame sheets, normal-speed clips, and seam measurements. Say which checks
+  were not run, including any viewer or motion checks that could not be verified.
