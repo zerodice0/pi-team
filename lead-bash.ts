@@ -55,7 +55,11 @@ function commandShape(input: string) {
       continue;
     }
     if (c === quote) quote = '';
-    else if (!quote && (c === '"' || c === "'")) quote = c;
+    else if (!quote && (c === '"' || c === "'")) {
+      // ANSI-C quoting has different escape rules. Check the joined text to catch line continuations too.
+      if (c === "'" && /(?:^|[^\\])(?:\\\\)*\$$/.test(text)) return;
+      quote = c;
+    }
     else if (quote !== "'") {
       if (c === '`' || input.startsWith('$[', i)) return;
       if (input.startsWith('${', i) && !/^\$\{[A-Za-z_]\w*\}/.test(input.slice(i))) return;
@@ -108,6 +112,7 @@ function hamVariable(text: string) {
   return { name: m[1], path, python: m[2]?.trim() };
 }
 const directoryChange = (words: string[]) => words[0] === 'cd' && (words.length === 2 || words.length === 3 && words[1] === '--');
+const grepFlag = /^-[EFGPivxwonqcsabHh]+$|^--(?:ignore-case|invert-match|extended-regexp|fixed-strings|line-number|color(?:=\w+)?)$/;
 function trimsOutput(name: string, args: string[]) {
   // A trimmer must use the pipe as its input rather than doing a second read of a named file.
   if (name === 'head' || name === 'tail') {
@@ -127,20 +132,67 @@ function trimsOutput(name: string, args: string[]) {
       if (options && arg === '--') options = false;
       else if (options && (arg === '-e' || arg === '--regexp')) { if (args[++i] === undefined) return false; patterns++; }
       else if (options && /^-e.|^--regexp=/.test(arg)) patterns++;
-      else if (options && /^-[EFGPivxwonqcsabHh]+$|^--(?:ignore-case|invert-match|extended-regexp|fixed-strings|line-number|color(?:=\w+)?)$/.test(arg)) continue;
+      else if (options && grepFlag.test(arg)) continue;
       else if (++patterns !== 1 || (options && arg.startsWith('-'))) return false;
     }
     return patterns > 0;
   }
   return false;
 }
-const watchPrograms = new Set(['ps', 'pgrep', 'ls', 'tail', 'head', 'grep', 'cat', 'wc', 'sleep']);
-const printLines = (args: string[]) => args[0] === '-n' && /^\d+(?:,\d+)?p$/.test(args[1] ?? '') &&
-  (args[2] === '--' || args.slice(2).every(a => !a.startsWith('-')));
+// Classify only paths visible in the command, with no dynamic path components or parent traversal.
+function memberWatchPath(path: string) {
+  const parts = path.replace(/^(?:\$HOME|\$\{HOME\})(?=\/)/, '~').split('/').filter(Boolean);
+  if (!parts.length || parts.some(p => p === '..' || /[$\\{}'"`\[\]]/.test(p))) return false;
+  const file = parts.at(-1)!;
+  return /^(?:notes[^/]*\.md|[^/]*\.log)$/i.test(file) ||
+    /(?:^|\/)(?:artifacts|(?:async-)?subagent-runs|subagent-artifacts|(?:pi-subagents(?:-[\w.-]+)?|\.pi\/subagents)\/(?:runs|artifacts))(?:\/|$)/.test(parts.join('/'));
+}
+
+const fileFlags: Record<string, RegExp> = {
+  cat: /^-[AbEnsTvteu]+$/,
+  wc: /^-[clmwL]+$|^--(?:bytes|chars|lines|words|max-line-length)$/,
+  ls: /^-[1aAdfgGhHilnoOpqrstuxSU]+$|^--(?:all|almost-all|directory|long|human-readable|color(?:=\w+)?)$/,
+  head: /^-\d+$|^-[nc][+-]?\d+$|^--(?:lines|bytes)=[+-]?\d+$/,
+  tail: /^-\d+$|^-[nc][+-]?\d+$|^-f$|^--(?:lines|bytes)=[+-]?\d+$/,
+};
+function watchesFiles(name: string, args: string[], piped: boolean) {
+  let i = 0, explicitPattern = false, recursive = false, endOptions = false;
+  if (name === 'sed') {
+    if (args[0] !== '-n' || !/^\d+(?:,\d+)?p$/.test(args[1] ?? '')) return false;
+    i = 2;
+  }
+  for (; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') { endOptions = true; i++; break; }
+    if (!arg.startsWith('-') || arg === '-') break;
+    if (name === 'grep') {
+      if (arg === '-e' || arg === '--regexp') {
+        if (args[++i] === undefined) return false;
+        explicitPattern = true;
+      } else if (/^-e.|^--regexp=/.test(arg)) explicitPattern = true;
+      else if (/^-[EFGPivxwonqcsabHhlLr]+$|^--recursive$/.test(arg)) recursive ||= arg.includes('r');
+      else if (arg === '-A' || arg === '-B' || arg === '-C' || arg === '-m') {
+        if (!/^\d+$/.test(args[++i] ?? '')) return false;
+      } else if (!grepFlag.test(arg) && !/^-[ABCm]\d+$/.test(arg)) return false;
+    } else if ((name === 'head' || name === 'tail') && /^-[nc]$/.test(arg)) {
+      if (!/^[+-]?\d+$/.test(args[++i] ?? '')) return false;
+    } else if (!fileFlags[name]?.test(arg)) return false;
+  }
+  if (name === 'grep' && !explicitPattern && args[i++] === undefined) return false;
+  const files = args.slice(i);
+  // No implicit cwd scans (ls, grep -r). A bare '-' reads stdin for the other file commands.
+  if (!files.length) return piped && name !== 'ls' && !recursive;
+  return files.every(path => (path === '-' && piped && name !== 'ls') ||
+    ((endOptions || !path.startsWith('-')) && memberWatchPath(path)));
+}
 function watching(name: string, args: string[], piped: boolean) {
-  if (name === 'sed') return printLines(args);
   if (name === 'date') return args.every(a => a === '-u' || a === '--utc' || a.startsWith('+'));
-  return watchPrograms.has(name) || (piped && name === 'cut');
+  if (name === 'sleep') return args.length > 0 && args.every(a => /^\+?(?:\d+(?:\.\d*)?|\.\d+)[smhd]?$/.test(a));
+  // Reject options that read from a namelist/core or a pidfile rather than checking live processes.
+  if (name === 'ps') return !args.some(a => /^(?:-[A-Za-z]*[MN]|--(?:system|core)(?:=|$))/.test(a));
+  if (name === 'pgrep') return !args.some(a => /^(?:-[A-Za-z]*F|--pidfile(?:=|$))/.test(a));
+  if (name === 'cut') return piped && trimsOutput(name, args);
+  return (Object.hasOwn(fileFlags, name) || name === 'sed' || name === 'grep') && watchesFiles(name, args, piped);
 }
 
 // A single bash call is exempt only if it consists entirely of coordination (and optional output
@@ -183,7 +235,7 @@ export function classifyLeadBash(input: string): Coordination | 'watch' | undefi
     const kind = !piped ? simpleCoordination(command) : undefined;
     if (kind) buckets.add(kind);
     else if (!(piped && trimsOutput(name, args))) coordination = false;
-    if (!watching(name, args, piped)) watch = false;
+    if (at !== 0 || !watching(name, args, piped)) watch = false;
     actual++;
     piped = after === '|';
   }

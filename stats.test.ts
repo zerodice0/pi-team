@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { directCount, directWork, listedSkills, reportCheck, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
 import { blenderSkillsDir } from './skills.ts';
@@ -119,7 +121,8 @@ test('coordination supports a cwd prefix, literal HAM bodies, script bindings an
     ['python3 -m ham list | head; git add README.md', 'mixed'],
     ['cd /repo; pgrep -fl "emulator|xcodebuild"; date +%H:%M:%S; ps -axo pid,etime,command | grep -E build; tail -30 artifacts/notes.md', 'watch'],
     ['ls artifacts 2>/dev/null; sed -n "2,5p" notes.md | cut -c1-40; cat notes.md | wc -l; sleep 3', 'watch'],
-    ['cat /sessions/x/subagent-artifacts/123_task_output.md src/index.ts', 'watch'],
+    ['cat /sessions/x/subagent-artifacts/123_task_output.md src/index.ts', undefined],
+    [`sleep 60; H="${script}"; python3 "$H" status`, undefined],
     ['cd /repo; git push | grep done status.log', undefined],
     ['cd /repo; git push | tee push.log', undefined],
     ['cd /repo; git push; date', undefined],
@@ -138,8 +141,41 @@ test('coordination supports a cwd prefix, literal HAM bodies, script bindings an
   ];
   for (const [command, bucket] of cases) {
     assert.equal(classifyLeadBash(command), bucket, command);
-    assert.equal(directWork('bash', { command }), !bucket, command);
+    assert.equal(directWork('bash', { command }), bucket === undefined || bucket === 'watch', command);
   }
+});
+
+test('watch calls inspect only processes, time, or member notes, logs and artifacts', () => {
+  for (const command of [
+    'cat notes-draft.md /tmp/member.log', 'tail -n 5 /tmp/*.log | grep -Ev debug',
+    'grep -A2 -e warning -e failed artifacts/run.log notes.md', 'grep -rn missing artifacts/',
+    'sed -n "1,20p" -- .pi/subagents/runs/run-01/events.jsonl',
+    'wc -lc /tmp/pi-subagents-uid-1000/async-subagent-runs/run-01/status.json',
+    'ls -lt "$HOME/.pi/agent/pi-subagents/artifacts" /tmp/subagent-runs | head -2',
+    'date -u +%H:%M; pgrep -fl xcodebuild; ps aux | grep -v grep; sleep .5',
+  ]) {
+    assert.equal(classifyLeadBash(command), 'watch', command);
+    assert.equal(directWork('bash', { command }), true, command);
+  }
+  for (const command of [
+    'cat src/index.ts', 'grep -rn foo src/', 'ls -l src/', 'ls -lt', 'head -n3 notes.md script.py',
+    'grep -e failed notes.md src/index.ts', 'grep -f src/patterns notes.md', 'ls artifacts src',
+    'cat artifacts/../src/file.ts', 'cat "artifacts/$PATH_TO_FILE"',
+    'date +%H:%M; grep -n foo src/index.ts; tail -3 notes.md', 'ps | grep foo src/index.ts',
+    'ps | grep -r foo', 'ps | cut -f1 src/data.tsv', 'ps -M src/core', 'pgrep -F src/pids worker',
+  ]) {
+    assert.equal(classifyLeadBash(command), undefined, command);
+    assert.equal(directWork('bash', { command }), true, command);
+  }
+});
+
+test('ANSI-C quotes are not classified, including after a line continuation', () => {
+  const bypass = String.raw`git commit -m $'\'' ; rm -rf y ; git commit -m \'`;
+  for (const command of [bypass, "git commit -m $\\\n'hello'", "cat $'notes.md'"]) {
+    assert.equal(classifyLeadBash(command), undefined, command);
+    assert.equal(directWork('bash', { command }), true, command);
+  }
+  assert.equal(classifyLeadBash(`git commit -m "literally $' inside double quotes"`), 'git');
 });
 
 const recordedRun = (key: string, role = 'scout', extra: Partial<RunStat> = {}): RunStat => ({
@@ -215,6 +251,30 @@ test('Korean report headings accept qualified checks and findings without requir
     }
   }
   assert.deepEqual(reportCheck('## 판정: 통과\n## 확인한 항목: 코드\n## 확인하지 못한 항목: 실기기', [], false).missing, ['Open issues']);
+});
+
+test('legacy main-team reports use a captured preset or the recorded repository, never the current directory', t => {
+  const teams = mkdtempSync(join(tmpdir(), 'pi-team-report-preset-'));
+  t.after(() => rmSync(teams, { recursive: true, force: true }));
+  const team = 'main-legacy';
+  const dir = join(teams, 'archive', team);
+  const repo = join(teams, 'repo');
+  const settings = join(repo, '.pi', 'teams');
+  const model = { models: ['test/fixture:low'] };
+  const preset = { legacy: { orchestrator: model, auditor: { ...model, readOnly: true }, task: model } };
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: team, kind: 'main', repo, preset: 'legacy' }));
+  writeFileSync(join(settings, 'presets.json'), JSON.stringify(preset));
+  const report = { chars: 150, missing: ['Changed files', 'Artifacts'] };
+  const runs = ['auditor', 'task', 'unknown'].map(role => recordedRun(role, role, { team, preset: 'legacy', report }));
+  const retro = () => retroReport(team, runs, teams);
+  assert.match(retro(), /2 of 3 reports were not in the standard form/);
+
+  writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: team, kind: 'main', preset: 'legacy' }));
+  assert.match(retro(), /3 of 3 reports were not in the standard form/);
+  writeFileSync(join(dir, 'preset.json'), JSON.stringify(preset));
+  assert.match(retro(), /2 of 3 reports were not in the standard form/);
 });
 
 test('an empty section or a path citation alone does not provide required report content', () => {

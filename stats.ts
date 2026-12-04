@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { commandStart, shellStatements, shellWords } from './shell.ts';
 import { classifyLeadBash, memberReportPath, type Coordination } from './lead-bash.ts';
 import { isRevivalNotice } from './step.ts';
@@ -41,7 +41,7 @@ export interface RunStat {
   turns: number; tokens: { input: number; cacheRead: number; cacheWrite: number; output: number }; cost: number; maxContext: number;
   // Tool calls by name, without skill reads. Older records lack it.
   tools?: Record<string, number>;
-  watchBash?: number; // Shell calls that only inspect processes, files, or time.
+  watchBash?: number; // Shell calls that only inspect processes, time, or member notes, logs and artifacts.
   coordinationBash?: number; // Unsplit HAM/Git coordination in older records.
   coordination?: Partial<Record<Coordination, Partial<Record<'read' | 'bash', number>>>>;
   // Distinct files successfully opened with read by a scout, relative to its checkout when possible.
@@ -327,8 +327,13 @@ const leadActivity = (tool: 'read' | 'bash', args: unknown): Coordination | 'wat
   if (typeof a?.path === 'string' && memberReportPath(a.path)) return 'reports';
 };
 const leadTool = (tool: string): tool is 'read' | 'bash' => tool === 'read' || tool === 'bash';
-export const directWork = (tool: string, args: unknown) => workTools.has(tool) && !skillRead(tool, args) &&
-  (!leadTool(tool) || !leadActivity(tool, args));
+// Watching still uses the lead's context, so it counts for the live warning. The retrospective
+// subtracts it separately so repeated polling does not look like work done in place of a member.
+export const directWork = (tool: string, args: unknown) => {
+  if (!workTools.has(tool) || skillRead(tool, args)) return false;
+  const activity = leadTool(tool) ? leadActivity(tool, args) : undefined;
+  return activity === undefined || activity === 'watch';
+};
 type WorkCounts = Pick<RunStat, 'tools' | 'coordinationBash' | 'coordination' | 'watchBash'>;
 const directCalls = (r: WorkCounts) => Object.entries(r.tools ?? {}).flatMap(([tool, count]): [string, number][] => {
   const coordination = (tool === 'bash' ? (r.coordinationBash ?? 0) + (r.watchBash ?? 0) : 0) + (leadTool(tool)
@@ -536,8 +541,12 @@ export function statsReport(stats: RunStat[], only?: string) {
 // Rebuild records from the session files of current and archived teams, for runs that finished
 // before pi-team recorded them itself. Existing records are left alone.
 function reportPreset(team: Team, dir: string): Presets {
-  try { return readJson<Presets>(join(dir, 'preset.json')) ?? presetCatalog(team.worktree).presets; }
-  catch { return {}; }
+  try {
+    const captured = readJson<Presets>(join(dir, 'preset.json'));
+    if (captured) return captured;
+    const cwd = team.worktree || (team.repo && isAbsolute(team.repo) && existsSync(team.repo) ? team.repo : undefined);
+    return cwd ? presetCatalog(cwd).presets : {};
+  } catch { return {}; }
 }
 function fromSession(team: Team, p: Participant, filesRequired: boolean): RunStat | undefined {
   if (!p.sessionFile || !existsSync(p.sessionFile)) return;
@@ -622,13 +631,13 @@ export function backfillStats(dry = false) {
   return out.join('\n');
 }
 
-function knownReportPreset(teamId: string): Presets {
+function knownReportPreset(teamId: string, teamsDir: string): Presets {
   if (!namePattern.test(teamId)) return {};
-  for (const parent of [root, join(root, 'archive')]) {
+  for (const parent of [teamsDir, join(teamsDir, 'archive')]) {
     const dir = join(parent, teamId);
     try {
       const team = readJson<Team>(join(dir, 'team.json'));
-      if (team?.worktree) return reportPreset(team, dir);
+      if (team) return reportPreset(team, dir);
     } catch { /* an inaccessible team does not prevent inspecting its stats */ }
   }
   return {};
@@ -636,11 +645,11 @@ function knownReportPreset(teamId: string): Presets {
 
 // A retrospective draft for one team, computed from its run records and compared with the same
 // roles in other teams. It costs no model tokens; the lead decides what, if anything, becomes a lesson.
-export function retroReport(teamId: string, all = loadStats()) {
+export function retroReport(teamId: string, all = loadStats(), teamsDir = root) {
   const runs = all.filter(s => s.team === teamId && !legacyMainLead(s));
   if (!runs.length) return `No run records for team ${teamId}.`;
   // Old records required five sections. Optional file/artifact gaps need not be counted again.
-  const presets = runs.some(r => r.report?.missing.some(m => m === 'Changed files' || m === 'Artifacts')) ? knownReportPreset(teamId) : {};
+  const presets = runs.some(r => r.report?.missing.some(m => m === 'Changed files' || m === 'Artifacts')) ? knownReportPreset(teamId, teamsDir) : {};
   const reportOf = (r: RunStat) => r.report && (reportFilesRequired(r.role, presets[r.preset]?.[r.role]) ? r.report : {
     ...r.report, missing: r.report.missing.filter(m => m !== 'Changed files' && m !== 'Artifacts'),
   });

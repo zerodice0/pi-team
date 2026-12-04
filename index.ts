@@ -303,9 +303,9 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
       if (verb === 'main') return pick([...presetNames(), 'off']);
       if (verb === 'start' || verb === 'delegate') return pick(presetNames());
       if (verb === 'stats') return pick(['import', 'retro']);
-      if (verb === 'retro') return pick(['--since']);
       if (verb === 'alias') return pick(['show']);
     }
+    if (verb === 'retro' && words.at(-1) !== '--since') return pick(['--since', '--all'].filter(flag => !words.includes(flag)));
     if (verb === 'close' && words.length >= 2) return pick(closeFlags.filter(f => !words.includes(f)));
     if (verb === 'preset' && words.length === 2 && ['show', 'use'].includes(words[1])) return pick(presetNames());
     if (verb === 'stats' && words.length === 2 && words[1] === 'retro') return pick(ids());
@@ -589,7 +589,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | retro [--since <YYYY-MM-DD>] | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | retro [--since <YYYY-MM-DD>] [--all] | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }

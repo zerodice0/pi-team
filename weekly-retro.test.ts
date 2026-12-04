@@ -34,11 +34,38 @@ test('weekly retro uses saved current and archived drafts and their local write 
   assert.match(weeklyRetro('--since 2026-12-09', root, now), /Total: 0 teams · 0 runs · \$0\.00$/);
   assert.throws(() => weeklyRetro('--since 2026-02-30', root, now), /Invalid date/);
   assert.throws(() => weeklyRetro('--since 2026-12-06 extra', root, now), /Usage: \/team retro/);
+  assert.throws(() => weeklyRetro('--all --all', root, now), /Usage: \/team retro/);
+  assert.throws(() => weeklyRetro('--since', root, now), /Usage: \/team retro/);
+});
+
+test('weekly retro limits detail to the newest ten teams unless --all is given', t => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-team-weekly-limit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const now = new Date(2026, 11, 8, 18);
+  for (let i = 0; i < 12; i++) {
+    const dir = join(root, 'archive', `team-${i}`);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'retro.md');
+    writeFileSync(file, '# Retrospective draft\n\n1 runs · $0.25 · 2 turns\n\n## Signals\n- Nothing stands out.\n');
+    const at = new Date(2026, 11, 8, i);
+    utimesSync(file, at, at);
+  }
+  const limited = weeklyRetro('', root, now);
+  assert.deepEqual([...limited.matchAll(/^## team-(\d+)$/gm)].map(m => Number(m[1])), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
+  assert.match(limited, /Showing the newest 10; 2 omitted\. Use --all/);
+  assert.match(limited, /Total: 12 teams · 12 runs · \$3\.00$/);
+  const all = weeklyRetro('--all --since 2026-12-07', root, now);
+  assert.equal(all, weeklyRetro('--since 2026-12-07 --all', root, now));
+  assert.equal([...all.matchAll(/^## team-/gm)].length, 12);
+  assert.doesNotMatch(all, /omitted/);
+  assert.match(all, /Total: 12 teams · 12 runs · \$3\.00$/);
 });
 
 test('weekly retro is discoverable in main and lead command completion', () => {
   for (const lead of [false, true]) {
     assert.deepEqual(teamCompletions('retro', lead, process.cwd()), [{ value: 'retro', label: 'retro' }]);
     assert.deepEqual(teamCompletions('retro --s', lead, process.cwd()), [{ value: 'retro --since', label: '--since' }]);
+    assert.deepEqual(teamCompletions('retro --since 2026-12-07 --a', lead, process.cwd()), [{ value: 'retro --since 2026-12-07 --all', label: '--all' }]);
+    assert.equal(teamCompletions('retro --since ', lead, process.cwd()), null);
   }
 });
