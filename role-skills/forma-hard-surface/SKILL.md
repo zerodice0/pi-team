@@ -6,14 +6,15 @@ description: "Optional tool path for mechanical hard-surface parts (gears, keys,
 # Hard-surface parts with Forma, finished in Blender
 
 Forma is a headless modeling engine with a short pipe language (`box(...) | cut(...) | bevel(...)`).
-For mechanical parts it gives exact dimensions, watertight solids and fast fit checks in milliseconds.
+For mechanical parts it gives exact dimensions, watertight solids and fit checks in a second or two.
 Blender stays the place for assembly, shading, materials, renders, the `.blend` and the final export.
 
-Use this path only when the brief allows outside tools and the part is mechanical. Keep characters,
+Use this path for mechanical parts unless the brief rules out outside tools. Keep characters,
 rounded organic forms, sculpting, rigging and animation in Blender.
 
-Forma is GPL-3.0. Call it only as an outside command. Do not copy its source, `SKILL.md` or other
-files into any repository or deliverable.
+Forma is licensed GPL-3.0-or-later. Our policy is to call it only as an outside command: do not copy
+its source, `SKILL.md` or other files into any repository or deliverable. `npx` downloads the pinned
+package from npm on first use, so the run needs network access once.
 
 ## 1. Run the pinned CLI
 
@@ -37,9 +38,11 @@ $F lint --json parts.forma       # contact graph between named parts
 
 - Generate the `.forma` script from a small Python or shell script when outlines or profiles come
   from measurements. The language has no list concatenation, so build point lists outside it.
-- Keep each moving part separate (key, boss, gear, axle, bearing), with its turning axis known.
-- `loft()` resamples every section to 24 points unless you pass `segs=` (8..128). Pass `segs=`
-  explicitly for round outlines, or curved parts come out faceted. The spec does not mention this.
+- Keep each moving part and the part it turns in separate (key and boss, gear and axle/bearing),
+  with the turning axis known.
+- `loft()` resamples every section to 24 points unless you pass `segs=` (8..128; larger values are
+  clamped to 128 with a warning). Pass `segs=` explicitly for round outlines, or curved parts come out
+  faceted. The short `spec` reference does not show this option; the package docs do.
 - `bevel()` rounds only plain prism rims. On cut or holed solids it falls back to a tiny one-segment
   chamfer. Build rolled edges as a `loft` over offset outlines instead.
 - `revolve()` closes the profile to the axis, so make bores with a separate `cut`. Check that every
@@ -50,17 +53,22 @@ $F lint --json parts.forma       # contact graph between named parts
 
 - Read the `eval` output: every part `WT=ok NM=0`, sizes as planned.
 - Run `lint --json`. Moving pairs must not be `Intersecting`; fixed pairs may be `FlushContact`.
-- Use `clearance(a, b)` for each moving pair and record the minimum in mm.
-- Look at the `preview.png` quad render after each larger change; it costs milliseconds.
+- Use `clearance(a, b)` for each moving pair. It prints the distance in the script's units (metres
+  unless you set `units("mm")`); convert it to mm for the report.
+- `lint` and `clearance` check the parts in one pose only. For parts that are not round (teeth, a key
+  bow), sweep the rotation in Blender as well and record the minimum over the sweep.
+- Look at the `preview.png` quad render after each larger change; it takes about a second.
 
 ## 4. Finish in Blender
 
 1. Import with `bpy.ops.import_scene.gltf`. Part names and materials come through.
 2. The GLB splits vertices at UV seams and hard edges. Weld every part (merge by distance at a
-   small threshold) before QA, or `blender-asset-qa` reports open shells and z-fighting.
+   small threshold; 20 µm worked) before QA, or `blender-asset-qa` reports open shells and
+   z-fighting.
 3. Remove boolean sliver faces that QA flags (well under a millimetre).
-4. Set shading: smooth shading with sharp edges by angle (about 30–40°). Broad faces otherwise show
-   triangle shading streaks from holes and fans, which reviewers notice.
+4. Set shading: clear the imported custom split normals first (they override sharp edges), then use
+   smooth shading with sharp edges by angle (about 30–40°). Without this, broad faces around holes
+   can show fan-shaped shading streaks; a blind review flagged them on the key and gear faces.
 5. Set each moving part's origin on its turning axis and parent the assembly as the brief needs.
 6. Materials, lights, renders, `blender-asset-qa`, then export and `model-delivery-checks`, as for
    any other model.

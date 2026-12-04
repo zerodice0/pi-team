@@ -22,6 +22,7 @@ test('modeler gets the complete bundled set plus the Forma parts path, with rout
   assert.deepEqual(agent.skillPath, [roleSkillsDir]);
   const local = loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: agent.skillPath, includeDefaults: false }).skills;
   for (const name of collisions) assert.equal(local.find(s => s.name === name)?.filePath, join(blenderSkillsDir, name, 'SKILL.md'));
+  assert.equal(local.find(s => s.name === 'forma-hard-surface')?.filePath, join(roleSkillsDir, 'forma-hard-surface', 'SKILL.md'));
 });
 
 test('member report instructions follow their actual tool capabilities', () => {

@@ -164,7 +164,7 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 }
 ```
 
-위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 `blender-core` 외에 묶음에 포함된 나머지 스킬 27개와 호스트의 `reference-to-3d`를 제공합니다.
+위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 `blender-core` 외에 묶음에 포함된 나머지 스킬 27개, 역할 전용 스킬 `forma-hard-surface`, 호스트의 `reference-to-3d`를 제공합니다.
 
 #### 역할 전용 스킬 (`role-skills/`)
 
@@ -180,7 +180,7 @@ pi-team은 `animator`의 `opentoonz-native-animation`, `modeler`의 `model-deliv
 - 기본 preset에서 `flutter-designer`는 화면 디자인과 시안을 제안하고, 구현과 기기 실행은 `mobile-dev`에게 넘깁니다. `mobile-dev`는 승인한 디자인을 구현합니다. 호스트나 프로젝트의 preset에서 역할 설명을 따로 지정하면 그 설명을 우선합니다.
 - mobile-dev와 qa-tester는 기본 preset에서 `herdr-agent-messenger` 스킬을 받습니다. 기기는 HAM의 `device claim` 명령이 종료 코드 `0`을 반환하고 점유를 승인했다고 표시한 뒤에만 사용합니다. 사용을 마치면 `device release <kind> <device>`로 해당 기기만 해제합니다. 인자 없이 실행하면 팀장이나 다른 구성원이 점유한 기기까지 해제할 수 있습니다. 같은 패널의 구성원 두 명이 같은 기기를 점유하려 할 때 HAM이 한 명만 승인하는지는 확인하지 않았습니다.
 - vision: 스크린샷과 디자인 이미지를 판독할 때 부릅니다.
-- modeler: Blender에서 모델, 재질, UV, 렌더, 애니메이션 또는 게임용 3D 에셋을 만들 때 부릅니다. `blender-core`에서 작업에 맞는 스킬과 스크립트를 찾아 실행합니다. 메시를 작업했다면 `blender-asset-qa`의 `qa_check.py`로 먼저 검사합니다. 납품 전에는 `model-delivery-checks`의 `audit_asset.py`로 내보낸 컬렉션의 삼각형 예산과 누락된 이미지 파일을 확인하고, GLB를 다시 불러 크기와 삼각형 수를 비교한 뒤 필수 확장을 보고합니다. 레퍼런스 이미지에서 에셋을 복원할 때는 호스트의 `reference-to-3d`와 관련 스킬도 사용할 수 있습니다. 기어, 열쇠, 축, 받침, 구멍 뚫린 판 같은 기계 부품은 `forma-hard-surface`에 따라 [Forma](https://github.com/wrong-nebula/forma)(`forma-3d@0.4.5`, GPL-3.0이라 외부 명령으로만 부릅니다)로 만들고 Blender에서 마무리할 수 있습니다. 캐릭터, 둥근 형태, 리깅, 애니메이션은 Blender로 만듭니다.
+- modeler: Blender에서 모델, 재질, UV, 렌더, 애니메이션 또는 게임용 3D 에셋을 만들 때 부릅니다. `blender-core`에서 작업에 맞는 스킬과 스크립트를 찾아 실행합니다. 메시를 작업했다면 `blender-asset-qa`의 `qa_check.py`로 먼저 검사합니다. 납품 전에는 `model-delivery-checks`의 `audit_asset.py`로 내보낸 컬렉션의 삼각형 예산과 누락된 이미지 파일을 확인하고, GLB를 다시 불러 크기와 삼각형 수를 비교한 뒤 필수 확장을 보고합니다. 레퍼런스 이미지에서 에셋을 복원할 때는 호스트의 `reference-to-3d`와 관련 스킬도 사용할 수 있습니다. 지시문이 외부 도구를 금지하지 않으면 기어, 열쇠, 축, 베어링, 구멍 뚫린 판 같은 기계 부품을 `forma-hard-surface`에 따라 [Forma](https://github.com/wrong-nebula/forma)(`forma-3d@0.4.5`)로 만들고 Blender에서 마무리할 수 있습니다. Forma는 GPL-3.0-or-later이므로 저장소에 포함하지 않고 외부 명령으로만 부릅니다. 캐릭터, 유기적인 형태, 리깅, 애니메이션은 Blender로 만듭니다.
 - art-reviewer: 아트, 합성, 모션 산출물(렌더, 스프라이트, 애니메이션 클립)을 완료로 보고하기 전에 부릅니다. 산출물, 기준 자료, 수용 기준을 넘기고, 모션이면 전 프레임 스트립과 정상 속도 클립도 넘깁니다. 읽기 전용이며 명령을 실행하지 못하므로, 영상은 프레임 이미지로 받아야 합니다.
 
 팀원 전용 MCP 서버는 팀원이 처음 도구를 호출할 때 시작하고, 팀원 세션이 끝날 때 프로세스 그룹째 종료합니다(SIGTERM, 5초 뒤 SIGKILL). 도구를 쓰지 않는 팀원은 서버를 띄우지 않으며, 도구 정의는 `~/.cache/pi-team/mcp/<이름>-tools.json`에 캐시합니다.
