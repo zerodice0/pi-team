@@ -184,7 +184,9 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 
 ##### 3D 역할
 
-세 역할은 모두 같은 preset의 `@deep` 모델 슬롯을 쓰고, 구성원마다 자기 전용 헤드리스 Blender를 받습니다. `blender-core`와 `model-delivery-checks`는 세 역할의 프롬프트에 처음부터 들어갑니다.
+기본 preset 여섯 개 모두에서 세 역할은 각 preset의 `@deep` 모델 슬롯을 공유합니다. 호스트 설정에서 `modeler.models`만 바꾸면 `character-modeler`와 `mech-modeler`는 기본 슬롯인 `@deep`을 계속 씁니다. preset에서 3D 역할을 모두 빼려면 `roles`에서 `modeler`, `character-modeler`, `mech-modeler`를 모두 `null`로 지정합니다.
+
+세 역할 모두 구성원별로 전용 헤드리스 Blender를 사용합니다. `blender-core`와 `model-delivery-checks`는 세 역할의 프롬프트에 처음부터 들어갑니다.
 
 | 역할 | 맡기는 일 | 추가 핵심 스킬 |
 |---|---|---|

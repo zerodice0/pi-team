@@ -41,6 +41,8 @@ for (const [role, processSkill] of specialists) {
     assert.deepEqual(spec.models, baseRoles.modeler.models);
     assert.deepEqual(spec.mcp, ['blender']);
     assert.deepEqual(spec.core, ['blender-core', 'model-delivery-checks', processSkill]);
+    const hostPointer = baseRoles.modeler.prompt.split('\n').find(line => line.startsWith('Further host skills'));
+    assert.ok(hostPointer);
     const expectedProcedure = readFileSync(join(roleSkillsDir, processSkill, 'SKILL.md'), 'utf8')
       .replace(/^---\n[\s\S]*?\n---\n/, '').trim();
     for (const mode of ['team', 'main'] as const) {
@@ -56,6 +58,7 @@ for (const [role, processSkill] of specialists) {
       assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
       for (const name of spec.core) assert.ok(agent.systemPrompt.includes(`Core skill ${name}:`), name);
       assert.ok(agent.systemPrompt.includes(expectedProcedure));
+      assert.ok(agent.systemPrompt.includes(hostPointer));
       assert.deepEqual(agent.skills, spec.skills);
       assert.deepEqual(agent.skillPath, [roleSkillsDir]);
     }
@@ -66,8 +69,12 @@ for (const [role, processSkill] of specialists) {
       const expectedDir = name === 'forma-hard-surface' ? roleSkillsDir : name.startsWith('blender-') ? blenderSkillsDir : undefined;
       if (expectedDir) assert.equal(local.find(skill => skill.name === name)?.filePath, join(expectedDir, name, 'SKILL.md'), name);
     }
-    assert.ok(spec.skills.includes('reference-to-3d'));
-    assert.ok(spec.skills.includes(role === 'character-modeler' ? 'landmark-fit-repair' : 'forma-hard-surface'));
+    for (const name of [
+      'reference-to-3d', 'forma-hard-surface', 'blender-character-rigging', 'multiview-constraint-solver',
+      'animation-quality-gate', 'closed-surface-uv-coverage', 'blender-scene-setup', 'blender-game-optimization',
+      'blender-workflow-recipes', 'blender-lighting-lookdev',
+    ]) assert.ok(spec.skills.includes(name), name);
+    if (role === 'character-modeler') assert.ok(spec.skills.includes('landmark-fit-repair'));
   });
 }
 

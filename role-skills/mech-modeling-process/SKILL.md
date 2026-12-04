@@ -7,9 +7,10 @@ description: Build and check hard-surface mechs, robots, vehicles, and machines 
 
 Check the machine both against the references and as an assembly whose parts must fit and move.
 For a character-like mecha, use `character-modeling-process` (the sibling
-`../character-modeling-process/SKILL.md`) for silhouette and identity, including its view-priority
-table, landmarks, and identity checks. Use this process for mechanical sub-parts. Route work by the
-main risk: mechanical fit and motion to `mech-modeler`, likeness to `character-modeler`.
+`../character-modeling-process/SKILL.md`) for silhouette, landmarks, and identity checks. Take
+proportion targets for both the blockout and the full-body pass from its view-priority table. Use
+this process for mechanical sub-parts. Route work by the main risk: mechanical fit and motion to
+`mech-modeler`, likeness to `character-modeler`.
 
 ## 1. Read the references before any geometry
 - List every reference view and close-up. For each, write down the camera (front, three-quarter,
@@ -55,8 +56,9 @@ main risk: mechanical fit and motion to `mech-modeler`, likeness to `character-m
 - Use the project's look. For a painted, worn metal look: base paint, exposed metal, and rust or
   dirt as separate layers driven by editable masks, wear concentrated on edges and contact areas,
   machining marks along polished rods. Generated images may serve as material sources; say which.
-- UVs: no overlaps, padding per `model-delivery-checks`; several UDIM tiles are fine when the part
-  count needs them.
+- Keep UVs non-overlapping with padding per `model-delivery-checks`. Use UDIM tiles only when the
+  target format supports them. For GLB and other formats without UDIM support, use a texture atlas
+  or several materials.
 
 ## 7. Mechanical checks, saved as JSON
 Write a script that checks and saves the results (for example `validation.json`), and re-run it

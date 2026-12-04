@@ -53,9 +53,11 @@ fit and motion to `mech-modeler`.
   confirm the look in a plain web GLB viewer, not just in Blender.
 
 ## 5. Rig and animate after static acceptance
-- Rig only after the lead accepts the static model. Follow the brief's rigid and bending regions:
-  lock rigid pieces to their controls, deform only where called for, and make outlines follow the
-  same deformation as their surfaces. Check pose extremes for gaps, clipping, and broken outlines.
+- Rig only after the lead accepts the static model or, when the brief covers both stages, after
+  verifying that the model meets the brief's static acceptance criteria. Follow the brief's rigid
+  and bending regions: lock rigid pieces to their controls, deform only where called for, and make
+  outlines follow the same deformation as their surfaces. Check pose extremes for gaps, clipping,
+  and broken outlines.
 - Make the first and last evaluated frames of each loop match, including bone transforms and shape
   keys. Inspect the seam and neighboring frames at playback speed for pops or hitches. Check the
   motion and silhouette in several directions; do not let non-human appendages read as human arms
