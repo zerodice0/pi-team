@@ -11,11 +11,11 @@ import defaults from './presets.default.json' with { type: 'json' };
 const item: Role = { ...defaults.presets.base.roles.modeler, models: [] };
 const collisions = ['blender-animation', 'blender-geometry-nodes', 'blender-rendering'];
 
-test('modeler gets the complete bundled set, with routing and delivery checks inlined', () => {
+test('modeler gets the complete bundled set plus the Forma parts path, with routing and delivery checks inlined', () => {
   const agent = roleAgent('mix', 'modeler', item, 'main');
   const bundled = readdirSync(blenderSkillsDir).filter(name => name !== 'blender-core');
   assert.equal(bundled.length, 27);
-  assert.deepEqual([...agent.skills].sort(), [...bundled, 'reference-to-3d'].sort());
+  assert.deepEqual([...agent.skills].sort(), [...bundled, 'forma-hard-surface', 'reference-to-3d'].sort());
   assert.match(agent.systemPrompt, /Core skill blender-core:[\s\S]*\|[^\n]*blender-asset-qa/);
   assert.match(agent.systemPrompt, /Core skill model-delivery-checks:/);
   assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
