@@ -3,8 +3,10 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { commandStart, shellStatements, shellWords } from './shell.ts';
+import { classifyLeadBash, memberReportPath, type Coordination } from './lead-bash.ts';
 import { isRevivalNotice } from './step.ts';
 import { getTeam, mkdir, namePattern, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
+import { presetCatalog, reportFilesRequired, type Presets } from './presets.ts';
 import { mainTeamId } from './main-team.ts';
 
 // One record per participant session: which skills it was offered, read, or ran scripts from, and
@@ -39,6 +41,7 @@ export interface RunStat {
   turns: number; tokens: { input: number; cacheRead: number; cacheWrite: number; output: number }; cost: number; maxContext: number;
   // Tool calls by name, without skill reads. Older records lack it.
   tools?: Record<string, number>;
+  watchBash?: number; // Shell calls that only inspect processes, files, or time.
   coordinationBash?: number; // Unsplit HAM/Git coordination in older records.
   coordination?: Partial<Record<Coordination, Partial<Record<'read' | 'bash', number>>>>;
   // Distinct files successfully opened with read by a scout, relative to its checkout when possible.
@@ -62,10 +65,10 @@ export const briefCheck = (task: string) => ({ chars: task.length, missing: miss
 // Accept role-specific labels and explicit statements of absence, but not a passing mention
 // (for instance, files inspected are not files changed, and evidence paths are not artifacts).
 const reportLabels = [
-  /^(?:(?:(?:final|review)\s+)?verdict|(?:review\s+)?result|outcome|conclusion|answer|summary|결과|판정|요약)/i,
-  /^(?:checks?(?:\s+(?:run|performed|and evidence))?|verification|validation|tests?(?:\s+(?:run|results))?|not run|what (?:I checked|was checked)|검증|확인|테스트)/i,
-  /^(?:open issues|(?:remaining|known|unresolved) issues|risks|residual risks|(?:(?:review|P0\s*[-–—~]\s*P2)\s+)?findings|blockers|limitations|follow[- ]?ups|remaining work|남은 문제|미해결 사항|제약|위험)/i,
-  /^(?:changed files|files (?:changed|modified|touched)|changes(?: made)?|edits|변경 파일|변경한 파일|수정한 파일)/i,
+  /^(?:(?:(?:final|review)\s+)?verdict|(?:review\s+)?result|outcome|conclusion|answer|summary|결과|판정(?:표)?|요약|결론)/i,
+  /^(?:checks?(?:\s+(?:run|performed|and evidence))?|verification|validation|tests?(?:\s+(?:run|results))?|not run|what (?:I checked|was checked)|검증|확인(?:한\s*것과\s*하지\s*않은\s*것|한\s*(?:항목|것)|하지\s*못한\s*(?:항목|것))?|미확인|못\s*본\s*(?:것|항목|캡처)|테스트)/i,
+  /^(?:open issues|(?:remaining|known|unresolved) issues|risks|residual risks|(?:(?:review|P0\s*[-–—~]\s*P2)\s+)?findings|blockers|limitations|follow[- ]?ups|remaining work|남은 문제|남(?:은|는) 위험|미해결 사항|발견\s*(?:사항|목록)|지적(?:\s*목록)?|제약|위험)/i,
+  /^(?:changed files|files (?:changed|modified|touched)|changes(?: made)?|edits|변경 파일|변경한 파일|수정한 파일|바(?:꾼|뀐)\s*파일)/i,
   /^(?:artifacts?(?:\s+paths?)?|deliverables|output files|saved (?:outputs|reports)|산출물|결과 파일)/i,
 ];
 const absentReportContent: [number, RegExp][] = [
@@ -74,7 +77,7 @@ const absentReportContent: [number, RegExp][] = [
   [3, /^(?:no (?:files? (?:changed|modified|edited)|changes|edits)|(?:i |we )?(?:did not|didn't) (?:change|modify|edit) (?:any )?files)\b/i],
   [4, /^no (?:artifacts|deliverables|output files)\b/i],
 ];
-export const reportCheck = (result: string | undefined, skillNames: string[] = []) => {
+export const reportCheck = (result: string | undefined, skillNames: string[] = [], filesRequired = true) => {
   const sections = reportHeadings.map((): string[] => []);
   const text = (result ?? '').replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\s*\1\s*$/gm, '');
   let section = -1;
@@ -105,7 +108,7 @@ export const reportCheck = (result: string | undefined, skillNames: string[] = [
   // Names match as whole words, so blender-export is not found in blender-export-pipeline.
   const checks = sections[1].length ? sections[1].join('\n') : text;
   const skills = skillNames.filter(n => new RegExp(`(?<![\\w-])${escape(n)}(?![\\w-])`).test(checks));
-  return { chars: result?.length ?? 0, missing: reportHeadings.filter((_, i) => !sections[i].length), ...(skills.length ? { skills } : {}) };
+  return { chars: result?.length ?? 0, missing: reportHeadings.filter((_, i) => (filesRequired || i < 3) && !sections[i].length), ...(skills.length ? { skills } : {}) };
 };
 const ended = (state: string) => state === 'done' || state === 'failed' || state === 'stopped';
 // Briefs written before the standard form use other headings; judge missing headings only on briefs
@@ -318,70 +321,17 @@ const skillRead = (tool: string, args: unknown) => {
   const a = args as { path?: unknown; command?: unknown } | undefined;
   return (tool === 'read' || tool === 'bash') && /SKILL\.md/.test(String(tool === 'read' ? a?.path ?? '' : a?.command ?? ''));
 };
-const gitCoordination = new Set(['commit', 'add', 'merge', 'rebase', 'cherry-pick', 'push', 'tag', 'stash', 'worktree']);
-const gitValueOptions = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
-type Coordination = 'reports' | 'ham' | 'git' | 'mixed';
-const memberReportPath = (path: string) =>
-  /(?:^|\/)(?:subagent-artifacts|\.pi\/subagents\/artifacts|pi-subagents-[^/]+\/artifacts)\//.test(path) &&
-  /(?:^|[_/])output\.md$/.test(path);
-function bashCoordination(command: string): Coordination | undefined {
-  // Exempt only simple invocations. A substitution or redirection can do unrelated direct work.
-  const unquoted = command.replace(/'[^']*'/g, '').replace(/\\[\s\S]/g, '');
-  if (/\$\(|[`<>]/.test(unquoted)) return;
-  const statements = shellStatements(command.replace(/\\\r?\n/g, ''));
-  if (statements[0]?.after === '&&' && /^cd\s/.test(statements[0].text) && shellWords(statements[0].text).length === 2) statements.shift();
-  const buckets = new Set<Coordination>();
-  for (const { text } of statements) {
-    const kind = simpleCoordination(text);
-    if (!kind) return;
-    buckets.add(kind);
-  }
-  return buckets.size > 1 ? 'mixed' : [...buckets][0];
-}
-function simpleCoordination(text: string): Coordination | undefined {
-  const words = shellWords(text);
-  const [program, ...args] = words.slice(commandStart(words)).map(w => w.value);
-  const name = program?.split('/').pop();
-  if (name === 'herdr_agent_messenger.py') return 'ham';
-  if (name && /^python3(?:\.\d+)?$/.test(name)) {
-    while (['-B', '-E', '-I', '-s', '-S', '-u'].includes(args[0])) args.shift();
-    if ((args[0] === '-m' && args[1] === 'ham') || args[0]?.split('/').pop() === 'herdr_agent_messenger.py') return 'ham';
-    return;
-  }
-  if (name === 'sed' && args[0] === '-n' && /^\d+(?:,\d+)?p$/.test(args[1] ?? '')) args.splice(0, 2);
-  else if (name === 'head' || name === 'tail') {
-    if (args[0] === '-n' && /^\d+$/.test(args[1] ?? '')) args.splice(0, 2);
-    else if (/^-\d+$/.test(args[0] ?? '')) args.shift();
-  } else if (name !== 'cat' && name !== 'git') return;
-  if (name !== 'git') {
-    if (args[0] === '--') args.shift();
-    if (args.length && args.every(p => !p.startsWith('-') && memberReportPath(p))) return 'reports';
-    return;
-  }
-  while (args[0]?.startsWith('-')) {
-    const flag = args.shift()!;
-    if (gitValueOptions.has(flag)) args.shift();
-    else if (!/^-(?:C|c).+|^--(?:git-dir|work-tree|namespace|config-env|super-prefix)=|^--(?:no-pager|paginate|no-replace-objects|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks)$/.test(flag)) return;
-  }
-  const [verb, sub] = args;
-  const endOptions = args.indexOf('--');
-  const options = args.slice(1, endOptions >= 0 ? endOptions : undefined);
-  if (options.includes('--dry-run') || (['add', 'push'].includes(verb) && options.includes('-n')) ||
-      (verb === 'stash' && ['list', 'show'].includes(sub)) || (verb === 'worktree' && (sub === 'list' || (sub === 'prune' && options.includes('-n')))) ||
-      (verb === 'tag' && (!sub || options.some(o => /^(?:-l|--(?:list|contains|no-contains|merged|no-merged|points-at))(?:=|$)/.test(o))))) return;
-  if (gitCoordination.has(verb) || (verb === 'apply' && options.includes('--cached') && !options.includes('--check'))) return 'git';
-}
-const leadCoordination = (tool: 'read' | 'bash', args: unknown): Coordination | undefined => {
+const leadActivity = (tool: 'read' | 'bash', args: unknown): Coordination | 'watch' | undefined => {
   const a = args as { path?: string; command?: string } | undefined;
-  if (tool === 'bash') return bashCoordination(String(a?.command ?? ''));
+  if (tool === 'bash') return classifyLeadBash(String(a?.command ?? ''));
   if (typeof a?.path === 'string' && memberReportPath(a.path)) return 'reports';
 };
 const leadTool = (tool: string): tool is 'read' | 'bash' => tool === 'read' || tool === 'bash';
 export const directWork = (tool: string, args: unknown) => workTools.has(tool) && !skillRead(tool, args) &&
-  (!leadTool(tool) || !leadCoordination(tool, args));
-type WorkCounts = Pick<RunStat, 'tools' | 'coordinationBash' | 'coordination'>;
+  (!leadTool(tool) || !leadActivity(tool, args));
+type WorkCounts = Pick<RunStat, 'tools' | 'coordinationBash' | 'coordination' | 'watchBash'>;
 const directCalls = (r: WorkCounts) => Object.entries(r.tools ?? {}).flatMap(([tool, count]): [string, number][] => {
-  const coordination = (tool === 'bash' ? r.coordinationBash ?? 0 : 0) + (leadTool(tool)
+  const coordination = (tool === 'bash' ? (r.coordinationBash ?? 0) + (r.watchBash ?? 0) : 0) + (leadTool(tool)
     ? Object.values(r.coordination ?? {}).reduce((n, byTool) => n + (byTool[tool] ?? 0), 0) : 0);
   const direct = count - coordination;
   return workTools.has(tool) && direct > 0 ? [[tool, direct]] : [];
@@ -403,7 +353,8 @@ const countTool = (stat: RunStat, tool: string, args: unknown) => {
   stat.tools ??= {};
   stat.tools[tool] = (stat.tools[tool] ?? 0) + 1;
   if (stat.role !== 'orchestrator' || !leadTool(tool)) return;
-  const kind = leadCoordination(tool, args);
+  const kind = leadActivity(tool, args);
+  if (kind === 'watch') { stat.watchBash = (stat.watchBash ?? 0) + 1; return; }
   if (kind) {
     stat.coordination ??= {};
     const counts = stat.coordination[kind] ??= {};
@@ -429,7 +380,7 @@ const textOf = (result: unknown) => {
   return Array.isArray(content) ? content.reduce((n, c) => n + (c.type === 'text' ? c.text?.length ?? 0 : 0), 0) : 0;
 };
 
-export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | undefined) {
+export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | undefined, filesRequired = (_role: string) => true) {
   let stat: RunStat | undefined;
   let listed: { name: string; dir: string }[] = [];
   const pending = new Map<string, ToolSample>();
@@ -439,7 +390,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     if (!stat || !p) return;
     stat.key = p.key; stat.state = p.state; stat.endedAt = Date.now();
     if (stat.resumed && !stat.task) stat.task = p.task;
-    if (stat.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed);
+    if (stat.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed, filesRequired(p.role));
     try { mkdir(statsDir); writeJson(file()!, stat); } catch { /* statistics never block the team */ }
   };
   pi.on('session_start', (_e, ctx) => {
@@ -584,7 +535,11 @@ export function statsReport(stats: RunStat[], only?: string) {
 
 // Rebuild records from the session files of current and archived teams, for runs that finished
 // before pi-team recorded them itself. Existing records are left alone.
-function fromSession(team: Team, p: Participant): RunStat | undefined {
+function reportPreset(team: Team, dir: string): Presets {
+  try { return readJson<Presets>(join(dir, 'preset.json')) ?? presetCatalog(team.worktree).presets; }
+  catch { return {}; }
+}
+function fromSession(team: Team, p: Participant, filesRequired: boolean): RunStat | undefined {
   if (!p.sessionFile || !existsSync(p.sessionFile)) return;
   const stat: RunStat = { v: 1, team: team.id, preset: team.preset, repo: basename(team.repo), role: p.role, key: p.key, sessionId: p.sessionId,
     startedAt: p.startedAt ?? p.at, endedAt: p.at, state: p.state, resumed: false, models: [], turns: 0,
@@ -628,7 +583,7 @@ function fromSession(team: Team, p: Participant): RunStat | undefined {
     }
   }
   if (stat.resumed && !stat.task && !isRevivalNotice(p.task)) stat.task = p.task;
-  if (p.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed);
+  if (p.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed, filesRequired);
   return stat.turns ? stat : undefined;
 }
 export function backfillStats(dry = false) {
@@ -641,6 +596,7 @@ export function backfillStats(dry = false) {
     let team: Team | undefined;
     try { team = readJson<Team>(join(dir, 'team.json')); } catch { continue; }
     if (!team) continue;
+    const presets = reportPreset(team, dir);
     const people = new Map<string, Participant>();
     if (team.kind !== 'main') {
       const lead = readJson<Participant>(join(dir, 'lead.json'));
@@ -655,7 +611,7 @@ export function backfillStats(dry = false) {
       if (team.kind === 'main' && p.role === 'orchestrator') continue;
       const file = join(statsDir, `${team.id}-${p.key}-${p.sessionId.slice(0, 13)}.json`);
       if (existsSync(file)) { kept++; continue; }
-      const stat = fromSession(team, p);
+      const stat = fromSession(team, p, reportFilesRequired(p.role, presets[team.preset]?.[p.role]));
       if (!stat) continue;
       out.push(`${team.id} ${p.key}: ${stat.turns} turns, listed ${stat.skills.listed.length}, read ${[...new Set(stat.skills.read.map(r => r.name))].join(', ') || 'none'}`);
       if (!dry) { mkdir(statsDir); writeJson(file, stat); }
@@ -666,11 +622,28 @@ export function backfillStats(dry = false) {
   return out.join('\n');
 }
 
+function knownReportPreset(teamId: string): Presets {
+  if (!namePattern.test(teamId)) return {};
+  for (const parent of [root, join(root, 'archive')]) {
+    const dir = join(parent, teamId);
+    try {
+      const team = readJson<Team>(join(dir, 'team.json'));
+      if (team?.worktree) return reportPreset(team, dir);
+    } catch { /* an inaccessible team does not prevent inspecting its stats */ }
+  }
+  return {};
+}
+
 // A retrospective draft for one team, computed from its run records and compared with the same
 // roles in other teams. It costs no model tokens; the lead decides what, if anything, becomes a lesson.
 export function retroReport(teamId: string, all = loadStats()) {
   const runs = all.filter(s => s.team === teamId && !legacyMainLead(s));
   if (!runs.length) return `No run records for team ${teamId}.`;
+  // Old records required five sections. Optional file/artifact gaps need not be counted again.
+  const presets = runs.some(r => r.report?.missing.some(m => m === 'Changed files' || m === 'Artifacts')) ? knownReportPreset(teamId) : {};
+  const reportOf = (r: RunStat) => r.report && (reportFilesRequired(r.role, presets[r.preset]?.[r.role]) ? r.report : {
+    ...r.report, missing: r.report.missing.filter(m => m !== 'Changed files' && m !== 'Artifacts'),
+  });
   const others = all.filter(s => s.team !== teamId);
   const total = runs.reduce((n, r) => n + r.cost, 0);
   const lines = [`# Retrospective draft: ${teamId}`, '',
@@ -690,9 +663,10 @@ export function retroReport(teamId: string, all = loadStats()) {
     const undocumented = read.filter(n => !partly.includes(n) && !(r.skills.docs ?? []).some(d => d.name === n && !d.partial))
       .map(n => ({ n, docs: Math.max(0, ...r.skills.read.filter(x => x.name === n).map(x => x.docs ?? 0)) })).filter(x => x.docs > 0);
     const coordination = r.role === 'orchestrator' ? coordinationList(r) : '';
+    const report = reportOf(r);
     const flags = [
       brief ? !inForm(brief) ? 'brief not in the standard form' : brief.missing.length ? `brief missing ${brief.missing.join(', ')}` : '' : '',
-      r.report ? silentReport(r.report) ? 'no report' : !formalReport(r.report) ? 'report not in the standard form' : '' : '',
+      report ? silentReport(report) ? 'no report' : !formalReport(report) ? 'report not in the standard form' : '' : '',
       r.skills.extra?.length ? `read or ran scripts from unlisted skills: ${r.skills.extra.join(', ')}` : '',
       r.skills.skip ? `declared no skill fits: ${r.skills.skip}` : '',
       partly.length ? `read only partly: ${partly.join(', ')}` : '',
@@ -700,6 +674,7 @@ export function retroReport(teamId: string, all = loadStats()) {
       undocumented.length ? `opened none of the skill's own documents: ${undocumented.map(x => `${x.n} (${x.docs})`).join(', ')}` : '',
       r.role === 'orchestrator' && directCount(r) ? `direct work ${directCount(r)} (${directList(r)})` : '',
       coordination ? `coordination (${coordination})` : '',
+      r.role === 'orchestrator' && r.watchBash ? `watch calls ${r.watchBash}` : '',
     ].filter(Boolean);
     lines.push(`- ${r.key} (${r.role}, ${r.state}${r.resumed ? ', resumed' : ''}): ${r.turns} turns, max context ${k(r.maxContext)}, $${r.cost.toFixed(2)}; skills read ${read.join(', ') || 'none'}${r.skills.docs?.length ? ` and ${new Set(r.skills.docs.filter(d => !d.partial).map(d => `${d.name}/${d.file}`)).size} of their documents` : ''}${scripts ? `; scripts run: ${scripts}` : ''}${unused ? `; ${unused} listed never used` : ''}${flags.length ? `; ${flags.join('; ')}` : ''}`);
   }
@@ -728,7 +703,7 @@ export function retroReport(teamId: string, all = loadStats()) {
     }
     if (past.length >= 3) {
       const ratio = avg(mine.map(r => r.cost)) / Math.max(1e-9, avg(past.map(r => r.cost)));
-      if (ratio >= 2 || ratio <= 0.5) notes.push(`${role} cost ${ratio.toFixed(1)}x its average over ${past.length} runs in other teams.`);
+      if (ratio >= 2) notes.push(`${role} cost ${ratio.toFixed(1)}x its average over ${past.length} runs in other teams.`);
     }
     const listed = [...new Set(mine.flatMap(r => r.skills.listed))];
     const used = new Set(mine.flatMap(r => [...(r.skills.core ?? []), ...usedSkills(r)]));
@@ -740,15 +715,18 @@ export function retroReport(teamId: string, all = loadStats()) {
   for (const r of runs.filter(r => r.role === 'orchestrator' && directCount(r) >= 20)) {
     notes.push(`The lead (${r.key}) ran ${directCount(r)} direct work calls (${directList(r)}) over ${r.turns} turns with up to ${k(r.maxContext)} context: past small work, hand the job to the member whose field fits (or resume one) with what you found so far; builds, tests and long logs always go to a member.`);
   }
-  const silent = runs.filter(r => silentReport(r.report));
+  for (const r of runs.filter(r => r.role === 'orchestrator' && (r.watchBash ?? 0) >= 10)) {
+    notes.push(`The lead (${r.key}) watched processes or logs in ${r.watchBash} shell calls: wait for the member's completion notice, or check status once instead of polling.`);
+  }
+  const silent = runs.filter(r => silentReport(reportOf(r)));
   if (silent.length) notes.push(`Ended without a report: ${silent.map(r => `${r.key} (${r.state}${inForm(recordedBrief(r)) && r.brief!.missing.includes('Limits') ? ', brief had no Limits' : ''})`).join(', ')}.`);
   const briefed = runs.filter(recordedBrief);
   const outside = briefed.filter(r => !inForm(r.brief));
   if (outside.length) notes.push(`${outside.length} of ${briefed.length} briefs were not in the standard form.`);
   const gaps = [...new Set(briefed.filter(r => inForm(r.brief)).flatMap(r => r.brief!.missing))];
   if (gaps.length) notes.push(`Standard-form briefs left out: ${gaps.join(', ')}.`);
-  const reported = runs.filter(r => r.report && !silentReport(r.report));
-  const loose = reported.filter(r => !formalReport(r.report));
+  const reported = runs.filter(r => r.report && !silentReport(reportOf(r)));
+  const loose = reported.filter(r => !formalReport(reportOf(r)));
   if (loose.length) notes.push(`${loose.length} of ${reported.length} reports were not in the standard form.`);
   const extra = runs.flatMap(r => (r.skills.extra ?? []).map(n => `${n} (${r.role})`));
   if (extra.length) notes.push(`Members read or ran scripts from skills their role does not list: ${[...new Set(extra)].join(', ')}.`);

@@ -28,6 +28,7 @@ import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { repoSkills, skillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { resolveLaunchOutput, type Launch } from './subagents.ts';
+import { weeklyRetro } from './weekly-retro.ts';
 import { backfillStats, directWork, loadStats, retroAsk, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
 import { errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
@@ -280,8 +281,8 @@ export function startNotes(ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>
 }
 const closeFlags = ['--confirm-lead', '--confirm-unmerged', '--keep-worktree'];
 // Completions for /team: the subcommand, then team IDs, presets or fixed words where an argument takes one.
-const leadVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'send', 'title', 'goal', 'done', 'clean', 'cache', 'close'];
-const mainVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'send', 'title', 'goal', 'clean', 'cache', 'main', 'start', 'delegate', 'alias', 'collect', 'resume', 'close'];
+const leadVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'send', 'title', 'goal', 'done', 'clean', 'cache', 'close'];
+const mainVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'send', 'title', 'goal', 'clean', 'cache', 'main', 'start', 'delegate', 'alias', 'collect', 'resume', 'close'];
 export function teamCompletions(prefix: string, lead: boolean, cwd: string): AutocompleteItem[] | null {
   const words = prefix.split(/\s+/);
   const last = words.pop() ?? '';
@@ -302,6 +303,7 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
       if (verb === 'main') return pick([...presetNames(), 'off']);
       if (verb === 'start' || verb === 'delegate') return pick(presetNames());
       if (verb === 'stats') return pick(['import', 'retro']);
+      if (verb === 'retro') return pick(['--since']);
       if (verb === 'alias') return pick(['show']);
     }
     if (verb === 'close' && words.length >= 2) return pick(closeFlags.filter(f => !words.includes(f)));
@@ -490,6 +492,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (verb === 'stats' && /^import(\s+--dry-run)?$/.test(args.trim())) return show(ctx, backfillStats(args.includes('--dry-run')));
       if (verb === 'stats' && /^retro\s+\S+$/.test(args.trim())) return show(ctx, retroReport(args.trim().split(/\s+/)[1]));
       if (verb === 'stats') return show(ctx, statsReport(loadStats(), args.trim() || undefined));
+      if (verb === 'retro') return show(ctx, weeklyRetro(args));
       if (verb === 'preset' && /^show(?:\s+\S+)?$/.test(args)) {
         const catalog = team ? { presets, descriptions: {}, problems: {} } : presetCatalog(configCwd);
         return show(ctx, presetView(catalog.presets, ctx, args.split(/\s+/)[1], catalog));
@@ -586,7 +589,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | retro [--since <YYYY-MM-DD>] | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }

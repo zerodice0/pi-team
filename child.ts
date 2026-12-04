@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { lstatSync, realpathSync } from 'node:fs';
 import { registerMailbox, sendProgressUpdate } from './mailbox.ts';
 import { participant } from './participant.ts';
-import { imageDisabled, readPresets, registerModels, type Presets } from './presets.ts';
+import { imageDisabled, readPresets, registerModels, reportFilesRequired, type Presets } from './presets.ts';
 import { getTeam, root, writeJson, type Team } from './registry.ts';
 import { board, widget } from './board.ts';
 import { trackRun } from './stats.ts';
@@ -33,7 +33,7 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
   });
   const refresh = widget(pi, { test: () => state.progress() });
   const state = participant(pi, team, () => role, false, key => presets[team.preset][key].max, refresh);
-  trackRun(pi, team, state.row);
+  trackRun(pi, team, state.row, role => reportFilesRequired(role, presets[team.preset]?.[role]));
   registerModels(pi, presets, state.routed, { skipOrchestrator: main });
   registerMailbox(pi, state.owner, state.update);
   // Native progress only reaches the subagents widget. The child's regular Pi tool event also

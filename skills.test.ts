@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { getAgentDir, loadSkills } from '@earendil-works/pi-coding-agent';
-import { roleAgent, type Role } from './presets.ts';
-import { blenderSkillsDir, inside, leadSkillArgs, repoSkills, roleSkillsDir, skillCatalog } from './skills.ts';
+import { presetCatalog, reportFilesRequired, roleAgent, type Role } from './presets.ts';
+import { blenderSkillsDir, coreSkills, inside, leadSkillArgs, repoSkills, roleSkillsDir, skillCatalog } from './skills.ts';
 import defaults from './presets.default.json' with { type: 'json' };
 
 const item: Role = { ...defaults.presets.base.roles.modeler, models: [] };
@@ -24,10 +24,42 @@ test('modeler gets the complete bundled set, with routing and delivery checks in
   for (const name of collisions) assert.equal(local.find(s => s.name === name)?.filePath, join(blenderSkillsDir, name, 'SKILL.md'));
 });
 
-test('member reports lead with the short summary and keep the detailed headings', () => {
-  const scout = defaults.presets.base.roles.scout;
-  const prompt = roleAgent('mix', 'scout', { ...scout, models: [] }).systemPrompt;
-  assert.match(prompt, /Open with a Summary well under 1,500 characters: the short form of Result \(1–2 sentences\), Open issues, Changed files and Artifacts \(paths\)[^\n]*\n\nThen use Result; Checks.*Open issues; Changed files; Artifacts\. Add details or refer back to the Summary\./);
+test('member report instructions follow their actual tool capabilities', () => {
+  const base = defaults.presets.base.roles;
+  for (const role of ['scout', 'reviewer', 'vision', 'ux-reviewer', 'security-reviewer', 'art-reviewer'] as const) {
+    const item = { ...base[role], models: [] };
+    assert.equal(reportFilesRequired(role, item), false);
+    const prompt = roleAgent('mix', role, item).systemPrompt;
+    assert.match(prompt, /Open with a Summary[^\n]+Result \(1–2 sentences\) and Open issues/);
+    assert.match(prompt, /Then use Result; Checks[^\n]+Open issues\. Add details/);
+    assert.doesNotMatch(prompt, /Changed files|Artifacts/);
+  }
+  assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'grep'] }), false);
+  assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'bash'], readOnly: true }), false);
+  assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'bash'] }), true);
+  assert.match(roleAgent('mix', 'task', { ...base.task, models: [] }).systemPrompt,
+    /Open with a Summary[^\n]+Changed files and Artifacts \(paths\)[^\n]*\n\nThen use Result; Checks.*Open issues; Changed files; Artifacts\. Add details/);
+});
+
+test('default Flutter roles keep their skills and describe the design-to-implementation handoff', () => {
+  const { 'mobile-dev': dev, 'flutter-designer': designer } = defaults.presets.base.roles;
+  assert.match(dev.description, /Implements approved.*visual proposals and mockups to flutter-designer/);
+  assert.match(designer.description, /visuals and mockups.*implementation and device runs to mobile-dev/);
+  assert.deepEqual(dev.skills, ['flutter-frontend-design', 'flutter-docs-latest', 'kotlin-docs-latest', 'swift-docs-latest', 'android-cli', 'herdr-agent-messenger']);
+  assert.deepEqual(designer.skills, ['flutter-frontend-design', 'ui-ux-pro-max', 'design-system']);
+});
+
+test('higher preset layers only replace descriptions that they explicitly override', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'pi-team-preset-description-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  // The project layer uses the same v2 merge as the host layer.
+  mkdirSync(join(cwd, '.pi', 'teams'), { recursive: true });
+  writeFileSync(join(cwd, '.pi', 'teams', 'presets.json'), JSON.stringify({ version: 2, presets: {
+    mix: { roles: { 'mobile-dev': { description: 'Local mobile description' }, 'flutter-designer': { max: 2 } } },
+  } }));
+  const roles = presetCatalog(cwd).presets.mix;
+  assert.equal(roles['mobile-dev'].description, 'Local mobile description');
+  assert.match(roles['flutter-designer'].description ?? '', /implementation and device runs to mobile-dev/);
 });
 
 test('mobile and QA members get HAM and must confirm a granted claim before using a device', () => {
@@ -61,4 +93,40 @@ test('repo skills override bundled skills for both listed and core skills, witho
   assert.ok(leadSkillArgs(undefined, root).every(arg => !inside(roleSkillsDir, arg) && arg !== roleSkillsDir));
   assert.ok(leadSkillArgs(collisions, root).includes(join(root, '.omp/skills', collisions[0])));
   assert.ok(leadSkillArgs(['blender-asset-qa'], root).every(arg => !inside(roleSkillsDir, arg) && arg !== roleSkillsDir));
+});
+
+test('catalog resolves configured paths from their settings directories with project, role, then host precedence', t => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-team-settings-skills-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = join(root, 'agent');
+  const cwd = join(root, 'checkout');
+  const project = join(cwd, '.pi');
+  const skill = (dir: string, name: string) => {
+    const folder = join(dir, name);
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, 'SKILL.md');
+    writeFileSync(file, `---\nname: ${name}\ndescription: Fixture skill.\n---\nUse the configured ${name} workflow.\n`);
+    return file;
+  };
+  const host = join(agent, 'managed');
+  const configured = join(project, 'project-managed');
+  const hostFile = skill(host, 'configured-host');
+  const projectFile = skill(configured, 'configured-project');
+  const absoluteFile = skill(join(root, 'absolute'), 'configured-absolute');
+  skill(host, 'configured-project');
+  skill(host, 'blender-core');
+  skill(join(cwd, 'project-managed'), 'wrong-base');
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ skills: ['managed', null] }));
+  writeFileSync(join(project, 'settings.json'), JSON.stringify({ skills: ['project-managed', absoluteFile] }));
+  const catalog = skillCatalog(cwd, true, agent);
+  const pathFor = (name: string) => catalog.find(s => s.name === name)?.filePath;
+  assert.equal(pathFor('configured-host'), hostFile);
+  assert.equal(pathFor('configured-project'), projectFile);
+  assert.equal(pathFor('configured-absolute'), absoluteFile);
+  assert.equal(pathFor('blender-core'), join(blenderSkillsDir, 'blender-core', 'SKILL.md'));
+  assert.equal(pathFor('wrong-base'), undefined);
+  assert.match(coreSkills(['configured-project'], cwd).found[0]?.body ?? '', /configured configured-project workflow/);
+  assert.equal(skillCatalog(undefined, true, agent).find(s => s.name === 'configured-host')?.filePath, hostFile);
+  writeFileSync(join(project, 'settings.json'), '{broken');
+  assert.equal(skillCatalog(cwd, true, agent).find(s => s.name === 'configured-host')?.filePath, hostFile);
 });

@@ -88,7 +88,8 @@ flowchart TB
 
 - **역할 추가:** 사용자가 역할을 자유롭게 추가할 수 있습니다. 역할 속성은 `models`, `description`, `skills`, `mcp`, `tools`, `extensions`, `readOnly`, `max`, `prompt`입니다.
   - `description`은 agent의 description과 팀장 프롬프트의 역할 목록에 들어갑니다. 팀장은 이 설명을 보고 팀원을 고릅니다.
-  - `skills`는 agent frontmatter `skills:`로 들어가 그 팀원에게만 해당 스킬을 줍니다.
+  - `skills`는 agent frontmatter `skills:`로 들어가 그 팀원에게만 해당 스킬을 줍니다. 스킬 검색은 pi의 프로젝트·사용자 `settings.json`에 적은 경로도 각각의 설정 파일이 있는 디렉터리를 기준으로 해석합니다. 같은 이름은 프로젝트, pi-team 역할 스킬, 호스트 순서로 고릅니다.
+  - 기본 역할 설명에서 `flutter-designer`는 화면 디자인과 시안을 제안하고, 승인된 디자인의 구현과 기기 실행은 `mobile-dev`에게 넘깁니다. 상위 설정에서 역할 설명을 따로 적으면 기본 문구를 덮어씁니다.
   - `mcp`는 팀원 전용 MCP 서버입니다(`blender`, `rea`). pi-subagents는 `mcp:` 선택을 부모 세션이 이미 연결한 서버에서만 찾으므로, pi 내장 MCP 대신 팀원 전용 확장(`blender-mcp/extension.ts`, `subagentOnlyExtensions`)이 MCP 클라이언트가 되어 서버 도구를 일반 도구(`mcp__blender__<tool>`)로 등록합니다. 확장은 `blender-mcp/launch.py`를 실행하고, 런처는 빈 포트에 헤드리스 Blender(`harness.py`)와 같은 판의 mcp-for-blender 서버를 띄웁니다. 포그라운드와 백그라운드 팀원 모두에서 동작합니다.
   - 서버는 공용 클라이언트 `mcp/client.ts`(`LazyMcp`)가 관리합니다. 첫 도구 호출 때 서버를 별도 프로세스 그룹(`detached`)으로 시작하고, 팀원 세션이 끝나면 그룹 전체에 SIGTERM을 보내고 5초 뒤 SIGKILL을 보냅니다. `idleMs`를 주면 그 시간 동안 호출이 없을 때 서버를 끄고 다음 호출 때 다시 띄우며, 재시작 사실을 도구 결과에 알립니다. 도구 정의는 `~/.cache/pi-team/mcp/<이름>-tools.json`에 캐시해, 서버를 띄우기 전에도 도구를 등록합니다.
   - Blender는 지연 시작만 하고 유휴 종료는 하지 않습니다. 저장하지 않은 장면이 사라지기 때문입니다.
@@ -187,8 +188,8 @@ flowchart TB
   - 대화의 세션 항목에서 메시지 ID를 확인한 뒤에만 원장에 `delivered`를 기록합니다. `Esc`로 대기열이 비면 턴이 끝난 뒤 누락된 우편만 다시 추가합니다. 이때 새 턴을 시작하지 않으므로 다음 요청에서 우편을 읽습니다.
   - 메인 팀장이 종료됐거나 메인 모드가 꺼져 있으면 우편을 저장하지 않고 발신자에게 수신할 수 없다고 알립니다. 수신 중에 접수됐더라도 이전 수신 프로세스에서 전달되지 않은 우편은 새 수신 프로세스에서 턴을 시작하지 않습니다. Worktree 팀장에게 보낸 우편은 팀장이 돌아올 때까지 계속 보관합니다.
 - **도구:** 두 종류의 팀 구성원과 worktree 팀장은 `team_peers`, `team_send`, `team_inbox`, `team_wait`(최대 120초)를 씁니다. 메인 팀장은 `team_peers`와 `team_send`만 씁니다. `team_enable`을 먼저 호출했어도 같은 `team_send` 하나를 쓰며, 받은 편지는 자동으로 대화에 들어옵니다. `team_peers`는 주소와 상태를 보여 주되 끝난 구성원의 결과 전문은 반환하지 않습니다. 팀장이 foreground 구성원의 호출을 기다리는 동안에는 일반 우편을 읽지 못할 수 있습니다. 작업을 막는 결정을 받아야 하는 구성원은 `team_wait` 대신 `contact_supervisor`를 씁니다.
-- **착수 점검과 지시문 양식(`lifecycle.ts` `intake`, `briefForm`):** 팀장은 첫 위임 전에 목표를 점검하고 막는 모르는 점만 3개 이하의 선택지 질문으로 묻습니다. 구성원 지시문은 Goal/Background/Read first/Do/Do not/Done when/Limits/Report 제목을 따르고, 구성원은 Result/Checks/Open issues/Changed files/Artifacts로 보고합니다(`presets.ts` `roleAgent`).
-- **팀 회고(`stats.ts` `retroReport`):** `team_report` done과 팀 닫기 때 실행 기록으로 회고 초안을 만들어 `retro.md`에 둡니다. 지시문·보고 양식 준수, 보고 누락, 같은 역할 재생성, 비용 편차, 읽히지 않은 스킬, 역할 밖 스킬 읽기, 팀장의 직접 작업 횟수를 신호로 보고, 팀장은 지속할 패턴만 교훈으로 남기고 부족한 스킬은 `npx skills find` 후보로 요약에 적습니다.
+- **착수 점검과 지시문 양식(`lifecycle.ts` `intake`, `briefForm`):** 팀장은 첫 위임 전에 목표를 점검하고 막는 모르는 점만 3개 이하의 선택지 질문으로 묻습니다. 구성원 지시문은 Goal/Background/Read first/Do/Do not/Done when/Limits/Report 제목을 따릅니다. 구성원은 Result/Checks/Open issues로 보고하며, 파일을 바꿀 수 있는 역할은 Changed files/Artifacts도 적습니다(`presets.ts` `roleAgent`). 보고를 집계할 때 뜻이 같은 한국어 제목도 인정합니다.
+- **팀 회고(`stats.ts` `retroReport`):** `team_report` done과 팀 닫기 때 실행 기록으로 회고 초안을 만들어 `retro.md`에 둡니다. 지시문·보고 양식 준수, 보고 누락, 같은 역할 재생성, 다른 팀 평균의 2배 이상인 역할 비용, 읽히지 않은 스킬, 역할 밖 스킬 읽기, 팀장의 직접 작업 횟수 등을 확인합니다. 구성원 보고 읽기, HAM·Git 조율, 조회만 한 셸 호출은 직접 작업과 따로 셉니다. 한 실행에서 조회 호출이 10회 이상이면 반복 조회를 줄이라는 신호를 표시합니다. 팀장은 지속할 패턴만 교훈으로 남기고 부족한 스킬은 `npx skills find` 후보로 요약에 적습니다. `/team retro`는 이번 주 월요일(현지 시각)이나 `--since`에 지정한 날짜부터 저장된 회고의 집계와 Signals를 읽기만 합니다.
 - **실행 기록(`stats.ts`):** 참가자마다 `teams/stats/`에 역할·턴·토큰·비용·최대 문맥·도구별 호출 수·목록 스킬·읽은 스킬을 남깁니다. `/team stats`는 이를 adopted, retire candidates, assign candidates로 분류하고, `/team stats import`는 과거 세션 파일에서 기록을 만듭니다. 팀장은 `team_skills`로 설치된 스킬을 검색해 구성원 한 명에게 `skill` 옵션으로 더해 줍니다.
 - **제한:**
   - hop 5회

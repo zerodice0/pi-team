@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { directCount, directWork, listedSkills, reportCheck, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
 import { blenderSkillsDir } from './skills.ts';
+import { classifyLeadBash } from './lead-bash.ts';
 import { join } from 'node:path';
 
 test('global and project AGENTS paths and inlined core skills count as listed', () => {
@@ -93,7 +94,7 @@ test('lead direct work excludes Git history/index actions, HAM coordination and 
     'git add --dry-run .', 'git push -n', 'git tag', 'git tag --list', 'git stash list', 'git worktree list',
     'git add a; npm test', 'echo "git add a"', 'git add "$(make)"', 'git commit -m ok >file',
     'python3 -m hamster status', 'python3 -c "print(1)" herdr_agent_messenger.py', 'make -n',
-    'cat /sessions/x/subagent-artifacts/123_task_output.md src/index.ts', 'sed -i "1d" subagent-artifacts/123_task_output.md',
+    'sed -i "1d" subagent-artifacts/123_task_output.md',
   ]) assert.equal(bash(command), true, command);
   assert.equal(directWork('read', { path: '/file.ts' }), true);
   assert.equal(directWork('read', { path: '/skills/fluent-korean/SKILL.md' }), false);
@@ -103,6 +104,42 @@ test('lead direct work excludes Git history/index actions, HAM coordination and 
   assert.equal(directWork('edit', {}), true);
   assert.equal(directWork('write', {}), true);
   assert.equal(directCount({ tools: { bash: 7, read: 9, write: 2, edit: 1 }, coordinationBash: 4 }), 15);
+});
+
+test('coordination supports a cwd prefix, literal HAM bodies, script bindings and output trimming', () => {
+  const script = '$HOME/.agents/skills/herdr-agent-messenger/scripts/herdr_agent_messenger.py';
+  const body = '"$(cat <<\'TAG\'\nUpdate: $(these are literal bytes); `date`; > matter\nTAG\n)"';
+  const cases: [string, ReturnType<typeof classifyLeadBash>][] = [
+    [`cd '/some repo'; H="${script}"; python3 -u "$H" send --message ${body} 2>&1 | head -30`, 'ham'],
+    [`cd /repo && H="python3 ${script}"; $H list | grep -Ei 'runner|status' | tail -n 2`, 'ham'],
+    [`H="${script}"; "$H" list`, 'ham'],
+    ['H="/some dir/herdr_agent_messenger.py"; python3 "$H" status', 'ham'],
+    ['H="/some dir/herdr_agent_messenger.py"; python3 $H status', undefined],
+    ['cd -- /repo; git commit -m "approved" 2>&1 | tail -n3 | cut -c 1-80', 'git'],
+    ['python3 -m ham list | head; git add README.md', 'mixed'],
+    ['cd /repo; pgrep -fl "emulator|xcodebuild"; date +%H:%M:%S; ps -axo pid,etime,command | grep -E build; tail -30 artifacts/notes.md', 'watch'],
+    ['ls artifacts 2>/dev/null; sed -n "2,5p" notes.md | cut -c1-40; cat notes.md | wc -l; sleep 3', 'watch'],
+    ['cat /sessions/x/subagent-artifacts/123_task_output.md src/index.ts', 'watch'],
+    ['cd /repo; git push | grep done status.log', undefined],
+    ['cd /repo; git push | tee push.log', undefined],
+    ['cd /repo; git push; date', undefined],
+    [`H="${script}"; git push`, undefined],
+    [`H="${script}"; python3 '$H' status`, undefined],
+    ['git commit -m "$(cat file)"', undefined],
+    ['git commit -m "$(cat <<TAG\n$(date)\nTAG\n)"', undefined],
+    ['git commit -m "$(cat <<\'TAG\'\nTAG\nmake\nTAG\n)"', undefined],
+    ['git commit -m "${BODY:-$(date)}"', undefined],
+    ['git commit -m "$(cat <<\'TAG\'\nmessage\nTAG\n)"; make', undefined],
+    ['date +%H:%M; tail log > output.txt', undefined],
+    ['date -s now; ps', undefined],
+    ['sed -n "1p" -e "w out" log', undefined],
+    ['ps | grep "$(date)"', undefined],
+    ['ps & pgrep something', undefined],
+  ];
+  for (const [command, bucket] of cases) {
+    assert.equal(classifyLeadBash(command), bucket, command);
+    assert.equal(directWork('bash', { command }), !bucket, command);
+  }
 });
 
 const recordedRun = (key: string, role = 'scout', extra: Partial<RunStat> = {}): RunStat => ({
@@ -121,6 +158,26 @@ test('the retrospective counts lead coordination separately, including legacy HA
   assert.match(retro, /direct work 16 \(bash 9, read 7\)/);
   assert.match(retro, /coordination \(member report reads 7, HAM 2, Git 2, legacy HAM\/Git 4\)/);
   assert.doesNotMatch(retro, /direct work calls/);
+});
+
+test('watch calls are separate and only frequent watching triggers a retrospective signal', () => {
+  const lead = recordedRun('lead', 'orchestrator', {
+    tools: { bash: 23 }, coordination: { ham: { bash: 3 } }, watchBash: 10,
+  });
+  assert.equal(directCount(lead), 10);
+  const retro = retroReport(lead.team, [lead]);
+  assert.match(retro, /coordination \(HAM 3\); watch calls 10/);
+  assert.match(retro, /wait for the member's completion notice, or check status once/);
+  assert.doesNotMatch(retro, /direct work calls/);
+  assert.doesNotMatch(retroReport(lead.team, [{ ...lead, watchBash: 9 }]), /instead of polling/);
+});
+
+test('cost ratio signals only flag runs at least twice their other-team role average', () => {
+  const past = [1, 2, 3].map((cost, i) => recordedRun(`past-${i}`, 'scout', { team: `earlier-${i}`, cost }));
+  const retro = (cost: number) => retroReport('retro-fixture', [recordedRun('mine', 'scout', { cost }), ...past]);
+  assert.match(retro(4), /scout cost 2\.0x its average over 3 runs in other teams/);
+  assert.doesNotMatch(retro(3.99), /scout cost .*x/);
+  assert.doesNotMatch(retro(1), /scout cost .*x/);
 });
 
 test('review and scout reports can provide the required content in another order and format', () => {
@@ -144,6 +201,20 @@ No artifacts were produced.`;
   assert.deepEqual(reportCheck(scout).missing, []);
   const runs = [recordedRun('scout-1', 'scout', { report: reportCheck(scout) }), recordedRun('reviewer-1', 'reviewer', { report: reportCheck(review) })];
   assert.doesNotMatch(retroReport(runs[0].team, runs), /report not in the standard form/);
+});
+
+test('Korean report headings accept qualified checks and findings without requiring files for read-only roles', () => {
+  for (const heading of ['확인한 항목', '확인한 것', '확인하지 못한 항목', '확인하지 못한 것', '미확인', '못 본 것', '못 본 캡처', '확인한 것과 하지 않은 것']) {
+    for (const findings of ['발견 사항', '발견 목록', '지적', '지적 목록']) {
+      const report = `## 판정: 통과\n## ${findings}\n없음\n## ${heading}\n파일을 읽었습니다.`;
+      assert.deepEqual(reportCheck(report, [], false).missing, []);
+      assert.deepEqual(reportCheck(report).missing, ['Changed files', 'Artifacts']);
+      for (const changed of ['바꾼 파일', '바뀐 파일']) {
+        assert.deepEqual(reportCheck(`${report}\n## ${changed}: 없음\n## 산출물: 없음`).missing, []);
+      }
+    }
+  }
+  assert.deepEqual(reportCheck('## 판정: 통과\n## 확인한 항목: 코드\n## 확인하지 못한 항목: 실기기', [], false).missing, ['Open issues']);
 });
 
 test('an empty section or a path citation alone does not provide required report content', () => {

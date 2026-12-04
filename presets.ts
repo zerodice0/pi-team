@@ -191,24 +191,29 @@ export const childEntry = fileURLToPath(new URL('./child.ts', import.meta.url));
 // children never load the parent's extensions, so without it team/<preset>.<role> is unknown there.
 export const modelsEntry = fileURLToPath(new URL('./models.ts', import.meta.url));
 export const mainAgentName = (role: string) => `pi-team.${role}`;
-// What a member carries, in three layers with different delivery:
-//  - project rules: the repository's AGENTS.md and the user's global one, always and whole, through
-//    pi-subagents' context inheritance. A custom agent starts without them by default, which left
-//    members changing a project's code without any of its rules.
-//  - role knowledge: core skills in the prompt from the first turn; listed skills chosen before the
-//    first command or edit (skill-gate.ts).
-//  - the task: the brief.
-export function roleAgent(preset: string, role: string, item: Role, mode: 'team' | 'main' = 'team', repo?: RepoSkills) {
-  const main = mode === 'main';
-  const core = coreSkills(item.core ?? [], repo?.root);
-  const inlined = new Set(core.found.map(s => s.name));
-  const skills = [...new Set([...(item.skills ?? []), ...core.missing, ...(repo?.names ?? [])])].filter(name => !inlined.has(name));
+function memberTools(role: string, item: Role) {
   const defaults = role === 'image' ? ['read', 'codex_generate_image'] : item.readOnly ? ['read', 'grep', 'find', 'ls'] : ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'];
   const excludeTools = item.readOnly ? ['write', 'edit'] : [];
   const mcp = item.mcp ?? [];
   const base = [...new Set([...(item.tools ?? defaults), ...mailTools, ...mcp.flatMap(name => mcpServers[name].tools),
     ...(role === 'vision' ? ['read'] : []), ...(role === 'image' ? ['codex_generate_image'] : [])])]
     .filter(tool => !excludeTools.includes(tool));
+  return { base, excludeTools };
+}
+const readOnlyTools = new Set(['read', 'grep', 'find', 'ls', ...mailTools]);
+export const reportFilesRequired = (role: string, item?: Role) =>
+  !item || !!item.extensions?.length || memberTools(role, item).base.some(tool =>
+    !readOnlyTools.has(tool) && !(tool === 'bash' && item.readOnly));
+
+// Deliver project rules through context inheritance, core skills in the prompt, and the task as a brief.
+export function roleAgent(preset: string, role: string, item: Role, mode: 'team' | 'main' = 'team', repo?: RepoSkills) {
+  const main = mode === 'main';
+  const core = coreSkills(item.core ?? [], repo?.root);
+  const inlined = new Set(core.found.map(s => s.name));
+  const skills = [...new Set([...(item.skills ?? []), ...core.missing, ...(repo?.names ?? [])])].filter(name => !inlined.has(name));
+  const { base, excludeTools } = memberTools(role, item);
+  const mcp = item.mcp ?? [];
+  const filesRequired = reportFilesRequired(role, item);
   // Roles that only read and search are never held back by the skill choice, so they do not need its tool.
   const tools = base.some(gatedTool) ? [...base, skillSkipTool] : base;
   const gated = tools.includes(skillSkipTool);
@@ -226,8 +231,8 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     gated && skills.length ? `Your listed skills are how this role works, not optional reading. Before your first command, edit or other tool that changes anything, check them against the brief and the project rules and read the whole SKILL.md of each one that fits with the read tool (no offset or limit), starting with any skill the project rules or the brief name for this kind of work; if none fits, call ${skillSkipTool} with the reason. Other tools are refused until then.` : '',
     gated && (skills.length || core.found.length) ? 'A skill you follow sets the method; the brief\'s time box sets how much you do. When time is short, cut the scope of the work and report what is left; do not skip the steps or the documents the skill requires, and do not read them in part. A SKILL.md often sends you to documents in its own folder (references/…) for part of the work: read the ones it names for your task whole before that step. After your context is compacted the skill text is gone from it, so you will be asked to read again what your current step needs.' : '',
     'Follow the brief\'s Limits: append to the notes file after each step and stop to report before the time box ends, even if unfinished. If the brief leaves a choice open, take the safer option and state it.',
-    'Open with a Summary well under 1,500 characters: the short form of Result (1–2 sentences), Open issues, Changed files and Artifacts (paths). Say none where applicable.',
-    `Then use Result; Checks (outcomes and not run); Open issues; Changed files; Artifacts. Add details or refer back to the Summary. Never report an unrun check as passed.${gated && (skills.length || core.found.length) ? ' Under Checks, name the skills you followed, or say that none applied, and name any part of a skill, or a document it points to, that you read only in part or skipped, with the reason.' : ''}`,
+    `Open with a Summary well under 1,500 characters: the short form of Result (1–2 sentences)${filesRequired ? ', Open issues, Changed files and Artifacts (paths)' : ' and Open issues'}. Say none where applicable.`,
+    `Then use Result; Checks (outcomes and not run); Open issues${filesRequired ? '; Changed files; Artifacts' : ''}. Add details or refer back to the Summary. Never report an unrun check as passed.${gated && (skills.length || core.found.length) ? ' Under Checks, name the skills you followed, or say that none applied, and name any part of a skill, or a document it points to, that you read only in part or skipped, with the reason.' : ''}`,
     'Keep your context small; it is re-read on every turn. Read large files with line ranges or rg instead of printing whole files, except a skill you follow: read its SKILL.md whole, since the later sections carry the procedure and the documents to read next. Do not reread a file or image you already have unless it changed. When you are resumed for a follow-up, build on what you already read.',
     role === 'vision' ? 'Use `read` on the supplied image path and describe the actual visual content.' : '',
     role === 'image' ? 'Use codex_generate_image with save="custom", saveDir="artifacts", outputFormat="png". Report the saved PNG path or the exact tool error; do not substitute another image generator.' : '',

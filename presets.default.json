@@ -136,7 +136,7 @@
           "models": [
             "@deep"
           ],
-          "description": "Flutter screen and widget design with production-grade visual quality",
+          "description": "Proposes Flutter visuals and mockups; hands implementation and device runs to mobile-dev",
           "skills": [
             "flutter-frontend-design",
             "ui-ux-pro-max",
@@ -183,7 +183,7 @@
           "models": [
             "@build"
           ],
-          "description": "Flutter and native Kotlin/Swift app implementation, Android CLI and device runs",
+          "description": "Implements approved Flutter and native app designs; sends visual proposals and mockups to flutter-designer; runs devices",
           "skills": [
             "flutter-frontend-design",
             "flutter-docs-latest",

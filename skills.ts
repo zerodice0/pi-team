@@ -1,7 +1,7 @@
 import { getAgentDir, loadSkills, type Skill } from '@earendil-works/pi-coding-agent';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exists } from './registry.ts';
 
@@ -11,9 +11,24 @@ export const roleSkillsDir = fileURLToPath(new URL('./role-skills', import.meta.
 export const blenderSkillsDir = join(roleSkillsDir, 'blender-skills', 'skills');
 const repoSkillFolders = ['.omp/skills', '.pi/skills', '.agents/skills'];
 
+// Pi resolves relative resource paths from the directory containing the supplying settings.json.
+// Read the top-level paths only; selectors are not paths, and finding skills must not install packages.
+function settingsSkillPaths(dir: string): string[] {
+  let entries: unknown;
+  try { entries = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8').replace(/^\uFEFF/, ''))?.skills; }
+  catch { return []; }
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap(entry => {
+    const path = typeof entry === 'string' ? entry.trim() : '';
+    if (!path || /^[!+-]/.test(path)) return [];
+    try {
+      return [resolve(dir, path.startsWith('file://') ? fileURLToPath(path) : path.replace(/^~(?=\/|$)/, () => homedir()))];
+    } catch { return []; }
+  });
+}
+
 // The member catalog is also searched by team_skills so a lead can suggest skills without loading them.
-export function skillCatalog(cwd: string | undefined, includeRoleSkills = true): Skill[] {
-  const agentDir = getAgentDir();
+export function skillCatalog(cwd: string | undefined, includeRoleSkills = true, agentDir = getAgentDir()): Skill[] {
   const packageDirs = (dir: string): string[] => {
     try {
       return readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.'))
@@ -23,8 +38,8 @@ export function skillCatalog(cwd: string | undefined, includeRoleSkills = true):
   // loadSkills keeps the first match, but its implicit defaults come before explicit paths.
   // Supply every path explicitly to match members' project > role > host resolution order.
   const skillPaths = [
-    ...(cwd ? repoSkillFolders.map(folder => join(cwd, folder)) : []),
-    ...(includeRoleSkills ? [roleSkillsDir] : []), join(agentDir, 'skills'), join(homedir(), '.agents', 'skills'),
+    ...(cwd ? [...repoSkillFolders.map(folder => resolve(cwd, folder)), ...settingsSkillPaths(resolve(cwd, '.pi'))] : []),
+    ...(includeRoleSkills ? [roleSkillsDir] : []), ...settingsSkillPaths(resolve(agentDir)), join(agentDir, 'skills'), join(homedir(), '.agents', 'skills'),
     ...packageDirs(join(agentDir, 'npm', 'node_modules')).map(dir => join(dir, 'skills')),
   ].filter(exists);
   return loadSkills({ cwd: cwd ?? homedir(), agentDir, skillPaths, includeDefaults: false }).skills;

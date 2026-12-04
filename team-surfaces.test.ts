@@ -298,8 +298,9 @@ test('scout telemetry saves distinct successful read paths without merging resum
   const { emit, api } = session(cwd, 'scout-reads-session', false);
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   const p: Participant = { key: 'scout-1', role: 'scout', state: 'done', pid: process.pid, at: Date.now(),
-    sessionId: 'scout-reads-session', sideEffects: false, tokens: 0 };
-  trackRun(api, team, () => p);
+    sessionId: 'scout-reads-session', sideEffects: false, tokens: 0,
+    result: '## Result: Read the code.\n## Checks: Source inspection.\n## Open issues: None.' };
+  trackRun(api, team, () => p, role => role !== 'scout');
   await emit('session_start', { reason: 'startup' });
   const before = (prompt: string) => emit('before_agent_start', { systemPrompt: '', messageType: 'user', prompt });
   const read = async (path: string, isError = false) => {
@@ -318,6 +319,7 @@ test('scout telemetry saves distinct successful read paths without merging resum
   const run = loadStats().find(r => r.team === team.id);
   assert.equal(run?.resumed, true);
   assert.deepEqual(run?.readPaths, ['a.ts']);
+  assert.deepEqual(run?.report?.missing, []);
 });
 
 test('main mode persists waiting and done, delivers questions even with a busy registry, and releases blocked on off', async t => {
