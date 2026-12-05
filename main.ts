@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { Type } from 'typebox';
 import { join } from 'node:path';
 import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets } from './presets.ts';
+import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Presets, type Role } from './presets.ts';
 import { clipText, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamTitle, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
 import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
@@ -116,7 +116,8 @@ function pruneOverrides() {
 }
 export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mailMode: (enabled: boolean) => void, refresh: () => void) {
   let preset: string | undefined;
-  let roles: string[] = [];
+  // Keep names of former members for clear refusals after their registrations have been disposed.
+  const knownRoles = new Set<string>();
   // Run before participant clears its claim, so cleanup cannot write over a different owner.
   pi.on('session_shutdown', event => {
     if (preset && event.reason === 'reload') {
@@ -162,7 +163,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     const pending = pendingRuns().reduce((total, { pending, status }) => {
       // A runner may have queued children before their participant records exist. Once registered,
       // the live row is the same child (even when resuming a session from a different run ID).
-      const runRoles = pending.counts.size ? [...pending.counts.keys()] : roles;
+      const runRoles = pending.counts.size ? [...pending.counts.keys()] : [...knownRoles];
       if (status?.steps?.length) return total + status.steps.filter(step =>
         (step.status === 'pending' || step.status === 'running') && runRoles.some(role => mainAgentName(role) === step.agent) &&
         !liveRows.some(row => row.sessionFile && row.sessionFile === step.sessionFile)).length;
@@ -249,14 +250,21 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     if (askRegistered || roleSkills) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool && name !== roleSkillsTool));
   };
   const active = new Map<string, Registration>();
-  const unregister = () => { for (const r of active.values()) r.dispose(); active.clear(); roles = []; };
-  const register = (presets: Presets, name: string) => {
-    unregister();
-    const repo = repoSkills(cwd);
-    try {
-      for (const [role, item] of Object.entries(presets[name])) {
-        if (role === 'orchestrator' || (role === 'image' && imageDisabled())) continue;
-        const definition = roleAgent(name, role, item, 'main', repo);
+  const unregister = () => { for (const r of active.values()) r.dispose(); active.clear(); knownRoles.clear(); };
+  const syncRoles = (roles: Record<string, Role>, name: string, strict = false) => {
+    const desired = Object.entries(roles).filter(([role]) => role !== 'orchestrator' && (role !== 'image' || !imageDisabled()));
+    const names = new Set(desired.map(([role]) => role));
+    for (const [role, registration] of active) if (!names.has(role)) {
+      registration.dispose();
+      active.delete(role);
+    }
+    const failures = new Map<string, string>();
+    let repo: ReturnType<typeof repoSkills> | undefined;
+    for (const [role, item] of desired) {
+      knownRoles.add(role);
+      if (active.has(role)) continue;
+      try {
+        const definition = roleAgent(name, role, item, 'main', repo ??= repoSkills(cwd));
         const request: { version: 1; name: string; definition: object; result?: { ok: true; registration: Registration } | { ok: false; error: Error } } = {
           version: 1, name: mainAgentName(role), definition,
         };
@@ -264,9 +272,12 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         if (!request.result) throw new Error('pi-team main mode requires the pi-subagents 0.90 runtime agent API.');
         if (!request.result.ok) throw request.result.error;
         active.set(role, request.result.registration);
-        roles.push(role);
+      } catch (e) {
+        if (strict) throw e;
+        failures.set(role, e instanceof Error ? e.message : String(e));
       }
-    } catch (e) { unregister(); throw e; }
+    }
+    return failures;
   };
   const presetOf = (name: string) => {
     const presets = load();
@@ -274,7 +285,9 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     return presets;
   };
   function activate(presets: Presets, name: string, ctx: ExtensionContext, restoring = false, reload?: MainReload) {
-    register(presets, name);
+    unregister();
+    try { syncRoles(presets[name], name, true); }
+    catch (e) { unregister(); throw e; }
     try {
       const team = mainRecord(key, ctx.cwd, name, paneLocation?.value);
       lead.start(ctx, team, () => saveMainTeam(team, paneLocation?.ready));
@@ -393,17 +406,21 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
   });
   pi.on('before_agent_start', event => {
     if (!preset) return;
+    const current = load()[preset] ?? {};
+    syncRoles(current, preset);
+    const available = Object.fromEntries(Object.entries(current).filter(([role]) => active.has(role)));
     const registered = new Set(pi.getAllTools().map(t => t.name));
-    const missing = [...(roles.length ? delegationTools : []), askTool, roleSkillsTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
+    const missing = [...(active.size ? delegationTools : []), askTool, roleSkillsTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
     if (missing.length) {
       pi.setActiveTools([...pi.getActiveTools(), ...missing]);
       const selected = event.systemPromptOptions.selectedTools;
       if (selected) for (const t of missing) if (!selected.includes(t)) selected.push(t);
     }
-    const presets = load();
     event.systemPromptOptions.sections['pi-team-main'] = [
-      `pi-team main mode (${preset}): you work with the user directly and lead these agents through the subagent tool; each runs that role's preset model. The user turned this mode on, which authorizes delegating to them without asking each time:`,
-      ...roles.map(r => `- ${mainAgentName(r)}${presets[preset!]?.[r]?.description ? `: ${presets[preset!][r].description}` : ''}`),
+      active.size
+        ? `pi-team main mode (${preset}): you work with the user directly and lead these agents through the subagent tool; each runs that role's preset model. The user turned this mode on, which authorizes delegating to them without asking each time:`
+        : `pi-team main mode (${preset}): no member roles are currently available.`,
+      ...Object.entries(available).map(([role, item]) => `- ${mainAgentName(role)}${item.description ? `: ${item.description}` : ''}`),
       [
         'Balance doing and delegating:',
         '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single command.',
@@ -413,26 +430,41 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
         attentionGuide,
       ].join('\n'),
       addedConditions,
-      routingGuide(presets, preset, 'pi-team.'),
+      routingGuide({ [preset]: available }, preset, 'pi-team.'),
       'Use team_peers to find your members and their keys, and team_send to reach them or another lead at lead@<team>. Mail arrives automatically. For completion, use the subagent tools, not mail polling.',
       'Do not pass model. Give each member a complete brief (goal, background, scope it may change, done-when checks, what to report); it cannot see this conversation. It does have this repository\'s AGENTS.md and the user\'s global rules in its own prompt, so do not copy those; and it must read a fitting skill, or say why none fits, before its first command or edit.',
     ].filter(Boolean).join('\n\n');
   });
   pi.on('tool_call', (event, ctx) => {
-    if (event.toolName !== 'subagent') return;
+    if (event.toolName !== 'subagent' && event.toolName !== 'subagent_launch') return;
     const input = event.input as Launch;
     const groups = launchGroups(input);
     const calls = groups.flat();
     const presets = load();
+    const current = preset ? presets[preset] ?? {} : {};
+    const failures = preset ? syncRoles(current, preset) : undefined;
     const bad = calls.find(c => typeof c?.agent === 'string' && teamOnly(c.agent, presets))?.agent;
-    if (bad) return { block: true, reason: `${bad} runs only inside a pi-team team. ${preset ? `Use ${roles.map(mainAgentName).join(', ')} here.` : 'Run /team main <preset> to delegate from the main session, or start a team.'}` };
-    if (!preset || (input.action && input.action !== 'null')) return;
+    if (bad) {
+      const options = [...active.keys()].map(mainAgentName).join(', ');
+      return { block: true, reason: `${bad} runs only inside a pi-team team. ${options ? `Use ${options} here.` : 'Run /team main <preset> to select a preset with members, or start a team.'}` };
+    }
+    if (!preset || (input.action && input.action !== 'null' && input.action !== 'resume')) return;
+    const roleOf = (agent?: string) => typeof agent === 'string' && agent.startsWith('pi-team.') ? agent.slice('pi-team.'.length) : '';
+    for (const { agent } of calls) {
+      const role = roleOf(agent);
+      if (!knownRoles.has(role) || active.has(role)) continue;
+      const problem = failures?.get(role);
+      const reason = !Object.hasOwn(current, role) ? `${agent} is no longer in preset ${preset}.`
+        : problem ? `Could not register ${agent} for preset ${preset}: ${problem}` : `${agent} is disabled in preset ${preset}.`;
+      return { block: true, reason: `${reason} Check the preset, then run /reload or /team main ${preset}.` };
+    }
+    if (event.toolName !== 'subagent' || (input.action && input.action !== 'null')) return;
     const counts = new Map<string, number>();
     for (const group of groups) {
       const inGroup = new Map<string, number>();
       for (const call of group) {
-        const role = roles.find(r => mainAgentName(r) === call?.agent);
-        if (!role) continue;
+        const role = roleOf(call.agent);
+        if (!active.has(role)) continue;
         if (call.model !== undefined || call.options?.model !== undefined || input.options?.model !== undefined) {
           return { block: true, reason: 'Let the team role virtual model choose the physical model; do not pass model.' };
         }
@@ -444,7 +476,7 @@ export function mainMode(pi: ExtensionAPI, load: () => Presets, cwd: string, mai
     const rows = members(mainTeamId(key));
     const pending = pendingRuns().map(({ pending }) => pending);
     for (const [role, n] of counts) {
-      const max = presets[preset]?.[role]?.max;
+      const max = current[role]?.max;
       if (!max) continue;
       const running = occupiedSlots(role, rows, [...launching.values(), ...pending]);
       if (running + n > max) return { block: true, reason: `${role}: ${running} running or starting, limit ${max}; cannot start ${n} more. Wait for a member to finish or choose a different role.` };

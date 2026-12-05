@@ -4,7 +4,7 @@ import type { status } from './board.ts';
 import { ago, offlineFor, STALE_MS } from './disk.ts';
 import { formatProgress, visibleProgress, type TestProgress } from './progress.ts';
 import { goalDetail, teamFolder, type Team } from './registry.ts';
-import type { Overrides } from './overrides.ts';
+import type { TeamRoutes } from './overrides.ts';
 import { mainState, mainStateLabel, optionLetter, type MainState } from './main-state.ts';
 
 // Shared drawing for the side panel and the board: one titanium surface, a quiet border, gold for
@@ -92,8 +92,10 @@ export function mainQuestionLine(team: Team, width: number, indent = '  '): Line
   return [{ left: [[prefix + text, 'warn']] }];
 }
 
-export function routesLine(overrides: Overrides, width: number): Line | undefined {
-  const entries = Object.entries(overrides).flatMap(([role, override]) => {
+export function routesLine(routes: TeamRoutes | undefined, width: number): Line | undefined {
+  if (!routes) return;
+  const entries = Object.entries(routes.overrides).flatMap(([role, override]) => {
+    if (!routes.roles.has(role)) return [];
     const level = typeof override?.level === 'string' ? override.level : '';
     const model = typeof override?.model === 'string' && override.model ? modelName(override.model.split(':')[0]) : '';
     const detail = [level, model].filter(Boolean).join(' ');

@@ -9,7 +9,7 @@ import { activity, clip, divider, edge, fg, glyph, headline, live, mainQuestionL
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
 import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
-import { teamOverrides, type Overrides } from './overrides.ts';
+import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { visibleProgress } from './progress.ts';
 import { hasParticipantRow, quietAsyncWidget, subagentFeed, subagentLines } from './subagents.ts';
 
@@ -61,7 +61,7 @@ function taskLine(p: PanelPerson, inner: number, now: number, test: boolean): Li
   return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']], right };
 }
 export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail',
-  listed: readonly Team[] = [d.team], overrides: Overrides = {}, own = false): Line[] {
+  listed: readonly Team[] = [d.team], routeSummary?: TeamRoutes, own = false): Line[] {
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   const { state, mark, tone, summary, summaryTone, finished } = headline(d);
   const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished`;
@@ -72,7 +72,7 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   }, ...(own && state === 'needs-you' ? mainQuestionLine(d.team, inner) : [])];
   const details = teamDetails(d.team, inner - 2, d.state === 'done' ? 1 : 2);
   lines.push(...details.map(text => ({ left: [['  '], [text, 'name']] as Segment[] })));
-  const routes = routesLine(overrides, inner);
+  const routes = routesLine(routeSummary, inner);
   if (routes) lines.push(routes);
   const skills = own ? roleSkillsLine(d.team.loadedRoleSkills, inner) : undefined;
   if (skills) lines.push(skills);
@@ -116,7 +116,7 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
 interface Position { v?: number; offsetX: number; offsetY: number }
 export function teamPanel(pi: ExtensionAPI, current?: string) {
   let data: Info[] = [];
-  let ownRoutes: Overrides = {};
+  let ownRoutes: TeamRoutes | undefined;
   // Teams of the session's repository only; the others are counted and live in /team board.
   let cwd = process.cwd();
   let elsewhere = 0;
@@ -181,7 +181,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
       const viewer = { team: current, session };
       const scope = displayTeams(cwd, viewer);
       const own = scope.here.find(t => ownTeam(t, viewer));
-      ownRoutes = own ? teamOverrides(own) : {};
+      ownRoutes = own ? teamRoutes(own) : undefined;
       data = scope.here.map(status).sort((a, b) => rank(a) - rank(b) || b.team.createdAt - a.team.createdAt);
       elsewhere = scope.elsewhere.length;
       inRepo = !!scope.repo;

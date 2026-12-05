@@ -31,6 +31,7 @@ const { leadPrompt } = await import('./lifecycle.ts');
 const { loadStats, trackRun } = await import('./stats.ts');
 const { board, status, widget } = await import('./board.ts');
 const { teamLines, teamPanel } = await import('./panel.ts');
+const { readOverrides, setOverride, teamRoutes } = await import('./overrides.ts');
 const { writeLoadedRoleSkills } = await import('./role-skill-tool.ts');
 const { focusTeamPane, herdrEnvironment } = await import('./herdr-focus.ts');
 
@@ -97,7 +98,8 @@ test('the empty main panel card has details, routes, and an explanation instead 
   const cwd = checkout('panel');
   const main = fixture('m-panel', cwd, 'viewer');
   lead(main);
-  const lines = teamLines(status(main), 56, Date.now(), 'detail', [main], { task: { level: 'low' } }, true);
+  setOverride({ main: 'viewer' }, 'task', { level: 'low' });
+  const lines = teamLines(status(main), 56, Date.now(), 'detail', [main], teamRoutes(main), true);
   assert.deepEqual(lines.map(l => l.left.map(([s]) => s).join('').trim()), [
     '✓ 🦁 main team · panel', 'panel · main · claude', 'routes: task low', 'no members yet · delegated work shows here',
   ]);
@@ -109,7 +111,7 @@ test('the main headings keep the full state label and only the owner sees the cl
   const main = fixture('m-heading', checkout('heading'), 'viewer');
   lead(main);
   main.mainState = { phase: 'waiting', count: 10 };
-  const heading = teamLines(status(main), 56, Date.now(), 'detail', [main], {}, true)[0];
+  const heading = teamLines(status(main), 56, Date.now(), 'detail', [main], undefined, true)[0];
   assert.match(stripVTControlCharacters(row(heading, 60)), /this session · ⏳ waiting on 10/);
   assert.deepEqual(heading.right?.at(-1), ['⏳ waiting on 10', 'ok']);
   assert.equal(nowToken(status(main), true, main.mainState), '⏳ waiting on 10');
@@ -117,10 +119,10 @@ test('the main headings keep the full state label and only the owner sees the cl
 
   main.mainState = { phase: 'needs-you', question: { summary: '날개 각도를 25/6으로 할까요', options: ['Yes', 'No', 'Later'] } };
   const key = (line: ReturnType<typeof teamLines>[number]) => line.left.map(([text]) => text).join('');
-  const own = teamLines(status(main), 56, Date.now(), 'detail', [main], {}, true);
+  const own = teamLines(status(main), 56, Date.now(), 'detail', [main], undefined, true);
   assert.deepEqual(own[0].right?.at(-1), ['? needs you', 'warn']);
   assert.equal(key(own[1]), '  ? 날개 각도를 25/6으로 할까요 (a/b/c)');
-  const narrow = key(teamLines(status(main), 21, Date.now(), 'detail', [main], {}, true)[1]);
+  const narrow = key(teamLines(status(main), 21, Date.now(), 'detail', [main], undefined, true)[1]);
   assert.ok(visibleWidth(narrow) <= 21);
   assert.match(narrow, /… \(a\/b\/c\)$/);
   const other = teamLines(status(main), 56, Date.now(), 'summary');
@@ -137,7 +139,7 @@ test('a dead main session falls back to live-member counts and drops its stale q
     member(team, 'working');
     const offline = status(record);
     assert.equal(headline(offline).summary, '⏳ waiting on 1');
-    assert.ok(!JSON.stringify(teamLines(offline, 56, Date.now(), 'detail', [record], {}, true)).includes('Stale question?'));
+    assert.ok(!JSON.stringify(teamLines(offline, 56, Date.now(), 'detail', [record], undefined, true)).includes('Stale question?'));
     // Even a surviving process can stop heartbeating if off could not acquire the registry lock.
     lead(team, { state: 'working', at: Date.now() - 11_000 });
     assert.equal(headline(status(record)).summary, '⏳ waiting on 1');
@@ -186,10 +188,11 @@ const sessionPresets: Presets = { test: {
   scout: { models: ['mock/member:off'], readOnly: true }, reader: { models: ['mock/member:off'], tools: ['read'] },
   editor: { models: ['mock/member:off'], tools: ['read', 'edit'] },
 } };
-function session(cwd: string, key: string, installMain = true) {
+function session(cwd: string, key: string, installMain = true, load = () => sessionPresets) {
   const handlers = new Map<string, ((event: any, context: ExtensionContext) => unknown)[]>();
   const listeners = new Map<string, (event: unknown) => void>();
   const blocked: unknown[] = [];
+  const agents = new Set<string>();
   const tools = new Map<string, { name: string; execute(id: string, args: object): Promise<{ content: { text: string }[] }> }>();
   let active: string[] = [];
   let idle = true;
@@ -200,8 +203,12 @@ function session(cwd: string, key: string, installMain = true) {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
     events: {
-      emit(name: string, value: { result?: unknown }) {
-        if (name === 'pi-subagents:runtime-agent-register:v1') value.result = { ok: true, registration: { dispose() {} } };
+      emit(name: string, value: { name: string; result?: unknown }) {
+        if (name === 'pi-subagents:runtime-agent-register:v1') {
+          assert.ok(!agents.has(value.name));
+          agents.add(value.name);
+          value.result = { ok: true, registration: { dispose() { assert.ok(agents.delete(value.name)); } } };
+        }
         if (name === 'herdr:blocked') blocked.push(value);
         listeners.get(name)?.(value);
       },
@@ -219,9 +226,7 @@ function session(cwd: string, key: string, installMain = true) {
     sessionManager: { getSessionId: () => key, getSessionFile: () => undefined,
       getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset: 'test' } }] },
   } as unknown as ExtensionContext;
-  const main = mainMode(pi as unknown as ExtensionAPI,
-    () => sessionPresets,
-    cwd, () => {}, () => {});
+  const main = mainMode(pi as unknown as ExtensionAPI, load, cwd, () => {}, () => {});
   registerHandlers = true;
   const emit = async (name: string, event = {}) => {
     for (const handler of handlers.get(name) ?? []) {
@@ -230,9 +235,47 @@ function session(cwd: string, key: string, installMain = true) {
     }
   };
   const team = () => getTeam(mainTeamId(key))!;
-  return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, state: () => team().mainState,
+  return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, agents, state: () => team().mainState,
     setIdle: (value: boolean) => { idle = value; }, active: () => active };
 }
+
+test('main mode reconciles added and removed roles without restarting', async t => {
+  const cwd = checkout('live-roles');
+  let presets = structuredClone(sessionPresets);
+  const { agents, emit, main } = session(cwd, 'live-roles-owner', true, () => presets);
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  const prompt = async () => {
+    const sections: Record<string, string> = {};
+    await emit('before_agent_start', { systemPromptOptions: { sections } });
+    return sections['pi-team-main'];
+  };
+  const launch = (input: object, toolName = 'subagent') => emit('tool_call', { toolName, toolCallId: 'call', input });
+  assert.match(await prompt(), /- pi-team\.scout\b/);
+  assert.ok(agents.has('pi-team.scout'));
+  assert.equal(await launch({ agent: 'pi-team.scout' }), undefined);
+
+  const { scout, ...remaining } = presets.test;
+  presets = { test: { ...remaining, artist: { models: scout.models, description: 'Illustrates.' } } };
+  const refreshed = await prompt();
+  assert.doesNotMatch(refreshed, /pi-team\.scout\b/);
+  assert.match(refreshed, /- pi-team\.artist: Illustrates\./);
+  assert.ok(!agents.has('pi-team.scout'));
+  assert.ok(agents.has('pi-team.artist'));
+  assert.equal(main.preset(), 'test');
+  for (const input of [{ agent: 'pi-team.scout' }, { tasks: [{ agent: 'pi-team.scout' }] },
+    { options: { chain: [{ parallel: [{ agent: 'pi-team.scout' }] }] } }]) {
+    assert.match((await launch(input))?.reason ?? '', /pi-team\.scout is no longer in preset test.*\/reload.*\/team main test/);
+  }
+  assert.equal(await launch({ agent: 'pi-team.artist' }), undefined);
+
+  // A preset edit between the prompt and a tool call must take effect too.
+  delete presets.test.artist;
+  assert.match((await launch({ agent: 'pi-team.artist' }, 'subagent_launch'))?.reason ?? '', /no longer in preset test/);
+  assert.ok(!agents.has('pi-team.artist'));
+  assert.ok(agents.has('pi-team.task'));
+  assert.equal(await launch({ agent: 'outside-team' }), undefined);
+});
 
 test('main mode resolves direct and structured team outputs against the caller cwd', async t => {
   const cwd = checkout('main-output');
@@ -597,6 +640,36 @@ test('Herdr focus verifies the stored pane, falls back by live PID and does not 
   assert.equal(herdrEnvironment(process.env, 'win32'), undefined);
 });
 
+test('the main panel and board hide routes removed from the live preset without changing overrides', async t => {
+  const cwd = checkout('retired-routes');
+  const session = 'retired-routes-owner';
+  const team = fixture(mainTeamId(session), cwd, session);
+  setMainDisplaySession(session);
+  t.after(() => setMainDisplaySession(undefined));
+  lead(team);
+  const scopes = { main: session };
+  const retired = { level: 'high' } as const;
+  setOverride(scopes, 'scout', retired);
+  setOverride(scopes, 'task', { level: 'low' });
+  writeJson(join(cwd, '.pi', 'teams', 'presets.json'), { version: 2, presets: { claude: { roles: { scout: null } } } });
+  const panel = teamLines(status(team), 56, Date.now(), 'detail', [team], teamRoutes(team), true);
+  assert.equal(panel.find(l => l.left.at(-1)?.[0].startsWith('routes:'))?.left.at(-1)?.[0], 'routes: task low');
+  const u = overlay(cwd, session);
+  const running = board(u.ctx, team.id);
+  try {
+    const route = u.render().find(line => line.includes('routes:'));
+    assert.match(route ?? '', /routes: task low/);
+    assert.doesNotMatch(route ?? '', /scout/);
+  } finally { u.close(); await running; }
+  assert.deepEqual(readOverrides(scopes).scout, retired);
+
+  const work = fixture('captured-routes', cwd);
+  const model = { models: ['mock/member:off'] };
+  writeJson(join(teamDir(work.id), 'preset.json'), { claude: { orchestrator: model, scout: model } });
+  setOverride({ team: work.id }, 'scout', retired);
+  assert.ok(teamRoutes(work).roles.has('scout'), 'worktree teams still use their captured preset');
+});
+
 test('the own panel card and board Team screen read and clear the same role skills line', async t => {
   const cwd = checkout('role-skills');
   const session = 'role-skills-owner';
@@ -607,7 +680,7 @@ test('the own panel card and board Team screen read and clear the same role skil
   const line = ['skills: modeler · animator', 'dim'];
   const read = () => getTeam(team.id)!;
   const claim = { pid: process.pid, sessionId: session };
-  const panel = (own: boolean) => teamLines(status(read()), 56, Date.now(), 'detail', [read()], {}, own).map(l => l.left.at(-1));
+  const panel = (own: boolean) => teamLines(status(read()), 56, Date.now(), 'detail', [read()], undefined, own).map(l => l.left.at(-1));
   assert.equal(writeLoadedRoleSkills(team.id, { ...claim, sessionId: 'different' }, ['unowned']), false);
   assert.equal(read().loadedRoleSkills, undefined);
   assert.equal(writeLoadedRoleSkills(team.id, claim, ['modeler', 'animator']), true);

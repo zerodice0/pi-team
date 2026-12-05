@@ -68,14 +68,15 @@ function validate(value: Presets | undefined, relativeTo: string): Presets {
 //   presets - { extends, abstract, description, slots, roles }; slots map a slot name to candidates such as
 //             "opus:high", and a role's models may name a slot as "@lead". A role set to null is removed.
 // A file without "version" is the older flat form; each preset in it replaces the one of that name.
-type RawRole = Omit<Role, 'models'> & { models?: string | string[] };
+const customRole = Symbol('customRole');
+type RawRole = Omit<Role, 'models'> & { models?: string | string[]; [customRole]?: true };
 interface PresetDef { extends?: string; abstract?: boolean; description?: string; slots?: Record<string, string[]>; roles?: Record<string, RawRole | null>; replace?: boolean }
 interface Layer { models: Record<string, string>; presets: Record<string, PresetDef> }
 export interface Catalog { presets: Presets; descriptions: Record<string, string>; problems: Record<string, string>; models: Record<string, string> }
 const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 const aliasPattern = /^[a-z][\w.-]*$/;
 const physicalPattern = /^[\w.-]+\/[\w./-]+$/;
-function readLayer(path: string, relativeTo: string): Layer {
+function readLayer(path: string, relativeTo: string, local = false): Layer {
   const data = readJson<unknown>(path);
   if (data === undefined) return { models: {}, presets: {} };
   if (!plain(data)) throw new Error(`Presets must be a JSON object: ${path}`);
@@ -98,10 +99,18 @@ function readLayer(path: string, relativeTo: string): Layer {
   const result: Record<string, PresetDef> = {};
   for (const [name, def] of Object.entries(presets)) {
     if (!plain(def)) { result[name] = { replace: true, roles: 'invalid' as never }; continue; }
-    const roles = plain(def.roles) ? Object.fromEntries(Object.entries(def.roles).map(([r, v]) => [r, plain(v) ? fixPaths(v as RawRole) : v as null])) : def.roles;
+    const roles = plain(def.roles) ? Object.fromEntries(Object.entries(def.roles).map(([r, v]) => [r,
+      plain(v) ? { ...fixPaths(v as RawRole), [customRole]: local ? true : undefined } : v as null])) : def.roles;
     result[name] = { ...def, roles } as PresetDef;
   }
   return { models: models as Record<string, string>, presets: result };
+}
+function mergeRoles(roles: Record<string, RawRole | null>, patch: PresetDef['roles']) {
+  for (const [role, value] of Object.entries(patch ?? {})) {
+    const lower = roles[role];
+    // A patch to an existing role keeps its origin, including across preset inheritance.
+    roles[role] = value && lower ? { ...lower, ...value, [customRole]: lower[customRole] } : value;
+  }
 }
 function merge(layers: Layer[]) {
   const models: Record<string, string> = {};
@@ -112,7 +121,7 @@ function merge(layers: Layer[]) {
       const prior = presets[name];
       if (!prior || def.replace) { presets[name] = def; continue; }
       const roles: Record<string, RawRole | null> = { ...prior.roles };
-      for (const [role, value] of Object.entries(def.roles ?? {})) roles[role] = value && roles[role] ? { ...roles[role], ...value } : value;
+      mergeRoles(roles, def.roles);
       presets[name] = { ...prior, ...def, slots: { ...prior.slots, ...def.slots }, roles };
     }
   }
@@ -133,7 +142,7 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
   const roles: Record<string, RawRole | null> = {};
   for (const def of chain) {
     Object.assign(slots, def.slots);
-    for (const [role, value] of Object.entries(def.roles ?? {})) roles[role] = value && roles[role] ? { ...roles[role], ...value } : value;
+    mergeRoles(roles, def.roles);
   }
   const physical = (c: string) => {
     if (typeof c !== 'string') throw new Error(`model candidates must be strings`);
@@ -146,19 +155,23 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
   for (const [role, raw] of Object.entries(roles)) {
     if (raw === null) continue;
     if (!plain(raw)) throw new Error(`role ${role} must be an object or null`);
-    const list = raw.models === undefined ? [] : Array.isArray(raw.models) ? raw.models : [raw.models];
+    const { [customRole]: added, ...item } = raw;
+    if (added && role !== 'orchestrator' && item.description === undefined) {
+      throw new Error(`role ${role} needs a description because it is not defined by a lower layer or inherited preset`);
+    }
+    const list = item.models === undefined ? [] : Array.isArray(item.models) ? item.models : [item.models];
     const expanded = list.flatMap(entry => {
       if (typeof entry !== 'string' || !entry.startsWith('@')) return [physical(entry)];
       const slot = slots[entry.slice(1)];
       if (!Array.isArray(slot) || !slot.length) throw new Error(`role ${role} uses slot ${entry}, which this preset does not define`);
       return slot.map(physical);
     });
-    result[role] = { ...raw, models: [...new Set(expanded)] };
+    result[role] = { ...item, models: [...new Set(expanded)] };
   }
   return result;
 }
 export function presetCatalog(cwd: string): Catalog {
-  const { models, presets: defs } = merge([readLayer(defaultsPath, here), readLayer(join(root, 'presets.json'), root), readLayer(join(cwd, '.pi', 'teams', 'presets.json'), cwd)]);
+  const { models, presets: defs } = merge([readLayer(defaultsPath, here), readLayer(join(root, 'presets.json'), root, true), readLayer(join(cwd, '.pi', 'teams', 'presets.json'), cwd, true)]);
   const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, models };
   // One broken preset must not take the others down: teams started from them keep working.
   for (const [name, def] of Object.entries(defs)) {

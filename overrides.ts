@@ -1,7 +1,7 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { join } from 'node:path';
-import { candidates, levels, presetCatalog, type Role } from './presets.ts';
+import { candidates, levels, presetCatalog, readPresets, type Role } from './presets.ts';
 import { locked, mkdir, readJson, root, teamDir, writeJson, type Team } from './registry.ts';
 
 // Temporary routing changes on top of a preset: a role's effort, a model tried before its
@@ -21,9 +21,18 @@ export function readOverrides(scope?: Scope): Overrides {
   if (!scope) return {};
   try { return readJson<Overrides>(scopePath(scope)) ?? {}; } catch { return {}; }
 }
-export function teamOverrides(team: Team): Overrides {
-  if (team.kind === 'main') return readOverrides(team.session ? { main: team.session } : undefined);
-  return readOverrides({ team: team.id });
+export interface TeamRoutes { overrides: Overrides; roles: ReadonlySet<string> }
+export function teamRoutes(team: Team): TeamRoutes {
+  const main = team.kind === 'main';
+  const overrides = main ? readOverrides(team.session ? { main: team.session } : undefined) : readOverrides({ team: team.id });
+  const roles = new Set<string>();
+  // Main mode follows the current repository preset; worktree teams keep the preset they started with.
+  if (Object.keys(overrides).length) {
+    try {
+      for (const role of Object.keys(readPresets(main ? team.repo : team.worktree, main ? undefined : team.id)[team.preset] ?? {})) roles.add(role);
+    } catch { /* An unreadable preset hides the routes line, not the whole card. */ }
+  }
+  return { overrides, roles };
 }
 export function setOverride(scope: Scope, role: string, patch: RoleOverride | null) {
   const path = scopePath(scope);

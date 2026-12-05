@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
 import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, teamDetails, teamHeadingRight, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
-import { teamOverrides, type Overrides } from './overrides.ts';
+import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
@@ -203,14 +203,14 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
   let all = false;
   let hidden = 0;
   let inRepo = true;
-  let ownRoutes: Overrides = {};
+  let ownRoutes: TeamRoutes | undefined;
   const load = (): Info[] => {
     const scope = displayTeams(ctx.cwd, viewer);
     hidden = scope.elsewhere.length;
     inRepo = !!scope.repo;
     const listed = all ? [...scope.here, ...scope.elsewhere] : scope.here;
     const own = listed.find(t => ownTeam(t, viewer));
-    ownRoutes = own ? teamOverrides(own) : {};
+    ownRoutes = own ? teamRoutes(own) : undefined;
     return listed.map(status);
   };
   const initialKey = initial;
