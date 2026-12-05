@@ -180,8 +180,10 @@
             "video-edit-process"
           ],
           "skills": [
-            "shorts",
             "fluent-korean"
+          ],
+          "optionalSkills": [
+            "shorts"
           ]
         },
         "frontend-dev": {

@@ -153,6 +153,7 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 |---|---|
 | `description` | 한 줄 설명. 팀장이 역할을 고를 때 보는 목록과 agent 설명에 들어갑니다. |
 | `skills` | 팀원에게 줄 스킬 이름을 나열합니다. 스킬은 프로젝트, pi-team의 `role-skills/`, 또는 `~/.agents/skills`처럼 pi가 검색하는 위치에 있어야 합니다. 프로젝트가 `.omp/skills`, `.pi/skills`, `.agents/skills`에 둔 스킬은 역할 목록과 관계없이 팀원에게 제공됩니다. 이름이 같으면 프로젝트, pi-team 역할 스킬, 호스트 스킬 순서로 선택합니다. 스킬 검색에는 pi의 `settings.json`에 등록한 스킬 경로도 포함됩니다. 상대 경로는 프로젝트 설정이면 프로젝트의 `.pi`에서, 사용자 설정이면 pi 사용자 디렉터리에서 해석합니다. |
+| `optionalSkills` | 팀원에게 줄 선택 스킬 이름을 나열합니다. `skills`와 같은 이름 형식을 쓰지만, 검색할 수 없거나 모델 호출이 비활성화된 스킬은 팀원의 목록과 `team_skills`의 기본 목록에서 뺍니다. 같은 이름을 `skills`에도 넣으면 필수 스킬로 남습니다. |
 | `core` | 핵심 스킬의 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 본문이 매 턴 실리므로 역할의 기본 작업 방식을 정하는 스킬만 넣습니다. 기본 preset에서 `animator`는 `opentoonz-native-animation`을, `modeler`는 `blender-core`와 `model-delivery-checks`를, `video-editor`는 `video-edit-process`를 핵심 스킬로 씁니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
 | `mcp` | 팀원 전용 MCP 서버 이름 목록. `blender`와 `rea`가 있습니다. |
 | `tools`, `extensions`, `readOnly`, `max`, `prompt` | 도구 목록, 팀원 전용 확장, 읽기 전용 여부, 동시 실행 상한, 추가 프롬프트 |
@@ -194,7 +195,7 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 | `modeler` | Blender에서 모델링, 재질, UV, 리깅, 애니메이션, 3D 렌더와 내보내기를 맡습니다. |
 | `video-editor` | 카메라·화면 녹화와 다른 역할의 산출물을 완성 영상으로 편집합니다. 음성을 전사하고, 대본을 기준으로 컷을 정리하고, 오디오와 자막을 다듬습니다. 세로 숏폼 제작, 인코딩, 게시 전 검사도 맡습니다. |
 
-`video-editor`는 모든 기본 preset에서 `@deep` 슬롯을 쓰고, [핵심 편집 절차](role-skills/video-edit-process/SKILL.md)와 `fluent-korean`을 받습니다. 호스트에 `shorts`가 설치되어 있으면 스킬 목록에 추가합니다. 없어도 핵심 절차로 편집할 수 있습니다. MCP는 사용하지 않습니다.
+`video-editor`는 모든 기본 preset에서 `@deep` 슬롯을 쓰고, [핵심 편집 절차](role-skills/video-edit-process/SKILL.md)와 필수 스킬 `fluent-korean`을 받습니다. `optionalSkills`에 지정한 `shorts`는 설치되어 있고 모델이 호출할 수 있을 때만 목록에 추가합니다. 없어도 핵심 절차로 편집할 수 있습니다. MCP는 사용하지 않습니다.
 
 ##### `modeler`의 3D 작업 절차
 
@@ -271,7 +272,7 @@ presets는 자동으로 바꾸지 않습니다. 결과를 보고 사용자가 �
 
 팀장은 `team_skills` 도구로 설치된 스킬을 검색합니다. pi-team의 스킬 목록에는 사용자와 프로젝트 `settings.json`의 `skills`에 적힌 파일과 디렉터리 경로도 포함됩니다. Pi와 달리 pi-team의 목록에는 `!pattern`, `-path` 제외 규칙이나 `+path` 재포함 규칙을 적용하지 않으며, 프로젝트 설정을 읽을 때 Pi의 프로젝트 신뢰 여부도 확인하지 않습니다. 따라서 Pi에서 비활성화한 스킬도 목록에 나올 수 있습니다. 검색 결과에는 스킬 크기와 해당 역할에서 과거에 그 스킬을 읽은 비율이 함께 나옵니다. 필요한 구성원 한 명에게만 `subagent`의 `skill` 옵션으로 스킬을 더해 줍니다. 이 목록은 역할의 기본 스킬을 대체하므로 기본 스킬도 함께 넘깁니다. 팀 실행 중에는 새 스킬을 설치하지 않습니다. 새 스킬은 `npx skills find <키워드>`로 찾아 사용자 승인 뒤 `npx skills add`로 설치합니다.
 
-팀장과 메인 모드는 `team_role_skills`의 `load <role>`로 자기 세션에 역할 스킬을 불러오고, `unload <role>`로 내리며, `list`로 불러온 역할과 크기를 확인합니다. `load` 결과에는 핵심 스킬(`core`)의 본문 전체와 목록 스킬(`skills`)의 이름·설명·절대 경로가 들어 있습니다. 바로 이어서 본문을 참고하거나 필요한 파일을 `read`로 열 수 있습니다. Blender MCP나 OpenToonz 같은 역할 도구는 함께 불러오지 않으므로, 해당 역할의 실제 작업은 계속 구성원에게 맡깁니다.
+팀장과 메인 모드는 `team_role_skills`의 `load <role>`로 자기 세션에 역할 스킬을 불러오고, `unload <role>`로 내리며, `list`로 불러온 역할과 크기를 확인합니다. `load` 결과에는 핵심 스킬(`core`)의 본문 전체와 사용할 수 있는 목록 스킬(`skills`, `optionalSkills`)의 이름·설명·절대 경로가 들어 있습니다. 바로 이어서 본문을 참고하거나 필요한 파일을 `read`로 열 수 있습니다. Blender MCP나 OpenToonz 같은 역할 도구는 함께 불러오지 않으므로, 해당 역할의 실제 작업은 계속 구성원에게 맡깁니다.
 
 불러온 역할은 `/reload`나 같은 세션 재개 뒤에도 유지되며, `/tree`로 이동하면 선택한 대화 갈래에 맞춰 복원됩니다. 자기 팀의 패널 카드와 세션이 살아 있는 팀의 상태판 Team 화면에는 `skills: modeler · animator`처럼 표시됩니다.
 

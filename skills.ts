@@ -45,12 +45,24 @@ export function skillCatalog(cwd: string | undefined, includeRoleSkills = true, 
   return loadSkills({ cwd: cwd ?? homedir(), agentDir, skillPaths, includeDefaults: false }).skills;
 }
 
-export function listedRoleSkills(role: string, names: string[], catalog: () => Skill[]): string[] {
-  // The video workflow is self-contained; omit the optional host pipeline rather than fail preflight.
-  if (role === 'video-editor' && names.includes('shorts') && !catalog().some(s => s.name === 'shorts' && !s.disableModelInvocation)) {
-    return names.filter(name => name !== 'shorts');
+// Share one lazy catalog across a registration pass. On failure only optional names can be dropped.
+export function roleSkillCatalog(cwd?: string): () => Skill[] {
+  let catalog: Skill[] | undefined;
+  return () => {
+    if (!catalog) {
+      try { catalog = skillCatalog(cwd); } catch { catalog = []; }
+    }
+    return catalog;
+  };
+}
+
+export function listedRoleSkills(required: string[], optional: string[], catalog: () => Skill[]): string[] {
+  const names = new Set(required);
+  if (optional.length) {
+    const installed = new Set(catalog().filter(s => !s.disableModelInvocation).map(s => s.name));
+    for (const name of optional) if (installed.has(name)) names.add(name);
   }
-  return names;
+  return [...names];
 }
 
 // Skills a repository ships for its own work. pi loads .pi/skills and .agents/skills, but a member
@@ -69,14 +81,13 @@ export function repoSkills(root: string): RepoSkills {
 }
 // A role's core skills are put into the member's prompt whole, so the member has them from its first
 // turn instead of choosing whether to read them. Names that cannot be found stay listed skills.
-export function coreSkills(names: string[], cwd?: string) {
+export function coreSkills(names: string[], cwd?: string, catalog = roleSkillCatalog(cwd)) {
   const found: { name: string; dir: string; body: string }[] = [];
   const missing: string[] = [];
   if (!names.length) return { found, missing };
-  let catalog: Skill[] = [];
-  try { catalog = skillCatalog(cwd); } catch { /* treated as missing below */ }
+  const installed = catalog();
   for (const name of names) {
-    const skill = catalog.find(s => s.name === name);
+    const skill = installed.find(s => s.name === name);
     let body: string | undefined;
     try { body = skill && readFileSync(skill.filePath, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim(); } catch { /* unreadable */ }
     if (skill && body) found.push({ name, dir: dirname(skill.filePath), body }); else missing.push(name);

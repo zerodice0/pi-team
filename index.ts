@@ -15,7 +15,7 @@ import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts
 import { teamPanel } from './panel.ts';
 import { herdrStatus } from './herdr-status.ts';
 import { participant, type ParticipantRuntime } from './participant.ts';
-import { authGaps, candidates, childEntry, generateAgents, imageDisabled, presetCatalog, presetView, readPresets, registerModels, roleAgent, type Presets } from './presets.ts';
+import { authGaps, candidates, childEntry, generateAgents, imageDisabled, presetCatalog, presetView, readPresets, registerModels, roleAgent, type Presets, type Role } from './presets.ts';
 import { fallbackOffer, mainMode } from './main.ts';
 import { effectiveModels, readOverrides } from './overrides.ts';
 import { registerLeadRoute } from './lead-route.ts';
@@ -25,7 +25,7 @@ import { routeCommand, teamTarget, type RouteTarget } from './routing.ts';
 import { routesView } from './routes-view.ts';
 import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
-import { listedRoleSkills, repoSkills, skillCatalog, skillSize } from './skills.ts';
+import { listedRoleSkills, repoSkills, roleSkillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { resolveLaunchOutput, type Launch } from './subagents.ts';
 import { weeklyRetro } from './weekly-retro.ts';
@@ -50,10 +50,11 @@ function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
   pi.on('session_start', () => {
     // Read at each start, so skills the repository adds while the team runs reach members after /reload.
     const repo = repoSkills(team.worktree);
+    const catalog = roleSkillCatalog(team.worktree);
     try {
       for (const [role, item] of Object.entries(presets[team.preset])) {
         if (role === 'orchestrator' || (role === 'image' && imageDisabled())) continue;
-        const definition = roleAgent(team.preset, role, item, 'team', repo);
+        const definition = roleAgent(team.preset, role, item, 'team', repo, catalog);
         const request: { version: 1; name: string; definition: object; result?: { ok: true; registration: Registration } | { ok: false; error: Error } } = {
           version: 1, name: scopedAgent(team, role), definition,
         };
@@ -66,6 +67,33 @@ function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
   });
   pi.on('session_shutdown', dispose);
   return active;
+}
+// Installed skills only: no network and no installs while a team runs.
+export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>, cwd: string) {
+  pi.registerTool({ name: 'team_skills', label: 'Team skills',
+    description: 'Search installed skills to give a member extra ones. Shows each match with its size and how often members of a role read it. Pass role to see that role\'s default skills.',
+    parameters: Type.Object({ query: Type.Optional(Type.String()), role: Type.Optional(Type.String()), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40 })) }),
+    async execute(_id, p) {
+      if (p.role && (!Object.hasOwn(roles, p.role) || p.role === 'orchestrator')) throw new Error(`Unknown role ${p.role}. Use one of: ${Object.keys(roles).filter(r => r !== 'orchestrator').join(', ')}.`);
+      const stats = loadStats();
+      const usage = p.role ? new Map(roleSkills(stats, p.role).uses.map(u => [u.name, u])) : undefined;
+      const words = (p.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+      const catalog = roleSkillCatalog(cwd);
+      const matches = catalog().filter(s => words.every(w => `${s.name} ${s.description}`.toLowerCase().includes(w)));
+      const lines = matches.slice(0, p.limit ?? 15).map(s => {
+        const u = usage?.get(s.name);
+        return `- ${s.name} (${Math.round(skillSize(s) / 1000)}k chars${u ? `; ${p.role} read it in ${u.read} of ${Math.max(u.listed, u.read)} runs` : ''}): ${s.description.replace(/\s+/g, ' ').slice(0, 220)}`;
+      });
+      const item = p.role ? roles[p.role] : undefined;
+      const core = item?.core ?? [];
+      const defaults = item ? listedRoleSkills([...(item.skills ?? []), ...repoSkills(cwd).names], item.optionalSkills ?? [], catalog)
+        .filter(name => !core.includes(name)) : undefined;
+      return text([
+        ...(defaults ? [`${p.role} default skills: ${defaults.length ? defaults.join(', ') : 'none'}${core.length ? `; core skills already in its prompt (do not list them): ${core.join(', ')}` : ''}`] : []),
+        `${matches.length} installed skills match${matches.length > lines.length ? ` (showing ${lines.length})` : ''}.`, ...lines,
+        'To add skills for one member, pass subagent skill: [default skills..., extra skills...]; the list replaces the role defaults. Every listed skill costs its description on each turn and its body once read, so add only what this task needs.',
+      ].join('\n'));
+    } });
 }
 // A lead that reads, builds or checks by itself pays for its whole context on every call: on
 // 2026-11-26 a lead with a 250k context ran bash 247 times, 78% of its cost. Small work is the lead's
@@ -442,31 +470,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     if (orchestrator.readOnly) pi.on('tool_call', e => {
       if (e.toolName === 'write' || e.toolName === 'edit') return { block: true, reason: 'This orchestrator role is read-only.' };
     });
-    // Installed skills only: no network and no installs while a team runs.
-    pi.registerTool({ name: 'team_skills', label: 'Team skills',
-      description: 'Search installed skills to give a member extra ones. Shows each match with its size and how often members of a role read it. Pass role to see that role\'s default skills.',
-      parameters: Type.Object({ query: Type.Optional(Type.String()), role: Type.Optional(Type.String()), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40 })) }),
-      async execute(_id, p) {
-        const roles = presets[team.preset];
-        if (p.role && (!Object.hasOwn(roles, p.role) || p.role === 'orchestrator')) throw new Error(`Unknown role ${p.role}. Use one of: ${Object.keys(roles).filter(r => r !== 'orchestrator').join(', ')}.`);
-        const stats = loadStats();
-        const usage = p.role ? new Map(roleSkills(stats, p.role).uses.map(u => [u.name, u])) : undefined;
-        const words = (p.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-        const catalog = skillCatalog(team.worktree);
-        const matches = catalog.filter(s => words.every(w => `${s.name} ${s.description}`.toLowerCase().includes(w)));
-        const lines = matches.slice(0, p.limit ?? 15).map(s => {
-          const u = usage?.get(s.name);
-          return `- ${s.name} (${Math.round(skillSize(s) / 1000)}k chars${u ? `; ${p.role} read it in ${u.read} of ${Math.max(u.listed, u.read)} runs` : ''}): ${s.description.replace(/\s+/g, ' ').slice(0, 220)}`;
-        });
-        const core = p.role ? roles[p.role].core ?? [] : [];
-        const defaults = p.role ? listedRoleSkills(p.role,
-          [...new Set([...(roles[p.role].skills ?? []), ...repoSkills(team.worktree).names])].filter(name => !core.includes(name)), () => catalog) : undefined;
-        return text([
-          ...(defaults ? [`${p.role} default skills: ${defaults.length ? defaults.join(', ') : 'none'}${core.length ? `; core skills already in its prompt (do not list them): ${core.join(', ')}` : ''}`] : []),
-          `${matches.length} installed skills match${matches.length > lines.length ? ` (showing ${lines.length})` : ''}.`, ...lines,
-          'To add skills for one member, pass subagent skill: [default skills..., extra skills...]; the list replaces the role defaults. Every listed skill costs its description on each turn and its body once read, so add only what this task needs.',
-        ].join('\n'));
-      } });
+    registerTeamSkills(pi, presets[team.preset], team.worktree);
     pi.registerTool({ name: 'team_report', label: 'Team report', description: 'Save the team summary and gathered outcomes to summary.md. Use status done on completion.',
       parameters: Type.Object({ summary: Type.String(), status: Type.String() }),
       async execute(_id, p) {

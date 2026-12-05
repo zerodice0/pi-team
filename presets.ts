@@ -6,12 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { reaTools } from './rea-mcp/extension.ts';
 import { ambientScope, effectiveModels, readOverrides } from './overrides.ts';
-import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillsDir, skillCatalog, type RepoSkills } from './skills.ts';
+import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillCatalog, roleSkillsDir, type RepoSkills } from './skills.ts';
 import { gatedTool, skillSkipTool } from './skill-gate.ts';
 import { exists, locked, log, mkdir, namePattern, names, readJson, readText, remove, root, teamDir, writeAtomic, writeJson } from './registry.ts';
 
-// core: skills put into the member's prompt whole (how the role works at all); skills: listed, read when they fit.
-export interface Role { models: string[]; description?: string; skills?: string[]; core?: string[]; mcp?: string[]; tools?: string[]; extensions?: string[]; readOnly?: boolean; max?: number; prompt?: string }
+// Core skills are inlined; skills are always listed; optionalSkills are listed only when model-invocable.
+export interface Role { models: string[]; description?: string; skills?: string[]; optionalSkills?: string[]; core?: string[]; mcp?: string[]; tools?: string[]; extensions?: string[]; readOnly?: boolean; max?: number; prompt?: string }
 // MCP servers a role can ask for by name. Each one is an extension that only that role's members load,
 // so the main session and the lead never start it; the extension registers the server's tools.
 const mcpServers: Record<string, { extension: string; tools: string[]; prompt: string }> = {
@@ -50,6 +50,7 @@ function validate(value: Presets | undefined, relativeTo: string): Presets {
           (details.prompt !== undefined && typeof details.prompt !== 'string') ||
           (details.description !== undefined && (typeof details.description !== 'string' || !details.description.trim() || /[\r\n]/.test(details.description))) ||
           (details.skills !== undefined && (!Array.isArray(details.skills) || details.skills.some(s => typeof s !== 'string' || !/^[\w:.-]+$/.test(s)))) ||
+          (details.optionalSkills !== undefined && (!Array.isArray(details.optionalSkills) || details.optionalSkills.some(s => typeof s !== 'string' || !/^[\w:.-]+$/.test(s)))) ||
           (details.core !== undefined && (!Array.isArray(details.core) || details.core.some(s => typeof s !== 'string' || !/^[\w:.-]+$/.test(s)))) ||
           (details.mcp !== undefined && (!Array.isArray(details.mcp) || details.mcp.some(s => typeof s !== 'string' || !Object.hasOwn(mcpServers, s)))) ||
           (details.tools !== undefined && (!Array.isArray(details.tools) || details.tools.some(t => typeof t !== 'string' || !/^[\w:.-]+$/.test(t)))) ||
@@ -233,12 +234,12 @@ export const reportFilesRequired = (role: string, item?: Role) =>
     !readOnlyTools.has(tool) && !(tool === 'bash' && item.readOnly));
 
 // Deliver project rules through context inheritance, core skills in the prompt, and the task as a brief.
-export function roleAgent(preset: string, role: string, item: Role, mode: 'team' | 'main' = 'team', repo?: RepoSkills) {
+export function roleAgent(preset: string, role: string, item: Role, mode: 'team' | 'main' = 'team', repo?: RepoSkills, catalog = roleSkillCatalog(repo?.root)) {
   const main = mode === 'main';
-  const core = coreSkills(item.core ?? [], repo?.root);
+  const core = coreSkills(item.core ?? [], repo?.root, catalog);
   const inlined = new Set(core.found.map(s => s.name));
-  const listed = [...new Set([...(item.skills ?? []), ...core.missing, ...(repo?.names ?? [])])].filter(name => !inlined.has(name));
-  const skills = listedRoleSkills(role, listed, () => skillCatalog(repo?.root));
+  const skills = listedRoleSkills([...(item.skills ?? []), ...core.missing, ...(repo?.names ?? [])], item.optionalSkills ?? [], catalog)
+    .filter(name => !inlined.has(name));
   const { base, excludeTools } = memberTools(role, item);
   const mcp = item.mcp ?? [];
   const filesRequired = reportFilesRequired(role, item);
@@ -276,12 +277,13 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
 }
 export function generateAgents(presets: Presets, target = join(getAgentDir(), 'agents', 'pi-team')) {
   mkdir(target);
+  const catalog = roleSkillCatalog();
   for (const [preset, roles] of Object.entries(presets)) {
     const dir = join(target, preset);
     const live = new Set<string>();
     for (const [role, item] of Object.entries(roles)) {
       if (role === 'orchestrator' || (role === 'image' && imageDisabled())) continue;
-      const def = roleAgent(preset, role, item);
+      const def = roleAgent(preset, role, item, 'team', undefined, catalog);
       const body = ['---', 'package: pi-team', `name: ${preset}-${role}`, `description: ${def.description}`, `model: ${def.model}`,
         `tools: ${def.tools.join(', ')}`, ...(def.excludeTools.length ? [`excludeTools: ${def.excludeTools.join(', ')}`] : []),
         ...(def.skills.length ? [`skills: ${def.skills.join(', ')}`] : []), ...(def.skillPath ? [`skillPath: ${def.skillPath.join(', ')}`] : []),

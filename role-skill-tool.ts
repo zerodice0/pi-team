@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { Type } from 'typebox';
 import type { Role } from './presets.ts';
 import { getLead, getTeam, locked, RegistryLockBusy, root, text, writeTeam, type Participant } from './registry.ts';
-import { coreSkills, skillCatalog } from './skills.ts';
+import { coreSkills, listedRoleSkills, roleSkillCatalog } from './skills.ts';
 
 export const roleSkillsTool = 'team_role_skills';
 const entryType = 'pi-team-role-skills';
@@ -18,13 +18,17 @@ type LoadDetails = { role?: string; loadId?: string };
 const size = ({ bytes, count }: Pick<Bundle, 'bytes' | 'count'>) => `${bytes} bytes of core skill text, ${count} catalog ${count === 1 ? 'skill' : 'skills'}`;
 
 function resolveBundle(role: string, item: Role, cwd: string): Bundle {
-  const wanted = new Set([...(item.core ?? []), ...(item.skills ?? [])]);
-  const catalog = wanted.size ? skillCatalog(cwd) : [];
-  const hidden = new Set(catalog.filter(s => s.disableModelInvocation && wanted.has(s.name)).map(s => s.name));
-  const core = coreSkills([...new Set(item.core)].filter(name => !hidden.has(name)), cwd);
+  const required = new Set([...(item.core ?? []), ...(item.skills ?? [])]);
+  const optional = item.optionalSkills ?? [];
+  const configured = required.size > 0 || optional.length > 0;
+  const catalog = roleSkillCatalog(cwd);
+  const installed = configured ? catalog() : [];
+  const hidden = new Set(installed.filter(s => s.disableModelInvocation && required.has(s.name)).map(s => s.name));
+  const core = coreSkills([...new Set(item.core)].filter(name => !hidden.has(name)), cwd, catalog);
   const inlined = new Set(core.found.map(s => s.name));
-  const names = new Set([...(item.skills ?? []), ...core.missing].filter(name => !inlined.has(name) && !hidden.has(name)));
-  const skills = catalog.filter(s => names.delete(s.name));
+  const names = new Set(listedRoleSkills([...(item.skills ?? []), ...core.missing], optional, catalog)
+    .filter(name => !inlined.has(name) && !hidden.has(name)));
+  const skills = installed.filter(s => names.delete(s.name));
   const bytes = core.found.reduce((sum, s) => sum + Buffer.byteLength(s.body), 0);
   const count = skills.length;
   const caveats = [names.size ? `Unavailable: ${[...names].join(', ')}.` : '',
@@ -35,7 +39,7 @@ function resolveBundle(role: string, item: Role, cwd: string): Bundle {
     ...core.found.map(s => `Core skill ${s.name} (resolve relative paths against ${s.dir}):\n\n${s.body}`),
     ...(skills.length ? [`Catalog skills (read when needed):\n${skills.map(s => `- ${s.name}: ${s.description}\n  Path: ${resolve(cwd, s.filePath)}`).join('\n')}`] : []),
     `${caveats ? `${caveats} ` : ''}Role tools are not included; delegate the role's actual work to a member.`,
-  ].join('\n\n') : `${role} has no ${wanted.size ? 'loadable' : 'configured'} skills.${caveats ? ` ${caveats}` : ''}`;
+  ].join('\n\n') : `${role} has no ${configured ? 'loadable' : 'configured'} skills.${caveats ? ` ${caveats}` : ''}`;
   return bundle;
 }
 

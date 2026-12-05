@@ -104,6 +104,17 @@ test('load returns the full reference immediately and counts the same skills as 
   assert.deepEqual(s.turn(), { other: 'untouched' });
 });
 
+test('role bundles show installed optional skills and still report unavailable required skills', async t => {
+  const f = fixture(t);
+  f.roles.animator.skills = ['test-catalog', 'test-missing'];
+  f.roles.animator.optionalSkills = ['test-base', 'test-hidden', 'test-optional-missing'];
+  const loaded = await runtime(f).tool('load', 'animator');
+  assert.match(loaded, /2 catalog skills/);
+  assert.match(loaded, /test-base: About test-base\./);
+  assert.match(loaded, /Unavailable: test-missing\./);
+  assert.doesNotMatch(loaded, /test-hidden|test-optional-missing/);
+});
+
 test('reload and compaction retain only one copy; unload removes the fallback and never edits history', async t => {
   const f = fixture(t);
   const first = runtime(f);

@@ -16,7 +16,7 @@ import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
 import { addedConditions, attentionGuide, routingGuide } from './lifecycle.ts';
-import { repoSkills } from './skills.ts';
+import { repoSkills, roleSkillCatalog } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { launchGroups, resolveLaunchOutput, runHasSession, type Launch } from './subagents.ts';
 
@@ -264,10 +264,11 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     for (const role of active.keys()) if (!names.has(role)) dropRole(role);
     const failures = new Map<string, string>();
     let repo: ReturnType<typeof repoSkills> | undefined;
+    const catalog = roleSkillCatalog(cwd);
     for (const [role, item] of desired) {
       knownRoles.add(role);
       try {
-        const definition = roleAgent(name, role, item, 'main', repo ??= repoSkills(cwd));
+        const definition = roleAgent(name, role, item, 'main', repo ??= repoSkills(cwd), catalog);
         const serialized = JSON.stringify(definition);
         if (active.get(role)?.serialized === serialized) continue;
         dropRole(role);
