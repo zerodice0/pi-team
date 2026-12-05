@@ -15,7 +15,7 @@ const item: Role = { ...defaults.presets.base.roles.modeler, models: [] };
 const collisions = ['blender-animation', 'blender-geometry-nodes', 'blender-rendering'];
 
 test('modeler lists both procedures and the Forma parts path without inlining them', () => {
-  const procedures = ['character-modeling-process', 'mech-modeling-process'];
+  const procedures = ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages'];
   const bundled = readdirSync(blenderSkillsDir).filter(name => name !== 'blender-core');
   assert.equal(bundled.length, 27);
   assert.deepEqual(item.core, ['blender-core', 'model-delivery-checks']);

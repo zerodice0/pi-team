@@ -167,11 +167,11 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 }
 ```
 
-위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 핵심 스킬 외에 Blender 묶음에 포함된 나머지 스킬 27개, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`와 호스트의 `reference-to-3d`를 스킬 목록에 넣습니다.
+위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 핵심 스킬 외에 Blender 묶음에 포함된 나머지 스킬 27개, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`와 호스트의 `reference-to-3d`를 스킬 목록에 넣습니다.
 
 #### 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
 역할 전용 스킬은 팀원의 `skillPath`로 전달되며 메인 세션과 팀장의 기본 스킬 목록에는 들어가지 않습니다. 메인 모드와 팀장은 `team_role_skills`로 자기 세션에 필요한 역할의 스킬만 잠시 불러올 수 있습니다. 팀장은 `team_skills`로 검색한 스킬을 필요한 팀원에게 따로 줄 수도 있습니다.
 
@@ -194,6 +194,7 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 
 - [`character-modeling-process`](role-skills/character-modeling-process/SKILL.md): 그림이나 캐릭터 설정 문서를 바탕으로 캐릭터나 마스코트를 만들고, 외형을 검증하거나 리깅과 반복 애니메이션을 작업할 때 씁니다.
 - [`mech-modeling-process`](role-skills/mech-modeling-process/SKILL.md): 관절이 있는 하드서피스 기계나 메카를 만들고, 부품이 맞물리는지, 틈이 충분한지, 의도한 범위로 움직이는지 확인할 때 씁니다.
+- [`environment-shot-stages`](role-skills/environment-shot-stages/SKILL.md): 골목, 거리, 방 같은 환경 장면을 밤·비·안개 같은 분위기까지 만들 때 씁니다. 형태(클레이) → 단색 → 텍스처 → 셰이딩 → 조명 → 안개 → 날씨 → 후처리의 여덟 단계로 쌓고, 단계마다 같은 카메라로 렌더를 남겨 단계별 분해 이미지로 보여 줍니다.
 
 캐릭터처럼 생긴 메카를 만들 때는 외형과 캐릭터를 알아볼 수 있게 하는 특징에 캐릭터 절차를 적용하고, 부품의 결합과 동작에 기계 절차를 적용합니다.
 

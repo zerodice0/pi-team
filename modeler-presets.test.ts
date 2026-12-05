@@ -38,7 +38,7 @@ test('the built-in preset definitions and resolved catalog have no specialist 3D
       assert.doesNotMatch(role, specialist, `${preset}.${role}`);
     }
     assert.deepEqual(roles.modeler.core, ['blender-core', 'model-delivery-checks'], preset);
-    for (const skill of ['character-modeling-process', 'mech-modeling-process']) {
+    for (const skill of ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages']) {
       assert.ok(roles.modeler.skills?.includes(skill), `${preset}.modeler must list ${skill}`);
     }
   }
