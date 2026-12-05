@@ -160,6 +160,7 @@ const routes: [role: string, line: string][] = [
   ['qa-tester', 'qa-tester: to run and check a web UI in a browser.'],
   ['vision', 'vision: to read screenshots and design images; do not open the same images yourself.'],
   ['modeler', 'modeler: for 3D work in Blender, including characters, machines, props, environments, materials, rigging, animation, rendering and export.'],
+  ['video-editor', 'video-editor: to assemble camera and screen recordings and rendered assets into finished videos, including cuts, audio cleanup, captions and vertical shorts. Route 2D animation in OpenToonz to animator, UI motion to motion-designer and 3D rendering to modeler; give their output to video-editor for the final edit.'],
   ['art-reviewer', 'art-reviewer: before you report art, compositing or motion output (renders, sprites, animation clips) as done. Give it the artifacts, the references and the acceptance criteria; for motion, a strip of every frame and a clip at normal speed, since a still cannot show motion. vision only reads UI captures and designs.'],
 ];
 // prefix: the agent name before the role; main mode's agents are pi-team.<role>.

@@ -44,6 +44,15 @@ export function skillCatalog(cwd: string | undefined, includeRoleSkills = true, 
   ].filter(exists);
   return loadSkills({ cwd: cwd ?? homedir(), agentDir, skillPaths, includeDefaults: false }).skills;
 }
+
+export function listedRoleSkills(role: string, names: string[], catalog: () => Skill[]): string[] {
+  // The video workflow is self-contained; omit the optional host pipeline rather than fail preflight.
+  if (role === 'video-editor' && names.includes('shorts') && !catalog().some(s => s.name === 'shorts' && !s.disableModelInvocation)) {
+    return names.filter(name => name !== 'shorts');
+  }
+  return names;
+}
+
 // Skills a repository ships for its own work. pi loads .pi/skills and .agents/skills, but a member
 // lists only its role's named skills, and .omp/skills (omp's folder, which many repositories keep)
 // pi never loads. Every member gets these, found through skillPath so a project skill wins over a

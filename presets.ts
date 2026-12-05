@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { reaTools } from './rea-mcp/extension.ts';
 import { ambientScope, effectiveModels, readOverrides } from './overrides.ts';
-import { blenderSkillsDir, coreSkills, roleSkillsDir, type RepoSkills } from './skills.ts';
+import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillsDir, skillCatalog, type RepoSkills } from './skills.ts';
 import { gatedTool, skillSkipTool } from './skill-gate.ts';
 import { exists, locked, log, mkdir, namePattern, names, readJson, readText, remove, root, teamDir, writeAtomic, writeJson } from './registry.ts';
 
@@ -237,7 +237,8 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
   const main = mode === 'main';
   const core = coreSkills(item.core ?? [], repo?.root);
   const inlined = new Set(core.found.map(s => s.name));
-  const skills = [...new Set([...(item.skills ?? []), ...core.missing, ...(repo?.names ?? [])])].filter(name => !inlined.has(name));
+  const listed = [...new Set([...(item.skills ?? []), ...core.missing, ...(repo?.names ?? [])])].filter(name => !inlined.has(name));
+  const skills = listedRoleSkills(role, listed, () => skillCatalog(repo?.root));
   const { base, excludeTools } = memberTools(role, item);
   const mcp = item.mcp ?? [];
   const filesRequired = reportFilesRequired(role, item);

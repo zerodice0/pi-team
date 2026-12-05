@@ -25,7 +25,7 @@ import { routeCommand, teamTarget, type RouteTarget } from './routing.ts';
 import { routesView } from './routes-view.ts';
 import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
-import { repoSkills, skillCatalog, skillSize } from './skills.ts';
+import { listedRoleSkills, repoSkills, skillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { resolveLaunchOutput, type Launch } from './subagents.ts';
 import { weeklyRetro } from './weekly-retro.ts';
@@ -452,13 +452,15 @@ export default async function piTeam(pi: ExtensionAPI) {
         const stats = loadStats();
         const usage = p.role ? new Map(roleSkills(stats, p.role).uses.map(u => [u.name, u])) : undefined;
         const words = (p.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-        const matches = skillCatalog(team.worktree).filter(s => words.every(w => `${s.name} ${s.description}`.toLowerCase().includes(w)));
+        const catalog = skillCatalog(team.worktree);
+        const matches = catalog.filter(s => words.every(w => `${s.name} ${s.description}`.toLowerCase().includes(w)));
         const lines = matches.slice(0, p.limit ?? 15).map(s => {
           const u = usage?.get(s.name);
           return `- ${s.name} (${Math.round(skillSize(s) / 1000)}k chars${u ? `; ${p.role} read it in ${u.read} of ${Math.max(u.listed, u.read)} runs` : ''}): ${s.description.replace(/\s+/g, ' ').slice(0, 220)}`;
         });
         const core = p.role ? roles[p.role].core ?? [] : [];
-        const defaults = p.role ? [...new Set([...(roles[p.role].skills ?? []), ...repoSkills(team.worktree).names])].filter(name => !core.includes(name)) : undefined;
+        const defaults = p.role ? listedRoleSkills(p.role,
+          [...new Set([...(roles[p.role].skills ?? []), ...repoSkills(team.worktree).names])].filter(name => !core.includes(name)), () => catalog) : undefined;
         return text([
           ...(defaults ? [`${p.role} default skills: ${defaults.length ? defaults.join(', ') : 'none'}${core.length ? `; core skills already in its prompt (do not list them): ${core.join(', ')}` : ''}`] : []),
           `${matches.length} installed skills match${matches.length > lines.length ? ` (showing ${lines.length})` : ''}.`, ...lines,

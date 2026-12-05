@@ -171,6 +171,19 @@
             "fixing-motion-performance"
           ]
         },
+        "video-editor": {
+          "models": [
+            "@deep"
+          ],
+          "description": "Turns recordings and rendered material into finished videos: transcription, transcript-based cutting, audio cleanup and loudness, word-level captions, repurposing as vertical shorts, encoding and pre-publish checks",
+          "core": [
+            "video-edit-process"
+          ],
+          "skills": [
+            "shorts",
+            "fluent-korean"
+          ]
+        },
         "frontend-dev": {
           "models": [
             "@build"
