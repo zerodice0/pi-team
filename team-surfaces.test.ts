@@ -190,7 +190,8 @@ const sessionPresets: Presets = { test: {
   editor: { models: ['mock/member:off'], tools: ['read', 'edit'] },
 } };
 function session(cwd: string, key: string, installMain = true,
-  load: () => Pick<Catalog, 'presets' | 'problems' | 'warnings'> = () => ({ presets: sessionPresets, problems: {}, warnings: {} })) {
+  load: () => Pick<Catalog, 'presets' | 'problems' | 'warnings' | 'dropped'> = () => ({ presets: sessionPresets, problems: {}, warnings: {}, dropped: {} }),
+  preset = 'test') {
   const handlers = new Map<string, ((event: any, context: ExtensionContext) => unknown)[]>();
   const listeners = new Map<string, (event: unknown) => void>();
   const blocked: unknown[] = [];
@@ -228,7 +229,7 @@ function session(cwd: string, key: string, installMain = true,
     cwd, hasUI: false, isIdle: () => idle,
     ui: { notify: (message: string, level: string) => notices.push([message, level]) },
     sessionManager: { getSessionId: () => key, getSessionFile: () => undefined,
-      getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset: 'test' } }] },
+      getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset } }] },
   } as unknown as ExtensionContext;
   const main = mainMode(pi as unknown as ExtensionAPI, load, cwd, () => {}, () => {});
   registerHandlers = true;
@@ -252,7 +253,7 @@ async function mainPrompt(emit: ReturnType<typeof session>['emit']) {
 test('main mode reconciles added and removed roles without restarting', async t => {
   const cwd = checkout('live-roles');
   let presets = structuredClone(sessionPresets);
-  const { agents, emit, main } = session(cwd, 'live-roles-owner', true, () => ({ presets, problems: {}, warnings: {} }));
+  const { agents, emit, main } = session(cwd, 'live-roles-owner', true, () => ({ presets, problems: {}, warnings: {}, dropped: {} }));
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
   const prompt = () => mainPrompt(emit);
@@ -316,32 +317,75 @@ test('main mode gives the reason when its active preset becomes invalid or missi
   assert.ok(agents.has('pi-team.scout'));
 });
 
-test('main mode warns once when a live preset edit drops a description-less role', async t => {
+test('main mode refuses a formerly registered role when a live preset edit drops it', async t => {
   const cwd = checkout('live-preset-warnings');
   const file = join(cwd, '.pi', 'teams', 'presets.json');
-  const roles = { orchestrator: { models: ['mock/main:off'] }, scout: { models: ['mock/member:off'], description: 'Inspect.' } };
-  writeJson(file, { version: 2, presets: { test: { roles } } });
-  const { agents, ctx, emit, notices } = session(cwd, 'live-preset-warnings-owner', true, () => presetCatalog(cwd));
+  const retired = { models: ['mock/member:off'] };
+  const writePatch = (description?: string) => writeJson(file, { version: 2, presets: {
+    mix: { roles: { retired: { ...retired, description } } },
+  } });
+  writePatch('A temporary role.');
+  const { agents, ctx, emit, notices } = session(cwd, 'live-preset-warnings-owner', true, () => presetCatalog(cwd), 'mix');
   ctx.hasUI = true;
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
+  assert.ok(agents.has('pi-team.retired'));
   assert.equal(notices.length, 0);
 
-  writeJson(file, { version: 2, presets: { test: { roles: { ...roles, retired: { models: ['mock/member:off'] } } } } });
-  assert.match(await mainPrompt(emit), /- pi-team\.scout: Inspect\./);
-  assert.deepEqual([...agents.keys()], ['pi-team.scout']);
-  await emit('tool_call', { toolName: 'subagent', toolCallId: 'call', input: { agent: 'pi-team.scout' } });
-  await mainPrompt(emit);
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0][1], 'warning');
-  assert.ok(notices[0][0].includes(file));
-  assert.match(notices[0][0], /preset test dropped role retired; it needs a description/);
+  writePatch();
+  const refusal = await emit('tool_call', { toolName: 'subagent_launch', toolCallId: 'call', input: { agent: 'pi-team.retired' } });
+  const reason = presetCatalog(cwd).dropped.mix?.retired;
+  assert.deepEqual(refusal, { block: true, reason });
+  assert.doesNotMatch(refusal!.reason, /\/reload/);
+  assert.ok(!agents.has('pi-team.retired'));
+  assert.ok(agents.has('pi-team.scout'));
+  assert.deepEqual(notices, [[`Warning: ${reason}`, 'warning']]);
+});
+
+test('restored main mode keeps mix members and does not repeat a dropped-role warning after reload', async t => {
+  const cwd = checkout('restored-mix');
+  const file = join(cwd, '.pi', 'teams', 'presets.json');
+  const load = () => presetCatalog(cwd);
+  const expected = Object.keys(load().presets.mix).filter(role => role !== 'orchestrator' && role !== 'image')
+    .map(role => `pi-team.${role}`).sort();
+  const models = ['anthropic/claude-opus-5-5:max'];
+  writeJson(file, { version: 2, presets: { mix: { roles: { modeler: { models }, 'mech-modeler': { models } } } } });
+  const make = () => {
+    const runtime = session(cwd, 'restored-mix-owner', true, load, 'mix');
+    runtime.ctx.hasUI = true;
+    t.after(() => runtime.emit('session_shutdown', { reason: 'quit' }));
+    return runtime;
+  };
+  const first = make();
+  await first.emit('session_start', { reason: 'startup' });
+  const reason = load().dropped.mix?.['mech-modeler'];
+  assert.ok(reason?.startsWith(`${file}: preset mix dropped role mech-modeler`));
+  assert.equal(first.main.preset(), 'mix');
+  assert.deepEqual([...first.agents.keys()].sort(), expected);
+  assert.deepEqual(first.notices, [[`Warning: ${reason}`, 'warning']]);
+  assert.doesNotMatch(await mainPrompt(first.emit), /pi-team\.mech-modeler/);
+  await mainPrompt(first.emit);
+  assert.equal(first.notices.length, 1);
+  await first.emit('session_shutdown', { reason: 'reload' });
+  assert.equal(first.agents.size, 0);
+
+  const reloaded = make();
+  await reloaded.emit('session_start', { reason: 'reload' });
+  assert.equal(reloaded.main.preset(), 'mix');
+  assert.deepEqual([...reloaded.agents.keys()].sort(), expected);
+  const refusal = await reloaded.emit('tool_call', { toolName: 'subagent', toolCallId: 'call', input: { agent: 'pi-team.mech-modeler' } });
+  assert.deepEqual(refusal, { block: true, reason });
+  assert.match(refusal!.reason, /Add a one-line description or remove the role from that file\./);
+  assert.doesNotMatch(refusal!.reason, /\/reload/);
+  await mainPrompt(reloaded.emit);
+  await mainPrompt(reloaded.emit);
+  assert.deepEqual(reloaded.notices, []);
 });
 
 test('main mode re-registers a kept role only when its agent definition changes', async t => {
   const cwd = checkout('live-role-definition');
   const presets = structuredClone(sessionPresets);
-  const { agents, emit } = session(cwd, 'live-role-definition-owner', true, () => ({ presets, problems: {}, warnings: {} }));
+  const { agents, emit } = session(cwd, 'live-role-definition-owner', true, () => ({ presets, problems: {}, warnings: {}, dropped: {} }));
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
   const editor = agents.get('pi-team.editor')!;

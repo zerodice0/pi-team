@@ -68,11 +68,13 @@ function validate(value: Presets | undefined, relativeTo: string): Presets {
 //   presets - { extends, abstract, description, slots, roles }; slots map a slot name to candidates such as
 //             "opus:high", and a role's models may name a slot as "@lead". A role set to null is removed.
 // A file without "version" is the older flat form; each preset in it replaces the one of that name.
-const customRole = Symbol('customRole');
-type RawRole = Omit<Role, 'models'> & { models?: string | string[]; [customRole]?: { path: string; preset: string } };
+const patchedRole = Symbol('patchedRole');
+interface PatchOrigin { path: string; preset: string }
+type RawRole = Omit<Role, 'models'> & { models?: string | string[]; [patchedRole]?: PatchOrigin };
 interface PresetDef { extends?: string; abstract?: boolean; description?: string; slots?: Record<string, string[]>; roles?: Record<string, RawRole | null>; replace?: boolean }
-interface Layer { models: Record<string, string>; presets: Record<string, PresetDef> }
-export interface Catalog { presets: Presets; descriptions: Record<string, string>; problems: Record<string, string>; warnings: Record<string, string[]>; models: Record<string, string> }
+interface Layer { models: Record<string, string>; presets: Record<string, PresetDef>; patchPath?: string }
+type DroppedRoles = Record<string, string>;
+export interface Catalog { presets: Presets; descriptions: Record<string, string>; problems: Record<string, string>; warnings: Record<string, string[]>; dropped: Partial<Record<string, DroppedRoles>>; models: Record<string, string> }
 const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 const aliasPattern = /^[a-z][\w.-]*$/;
 const physicalPattern = /^[\w.-]+\/[\w./-]+$/;
@@ -100,16 +102,20 @@ function readLayer(path: string, relativeTo: string, local = false): Layer {
   for (const [name, def] of Object.entries(presets)) {
     if (!plain(def)) { result[name] = { replace: true, roles: 'invalid' as never }; continue; }
     const roles = plain(def.roles) ? Object.fromEntries(Object.entries(def.roles).map(([r, v]) => [r,
-      plain(v) ? { ...fixPaths(v as RawRole), [customRole]: local ? { path, preset: name } : undefined } : v as null])) : def.roles;
+      plain(v) ? fixPaths(v as RawRole) : v as null])) : def.roles;
     result[name] = { ...def, roles } as PresetDef;
   }
-  return { models: models as Record<string, string>, presets: result };
+  return { models: models as Record<string, string>, presets: result, patchPath: local ? path : undefined };
 }
-function mergeRoles(roles: Record<string, RawRole | null>, patch: PresetDef['roles']) {
+function mergeRoles(roles: Record<string, RawRole | null>, patch: PresetDef['roles'], origin?: PatchOrigin) {
   for (const [role, value] of Object.entries(patch ?? {})) {
     const lower = roles[role];
-    // A patch to an existing role keeps its origin, including across preset inheritance.
-    roles[role] = value && lower ? { ...lower, ...value, [customRole]: lower[customRole] } : value;
+    if (value && lower) {
+      // A patch keeps the lower role's origin. An explicit definition can supersede an inherited patch.
+      roles[role] = { ...lower, ...value, [patchedRole]: (origin || value[patchedRole]) ? lower[patchedRole] : undefined };
+    } else {
+      roles[role] = origin && plain(value) ? { ...value, [patchedRole]: origin } : value;
+    }
   }
 }
 function merge(layers: Layer[]) {
@@ -121,13 +127,13 @@ function merge(layers: Layer[]) {
       const prior = presets[name];
       if (!prior || def.replace) { presets[name] = def; continue; }
       const roles: Record<string, RawRole | null> = { ...prior.roles };
-      mergeRoles(roles, def.roles);
+      mergeRoles(roles, def.roles, layer.patchPath ? { path: layer.patchPath, preset: name } : undefined);
       presets[name] = { ...prior, ...def, slots: { ...prior.slots, ...def.slots }, roles };
     }
   }
   return { models, presets };
 }
-function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Record<string, string>, warnings: string[]): Record<string, Role> {
+function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Record<string, string>, dropped: DroppedRoles): Record<string, Role> {
   const chain: PresetDef[] = [];
   for (let at: string | undefined = name; at !== undefined;) {
     const def: PresetDef | undefined = defs[at];
@@ -155,10 +161,10 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
   for (const [role, raw] of Object.entries(roles)) {
     if (raw === null) continue;
     if (!plain(raw)) throw new Error(`role ${role} must be an object or null`);
-    const { [customRole]: added, ...item } = raw;
+    const { [patchedRole]: added, ...item } = raw;
     if (added && role !== 'orchestrator' && item.description === undefined) {
       const source = added.preset === name ? '' : ` (from ${added.preset})`;
-      warnings.push(`Warning: ${added.path}: preset ${name} dropped role ${role}${source}; it needs a description because it is not defined by a lower layer or inherited preset.`);
+      dropped[role] = `${added.path}: preset ${name} dropped role ${role}${source}; it needs a description because it is not defined by a lower layer or inherited preset. Add a one-line description or remove the role from that file.`;
       continue;
     }
     const list = item.models === undefined ? [] : Array.isArray(item.models) ? item.models : [item.models];
@@ -174,14 +180,18 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
 }
 export function presetCatalog(cwd: string): Catalog {
   const { models, presets: defs } = merge([readLayer(defaultsPath, here), readLayer(join(root, 'presets.json'), root, true), readLayer(join(cwd, '.pi', 'teams', 'presets.json'), cwd, true)]);
-  const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, warnings: Object.create(null), models };
+  const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, warnings: Object.create(null), dropped: Object.create(null), models };
   // One broken preset must not take the others down: teams started from them keep working.
   for (const [name, def] of Object.entries(defs)) {
     if (def.abstract) continue;
     try {
-      const warnings: string[] = [];
-      Object.assign(catalog.presets, validate({ [name]: resolvePreset(name, defs, models, warnings) }, root));
-      if (warnings.length) catalog.warnings[name] = warnings;
+      const dropped: DroppedRoles = Object.create(null);
+      Object.assign(catalog.presets, validate({ [name]: resolvePreset(name, defs, models, dropped) }, root));
+      const messages = Object.values(dropped);
+      if (messages.length) {
+        catalog.dropped[name] = dropped;
+        catalog.warnings[name] = messages.map(message => `Warning: ${message}`);
+      }
       if (typeof def.description === 'string') catalog.descriptions[name] = def.description;
     } catch (e) { catalog.problems[name] = e instanceof Error ? e.message : String(e); }
   }

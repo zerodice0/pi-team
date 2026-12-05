@@ -52,7 +52,7 @@ test('a retired role in the project mix override is dropped without losing the m
   writeFileSync(local, '{"version": 2, "presets": {"mix": {"roles": {"modeler": {"models": ["anthropic/claude-opus-5-5:max"]}, "mech-modeler": {"models": ["anthropic/claude-opus-5-5:max"]}}}}}');
 
   const catalog = presetCatalog(project);
-  const { presets, problems, warnings } = catalog;
+  const { presets, problems, warnings, dropped } = catalog;
   assert.equal(problems.mix, undefined);
   assert.ok(presets.mix.task);
   assert.deepEqual(presets.mix.modeler.models, ['anthropic/claude-opus-5-5:max']);
@@ -60,13 +60,16 @@ test('a retired role in the project mix override is dropped without losing the m
   assert.equal(warnings.mix.length, 1);
   assert.ok(warnings.mix[0].includes(local));
   assert.match(warnings.mix[0], /preset mix dropped role mech-modeler; it needs a description/);
+  assert.equal(warnings.mix[0], `Warning: ${dropped.mix?.['mech-modeler']}`);
+  assert.deepEqual(Object.keys(dropped.mix ?? {}), ['mech-modeler']);
+  assert.match(dropped.advanced?.['mech-modeler'] ?? '', /preset advanced dropped role mech-modeler \(from mix\)/);
   const ctx = { modelRegistry: { find: () => undefined } } as unknown as ExtensionContext;
   const output = presetView(presets, ctx, 'mix', catalog);
   assert.equal(output.split(warnings.mix[0]).length, 2);
   assert.doesNotMatch(output, /^\s+mech-modeler:/m);
 });
 
-test('host roles with no description or lower definition are dropped even in a new preset', t => {
+test('a new preset keeps roles without descriptions, while patches to existing presets drop only newly added ones', t => {
   const host = join(root, 'presets.json');
   const settings = join(project, '.pi', 'teams');
   const local = join(settings, 'presets.json');
@@ -79,26 +82,52 @@ test('host roles with no description or lower definition are dropped even in a n
   const retired = { models: ['fixture/model:high'] };
   const description = 'A custom specialist.';
   writeFileSync(host, JSON.stringify({ version: 2, presets: {
-    fresh: { roles: { orchestrator: retired, 'retired-specialist': retired, keeper: { ...retired, description } } },
-    mix: { roles: { specialist: { ...retired, description } } },
+    fresh: { roles: { orchestrator: retired, 'host-member': retired, keeper: { ...retired, description } } },
+    mix: { roles: { 'retired-specialist': retired, specialist: { ...retired, description } } },
   } }));
   writeFileSync(local, JSON.stringify({ version: 2, presets: {
-    fresh: { roles: { 'retired-specialist': { max: 2 } } },
-    mix: { roles: { specialist: { max: 2 }, modeler: retired } },
+    fresh: { roles: { 'host-member': { max: 2 } } },
+    'fresh-child': { extends: 'mix', roles: { 'retired-specialist': retired } },
+    mix: { roles: { 'retired-specialist': { max: 2 }, specialist: { max: 2 }, modeler: retired } },
   } }));
-  const { presets, problems, warnings } = presetCatalog(project);
+  const { presets, problems, warnings, dropped } = presetCatalog(project);
   assert.deepEqual(problems, {});
-  assert.deepEqual(Object.keys(presets.fresh), ['orchestrator', 'keeper']);
-  assert.equal(warnings.fresh.length, 1);
-  assert.ok(warnings.fresh[0].includes(host), 'the warning names the layer that introduced the role');
-  assert.match(warnings.fresh[0], /preset fresh dropped role retired-specialist; it needs a description/);
-  assert.equal(warnings.mix, undefined);
-  assert.ok(presets.advanced, 'unaffected presets still resolve');
+  assert.deepEqual(Object.keys(presets.fresh), ['orchestrator', 'host-member', 'keeper']);
+  assert.equal(presets.fresh['host-member'].max, 2);
+  assert.equal(warnings.fresh, undefined);
+  assert.ok(presets['fresh-child']['retired-specialist']);
+  assert.equal(warnings['fresh-child'], undefined);
+  assert.equal(presets.mix['retired-specialist'], undefined);
+  assert.equal(warnings.mix.length, 1);
+  assert.ok(dropped.mix?.['retired-specialist'].startsWith(`${host}:`), 'the message names the layer that introduced the role');
+  assert.ok(presets.advanced, 'other presets still resolve');
   assert.equal(presets.mix.specialist.description, description);
   assert.equal(presets.mix.specialist.max, 2);
   assert.deepEqual(presets.mix.modeler.models, retired.models);
   assert.ok(presets.mix.modeler.description, 'model-only overrides inherit an existing description');
 });
+
+for (const format of ['version 2 replace', 'legacy unversioned'] as const) {
+  test(`a ${format} preset replaces built-in roles and keeps description-less members`, t => {
+    const settings = join(project, '.pi', 'teams');
+    const local = join(settings, 'presets.json');
+    mkdirSync(settings, { recursive: true });
+    t.after(() => rmSync(local, { force: true }));
+    const roles = { orchestrator: { models: ['fixture/lead:low'] }, task: { models: ['fixture/work:high'] } };
+    writeFileSync(local, JSON.stringify(format === 'version 2 replace'
+      ? { version: 2, presets: { mix: { replace: true, roles } } }
+      : { mix: roles }));
+
+    const { presets, problems, warnings, dropped } = presetCatalog(project);
+    assert.deepEqual(problems, {});
+    assert.deepEqual(presets.mix, {
+      orchestrator: { ...roles.orchestrator, extensions: undefined },
+      task: { ...roles.task, extensions: undefined },
+    });
+    assert.equal(warnings.mix, undefined);
+    assert.equal(dropped.mix, undefined);
+  });
+}
 
 test('a host override of modeler.models applies to every built-in preset', t => {
   const defaults = presetCatalog(project).presets;

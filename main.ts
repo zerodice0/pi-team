@@ -114,7 +114,7 @@ function pruneOverrides() {
     }
   } catch { /* nothing to prune */ }
 }
-type MainCatalog = Pick<Catalog, 'presets' | 'problems' | 'warnings'>;
+type MainCatalog = Pick<Catalog, 'presets' | 'problems' | 'warnings' | 'dropped'>;
 export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string, mailMode: (enabled: boolean) => void, refresh: () => void) {
   let preset: string | undefined;
   let warned = new Set<string>();
@@ -298,7 +298,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     if (!Object.hasOwn(catalog.presets, name)) throw unknownPreset(cwd, name, catalog);
     return catalog;
   };
-  const livePresets = (ctx: ExtensionContext): { presets: Presets; current?: Record<string, Role>; problem?: string } => {
+  const livePresets = (ctx: ExtensionContext): { presets: Presets; current?: Record<string, Role>; dropped?: Catalog['dropped'][string]; problem?: string } => {
     let catalog: MainCatalog;
     try { catalog = load(); }
     catch (e) {
@@ -309,7 +309,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     if (!preset) return { presets };
     if (!Object.hasOwn(presets, preset)) return { presets, problem: unknownPreset(cwd, preset, catalog).message };
     warnPreset(catalog, preset, ctx);
-    return { presets, current: presets[preset] };
+    return { presets, current: presets[preset], dropped: catalog.dropped[preset] };
   };
   function activate(catalog: MainCatalog, name: string, ctx: ExtensionContext, restoring = false, reload?: MainReload) {
     warnPreset(catalog, name, ctx);
@@ -471,15 +471,22 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     const input = event.input as Launch;
     const groups = launchGroups(input);
     const calls = groups.flat();
-    const { presets, current, problem } = livePresets(ctx);
+    const { presets, current, dropped, problem } = livePresets(ctx);
     const failures = preset ? syncRoles(current ?? {}, preset) : undefined;
+    const delegation = !input.action || input.action === 'null' || input.action === 'resume';
+    const roleOf = (agent?: string) => typeof agent === 'string' && agent.startsWith('pi-team.') ? agent.slice('pi-team.'.length) : '';
+    if (delegation && dropped) {
+      for (const call of calls) {
+        const reason = dropped[roleOf(call?.agent)];
+        if (reason) return { block: true, reason };
+      }
+    }
     const bad = calls.find(c => typeof c?.agent === 'string' && teamOnly(c.agent, presets))?.agent;
     if (bad) {
       const options = [...active.keys()].map(mainAgentName).join(', ');
       return { block: true, reason: `${bad} runs only inside a pi-team team. ${options ? `Use ${options} here.` : 'Run /team main <preset> to select a preset with members, or start a team.'}` };
     }
-    if (!preset || (input.action && input.action !== 'null' && input.action !== 'resume')) return;
-    const roleOf = (agent?: string) => typeof agent === 'string' && agent.startsWith('pi-team.') ? agent.slice('pi-team.'.length) : '';
+    if (!preset || !delegation) return;
     for (const { agent } of calls) {
       const role = roleOf(agent);
       if (!knownRoles.has(role) || active.has(role)) continue;
