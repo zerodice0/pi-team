@@ -69,10 +69,10 @@ function validate(value: Presets | undefined, relativeTo: string): Presets {
 //             "opus:high", and a role's models may name a slot as "@lead". A role set to null is removed.
 // A file without "version" is the older flat form; each preset in it replaces the one of that name.
 const customRole = Symbol('customRole');
-type RawRole = Omit<Role, 'models'> & { models?: string | string[]; [customRole]?: true };
+type RawRole = Omit<Role, 'models'> & { models?: string | string[]; [customRole]?: { path: string; preset: string } };
 interface PresetDef { extends?: string; abstract?: boolean; description?: string; slots?: Record<string, string[]>; roles?: Record<string, RawRole | null>; replace?: boolean }
 interface Layer { models: Record<string, string>; presets: Record<string, PresetDef> }
-export interface Catalog { presets: Presets; descriptions: Record<string, string>; problems: Record<string, string>; models: Record<string, string> }
+export interface Catalog { presets: Presets; descriptions: Record<string, string>; problems: Record<string, string>; warnings: Record<string, string[]>; models: Record<string, string> }
 const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 const aliasPattern = /^[a-z][\w.-]*$/;
 const physicalPattern = /^[\w.-]+\/[\w./-]+$/;
@@ -100,7 +100,7 @@ function readLayer(path: string, relativeTo: string, local = false): Layer {
   for (const [name, def] of Object.entries(presets)) {
     if (!plain(def)) { result[name] = { replace: true, roles: 'invalid' as never }; continue; }
     const roles = plain(def.roles) ? Object.fromEntries(Object.entries(def.roles).map(([r, v]) => [r,
-      plain(v) ? { ...fixPaths(v as RawRole), [customRole]: local ? true : undefined } : v as null])) : def.roles;
+      plain(v) ? { ...fixPaths(v as RawRole), [customRole]: local ? { path, preset: name } : undefined } : v as null])) : def.roles;
     result[name] = { ...def, roles } as PresetDef;
   }
   return { models: models as Record<string, string>, presets: result };
@@ -127,7 +127,7 @@ function merge(layers: Layer[]) {
   }
   return { models, presets };
 }
-function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Record<string, string>): Record<string, Role> {
+function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Record<string, string>, warnings: string[]): Record<string, Role> {
   const chain: PresetDef[] = [];
   for (let at: string | undefined = name; at !== undefined;) {
     const def: PresetDef | undefined = defs[at];
@@ -157,7 +157,9 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
     if (!plain(raw)) throw new Error(`role ${role} must be an object or null`);
     const { [customRole]: added, ...item } = raw;
     if (added && role !== 'orchestrator' && item.description === undefined) {
-      throw new Error(`role ${role} needs a description because it is not defined by a lower layer or inherited preset`);
+      const source = added.preset === name ? '' : ` (from ${added.preset})`;
+      warnings.push(`Warning: ${added.path}: preset ${name} dropped role ${role}${source}; it needs a description because it is not defined by a lower layer or inherited preset.`);
+      continue;
     }
     const list = item.models === undefined ? [] : Array.isArray(item.models) ? item.models : [item.models];
     const expanded = list.flatMap(entry => {
@@ -172,12 +174,14 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
 }
 export function presetCatalog(cwd: string): Catalog {
   const { models, presets: defs } = merge([readLayer(defaultsPath, here), readLayer(join(root, 'presets.json'), root, true), readLayer(join(cwd, '.pi', 'teams', 'presets.json'), cwd, true)]);
-  const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, models };
+  const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, warnings: Object.create(null), models };
   // One broken preset must not take the others down: teams started from them keep working.
   for (const [name, def] of Object.entries(defs)) {
     if (def.abstract) continue;
     try {
-      Object.assign(catalog.presets, validate({ [name]: resolvePreset(name, defs, models) }, root));
+      const warnings: string[] = [];
+      Object.assign(catalog.presets, validate({ [name]: resolvePreset(name, defs, models, warnings) }, root));
+      if (warnings.length) catalog.warnings[name] = warnings;
       if (typeof def.description === 'string') catalog.descriptions[name] = def.description;
     } catch (e) { catalog.problems[name] = e instanceof Error ? e.message : String(e); }
   }
@@ -190,8 +194,8 @@ export function readPresets(cwd: string, team?: string): Presets {
   }
   return presetCatalog(cwd).presets;
 }
-export function unknownPreset(cwd: string, preset: string) {
-  const problem = presetCatalog(cwd).problems[preset];
+export function unknownPreset(cwd: string, preset: string, catalog: Pick<Catalog, 'problems'> = presetCatalog(cwd)) {
+  const problem = Object.hasOwn(catalog.problems, preset) ? catalog.problems[preset] : undefined;
   return new Error(problem ? `Preset ${preset} is invalid: ${problem}` : `Unknown preset: ${preset}`);
 }
 export const imageEntry = join(root, 'vendor', 'node_modules', 'pi-codex-image-gen', 'index.ts');
@@ -355,12 +359,12 @@ export function registerModels(pi: ExtensionAPI, presets: Presets, onRoute?: (mo
     } });
   }
 }
-export function presetView(presets: Presets, ctx: ExtensionContext, select?: string, info: Partial<Pick<Catalog, 'descriptions' | 'problems'>> = {}) {
+export function presetView(presets: Presets, ctx: ExtensionContext, select?: string, info: Partial<Pick<Catalog, 'descriptions' | 'problems' | 'warnings'>> = {}) {
   if (select && !presets[select]) throw new Error(info.problems?.[select] ? `Preset ${select} is invalid: ${info.problems[select]}` : `Unknown preset: ${select}`);
   const cd = cooldowns();
   const problems = Object.entries(info.problems ?? {}).filter(([p]) => !select || select === p).map(([p, why]) => `${p}: INVALID - ${why}`);
   return [...problems, ...Object.entries(presets).filter(([p]) => !select || select === p).flatMap(([p, roles]) => [`${p}${info.descriptions?.[p] ? ` - ${info.descriptions[p]}` : ''}`,
-    ...Object.entries(roles).map(([role, item]) => `  ${role}: ${item.models.map(s => {
+    ...(info.warnings?.[p] ?? []).map(warning => `  ${warning}`), ...Object.entries(roles).map(([role, item]) => `  ${role}: ${item.models.map(s => {
       const c = candidate(s);
       const model = ctx.modelRegistry.find(c.provider, c.id);
       const cooldown = cd[c.key];

@@ -74,7 +74,7 @@ export function applyPreset(ctx: ExtensionContext, t: RouteTarget, preset: strin
   const catalog = presetCatalog(t.cwd);
   const source = catalog.presets[preset];
   if (!source) throw new Error(catalog.problems[preset] ? `Preset ${preset} is invalid: ${catalog.problems[preset]}` : `Unknown preset ${preset}. Presets: ${Object.keys(catalog.presets).join(', ')}.`);
-  const notes: string[] = [];
+  const notes = [...(catalog.warnings[preset] ?? [])];
   const kept: string[] = [];
   for (const role of Object.keys(t.roles)) {
     // The lead keeps its session model; it changes that with /model or team_route model orchestrator.

@@ -11,7 +11,7 @@ import type { MainState } from './main-state.ts';
 import { after, test, type TestContext } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { Participant, Team } from './registry.ts';
-import type { Presets } from './presets.ts';
+import type { Catalog, Presets } from './presets.ts';
 
 const temp = mkdtempSync(join(tmpdir(), 'pi-team-surfaces-'));
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -26,6 +26,7 @@ const { headline, row } = await import('./frame.ts');
 const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
+const { presetCatalog } = await import('./presets.ts');
 const { guardDelegation } = await import('./index.ts');
 const { leadPrompt } = await import('./lifecycle.ts');
 const { loadStats, trackRun } = await import('./stats.ts');
@@ -188,11 +189,13 @@ const sessionPresets: Presets = { test: {
   scout: { models: ['mock/member:off'], readOnly: true }, reader: { models: ['mock/member:off'], tools: ['read'] },
   editor: { models: ['mock/member:off'], tools: ['read', 'edit'] },
 } };
-function session(cwd: string, key: string, installMain = true, load = () => sessionPresets) {
+function session(cwd: string, key: string, installMain = true,
+  load: () => Pick<Catalog, 'presets' | 'problems' | 'warnings'> = () => ({ presets: sessionPresets, problems: {}, warnings: {} })) {
   const handlers = new Map<string, ((event: any, context: ExtensionContext) => unknown)[]>();
   const listeners = new Map<string, (event: unknown) => void>();
   const blocked: unknown[] = [];
-  const agents = new Set<string>();
+  const agents = new Map<string, { tools: string[]; excludeTools: string[]; systemPrompt: string }>();
+  const notices: [string, string][] = [];
   const tools = new Map<string, { name: string; execute(id: string, args: object): Promise<{ content: { text: string }[] }> }>();
   let active: string[] = [];
   let idle = true;
@@ -203,10 +206,10 @@ function session(cwd: string, key: string, installMain = true, load = () => sess
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
     events: {
-      emit(name: string, value: { name: string; result?: unknown }) {
+      emit(name: string, value: { name: string; definition: NonNullable<ReturnType<typeof agents.get>>; result?: unknown }) {
         if (name === 'pi-subagents:runtime-agent-register:v1') {
           assert.ok(!agents.has(value.name));
-          agents.add(value.name);
+          agents.set(value.name, value.definition);
           value.result = { ok: true, registration: { dispose() { assert.ok(agents.delete(value.name)); } } };
         }
         if (name === 'herdr:blocked') blocked.push(value);
@@ -223,6 +226,7 @@ function session(cwd: string, key: string, installMain = true, load = () => sess
   };
   const ctx = {
     cwd, hasUI: false, isIdle: () => idle,
+    ui: { notify: (message: string, level: string) => notices.push([message, level]) },
     sessionManager: { getSessionId: () => key, getSessionFile: () => undefined,
       getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset: 'test' } }] },
   } as unknown as ExtensionContext;
@@ -235,21 +239,23 @@ function session(cwd: string, key: string, installMain = true, load = () => sess
     }
   };
   const team = () => getTeam(mainTeamId(key))!;
-  return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, agents, state: () => team().mainState,
+  return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, agents, notices, state: () => team().mainState,
     setIdle: (value: boolean) => { idle = value; }, active: () => active };
+}
+
+async function mainPrompt(emit: ReturnType<typeof session>['emit']) {
+  const sections: Record<string, string> = {};
+  await emit('before_agent_start', { systemPromptOptions: { sections } });
+  return sections['pi-team-main'];
 }
 
 test('main mode reconciles added and removed roles without restarting', async t => {
   const cwd = checkout('live-roles');
   let presets = structuredClone(sessionPresets);
-  const { agents, emit, main } = session(cwd, 'live-roles-owner', true, () => presets);
+  const { agents, emit, main } = session(cwd, 'live-roles-owner', true, () => ({ presets, problems: {}, warnings: {} }));
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
-  const prompt = async () => {
-    const sections: Record<string, string> = {};
-    await emit('before_agent_start', { systemPromptOptions: { sections } });
-    return sections['pi-team-main'];
-  };
+  const prompt = () => mainPrompt(emit);
   const launch = (input: object, toolName = 'subagent') => emit('tool_call', { toolName, toolCallId: 'call', input });
   assert.match(await prompt(), /- pi-team\.scout\b/);
   assert.ok(agents.has('pi-team.scout'));
@@ -275,6 +281,85 @@ test('main mode reconciles added and removed roles without restarting', async t 
   assert.ok(!agents.has('pi-team.artist'));
   assert.ok(agents.has('pi-team.task'));
   assert.equal(await launch({ agent: 'outside-team' }), undefined);
+});
+
+test('main mode gives the reason when its active preset becomes invalid or missing', async t => {
+  const cwd = checkout('live-preset-errors');
+  const file = join(cwd, '.pi', 'teams', 'presets.json');
+  const writePreset = (roles: object) => writeJson(file, { version: 2, presets: { test: { roles } } });
+  const orchestrator = { models: ['mock/main:off'] };
+  const scout = { models: ['mock/member:off'], description: 'Inspect.' };
+  writePreset({ orchestrator, scout });
+  const { agents, emit } = session(cwd, 'live-preset-errors-owner', true, () => presetCatalog(cwd));
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  const launch = (agent = 'pi-team.scout') => emit('tool_call', { toolName: 'subagent', toolCallId: 'call', input: { agent } });
+  assert.equal(await launch(), undefined);
+
+  writePreset({ orchestrator: { models: ['@missing'] }, scout });
+  const invalid = 'Preset test is invalid: role orchestrator uses slot @missing, which this preset does not define';
+  assert.ok((await mainPrompt(emit)).includes(invalid));
+  assert.equal(agents.size, 0);
+  assert.equal((await launch())?.reason, `${invalid}. Check the preset, then run /reload or /team main test.`);
+  assert.equal(await launch('outside-team'), undefined);
+
+  writeJson(file, { version: 3 });
+  const unreadable = `Cannot read preset test: Unsupported presets version in ${file}: 3`;
+  assert.ok((await launch())?.reason.includes(unreadable));
+  assert.ok((await mainPrompt(emit)).includes(unreadable));
+
+  rmSync(file);
+  assert.match((await launch())?.reason ?? '', /^Unknown preset: test\./);
+  assert.match(await mainPrompt(emit), /Unknown preset: test\. Delegation is unavailable/);
+  writePreset({ orchestrator, scout });
+  assert.equal(await launch(), undefined);
+  assert.ok(agents.has('pi-team.scout'));
+});
+
+test('main mode warns once when a live preset edit drops a description-less role', async t => {
+  const cwd = checkout('live-preset-warnings');
+  const file = join(cwd, '.pi', 'teams', 'presets.json');
+  const roles = { orchestrator: { models: ['mock/main:off'] }, scout: { models: ['mock/member:off'], description: 'Inspect.' } };
+  writeJson(file, { version: 2, presets: { test: { roles } } });
+  const { agents, ctx, emit, notices } = session(cwd, 'live-preset-warnings-owner', true, () => presetCatalog(cwd));
+  ctx.hasUI = true;
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  assert.equal(notices.length, 0);
+
+  writeJson(file, { version: 2, presets: { test: { roles: { ...roles, retired: { models: ['mock/member:off'] } } } } });
+  assert.match(await mainPrompt(emit), /- pi-team\.scout: Inspect\./);
+  assert.deepEqual([...agents.keys()], ['pi-team.scout']);
+  await emit('tool_call', { toolName: 'subagent', toolCallId: 'call', input: { agent: 'pi-team.scout' } });
+  await mainPrompt(emit);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0][1], 'warning');
+  assert.ok(notices[0][0].includes(file));
+  assert.match(notices[0][0], /preset test dropped role retired; it needs a description/);
+});
+
+test('main mode re-registers a kept role only when its agent definition changes', async t => {
+  const cwd = checkout('live-role-definition');
+  const presets = structuredClone(sessionPresets);
+  const { agents, emit } = session(cwd, 'live-role-definition-owner', true, () => ({ presets, problems: {}, warnings: {} }));
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  const editor = agents.get('pi-team.editor')!;
+  const scout = agents.get('pi-team.scout')!;
+  await mainPrompt(emit);
+  assert.equal(agents.get('pi-team.editor'), editor);
+
+  presets.test.editor = { ...presets.test.editor, readOnly: true, prompt: 'Inspect the change without editing.' };
+  const launch = () => emit('tool_call', { toolName: 'subagent', toolCallId: 'call', input: { agent: 'pi-team.editor' } });
+  assert.equal(await launch(), undefined);
+  const updated = agents.get('pi-team.editor')!;
+  assert.notEqual(updated, editor);
+  assert.ok(!updated.tools.includes('edit'));
+  assert.ok(updated.excludeTools.includes('edit'));
+  assert.match(updated.systemPrompt, /Inspect the change without editing\./);
+  assert.equal(agents.get('pi-team.scout'), scout);
+  await mainPrompt(emit);
+  assert.equal(agents.get('pi-team.editor'), updated);
 });
 
 test('main mode resolves direct and structured team outputs against the caller cwd', async t => {

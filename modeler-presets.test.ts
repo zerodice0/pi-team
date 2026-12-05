@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
   rmSync(temp, { recursive: true, force: true });
 });
-const { presetCatalog, unknownPreset } = await import('./presets.ts');
+const { presetCatalog, presetView } = await import('./presets.ts');
 const { root } = await import('./registry.ts');
 assert.equal(root, join(agentDir, 'teams'));
 mkdirSync(project);
@@ -43,7 +44,29 @@ test('the built-in preset definitions and resolved catalog have no specialist 3D
   }
 });
 
-test('a model-only role with no lower definition is reported for host and project layers', t => {
+test('a retired role in the project mix override is dropped without losing the modeler override', t => {
+  const settings = join(project, '.pi', 'teams');
+  const local = join(settings, 'presets.json');
+  mkdirSync(settings, { recursive: true });
+  t.after(() => rmSync(local, { force: true }));
+  writeFileSync(local, '{"version": 2, "presets": {"mix": {"roles": {"modeler": {"models": ["anthropic/claude-opus-5-5:max"]}, "mech-modeler": {"models": ["anthropic/claude-opus-5-5:max"]}}}}}');
+
+  const catalog = presetCatalog(project);
+  const { presets, problems, warnings } = catalog;
+  assert.equal(problems.mix, undefined);
+  assert.ok(presets.mix.task);
+  assert.deepEqual(presets.mix.modeler.models, ['anthropic/claude-opus-5-5:max']);
+  assert.equal(presets.mix['mech-modeler'], undefined);
+  assert.equal(warnings.mix.length, 1);
+  assert.ok(warnings.mix[0].includes(local));
+  assert.match(warnings.mix[0], /preset mix dropped role mech-modeler; it needs a description/);
+  const ctx = { modelRegistry: { find: () => undefined } } as unknown as ExtensionContext;
+  const output = presetView(presets, ctx, 'mix', catalog);
+  assert.equal(output.split(warnings.mix[0]).length, 2);
+  assert.doesNotMatch(output, /^\s+mech-modeler:/m);
+});
+
+test('host roles with no description or lower definition are dropped even in a new preset', t => {
   const host = join(root, 'presets.json');
   const settings = join(project, '.pi', 'teams');
   const local = join(settings, 'presets.json');
@@ -56,19 +79,20 @@ test('a model-only role with no lower definition is reported for host and projec
   const retired = { models: ['fixture/model:high'] };
   const description = 'A custom specialist.';
   writeFileSync(host, JSON.stringify({ version: 2, presets: {
-    claude: { roles: { 'retired-specialist': retired } },
+    fresh: { roles: { orchestrator: retired, 'retired-specialist': retired, keeper: { ...retired, description } } },
     mix: { roles: { specialist: { ...retired, description } } },
   } }));
   writeFileSync(local, JSON.stringify({ version: 2, presets: {
-    codex: { roles: { 'retired-specialist': retired } },
+    fresh: { roles: { 'retired-specialist': { max: 2 } } },
     mix: { roles: { specialist: { max: 2 }, modeler: retired } },
   } }));
-  const { presets, problems } = presetCatalog(project);
-  for (const name of ['claude', 'codex']) {
-    assert.equal(presets[name], undefined);
-    assert.match(problems[name], /retired-specialist needs a description/);
-    assert.match(unknownPreset(project, name).message, /is invalid: role retired-specialist needs a description/);
-  }
+  const { presets, problems, warnings } = presetCatalog(project);
+  assert.deepEqual(problems, {});
+  assert.deepEqual(Object.keys(presets.fresh), ['orchestrator', 'keeper']);
+  assert.equal(warnings.fresh.length, 1);
+  assert.ok(warnings.fresh[0].includes(host), 'the warning names the layer that introduced the role');
+  assert.match(warnings.fresh[0], /preset fresh dropped role retired-specialist; it needs a description/);
+  assert.equal(warnings.mix, undefined);
   assert.ok(presets.advanced, 'unaffected presets still resolve');
   assert.equal(presets.mix.specialist.description, description);
   assert.equal(presets.mix.specialist.max, 2);

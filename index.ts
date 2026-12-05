@@ -107,12 +107,14 @@ function teamStatus(ctx: ExtensionContext, select?: string) {
   const info = status(team);
   return { team: info.team, state: info.state, lead: info.lead, members: info.rows, diff: team.kind === 'main' ? undefined : info.diff, messages: info.sent.length, summary };
 }
-// Warn when a preset would not run on its first choices here, e.g. mix on a Claude-only host.
-function gapNote(ctx: ExtensionContext, targets: TeamTargets, cwd: string, input?: string) {
+function presetNotes(ctx: ExtensionContext, targets: TeamTargets, cwd: string, input?: string) {
   try {
     const { preset } = resolveTarget(targets, defaultTarget(input));
-    const gaps = authGaps(readPresets(cwd)[preset] ?? {}, ctx.modelRegistry);
-    return gaps.length ? `\nNote: on this host ${preset} is not on its first choice for ${gaps.join(', ')}. A preset for the signed-in accounts (for example claude or codex) avoids that.` : '';
+    const { presets, warnings } = presetCatalog(cwd);
+    const gaps = authGaps(presets[preset] ?? {}, ctx.modelRegistry);
+    return [...(warnings[preset] ?? []), ...(gaps.length ? [
+      `Note: on this host ${preset} is not on its first choice for ${gaps.join(', ')}. A preset for the signed-in accounts (for example claude or codex) avoids that.`,
+    ] : [])].map(note => `\n${note}`).join('');
   } catch { return ''; }
 }
 function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: TeamTargets, cwd: string,
@@ -136,7 +138,7 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
       if (!installed) {
         pi.registerTool({ name: 'team_start', label: 'Start team', description: 'Create a new Pi team from a preset or alias and give the user its interactive lead. Only when explicitly requested.',
           parameters: Type.Object({ preset: Type.Optional(Type.String({ description: `Preset or alias. Omit it unless the user named one; the team then uses this host's default preset${hostPreset() ? ` (now ${hostPreset()})` : ''}.` })), title, name, base: Type.Optional(Type.String()), fromDirty: Type.Optional(Type.Boolean()), goal: Type.String(), icon: Type.Optional(Type.String({ description: 'One emoji that identifies the team, if the user asked for one.' })) }),
-          async execute(_id, p, _signal, _update, ctx) { const result = startNamed(ctx.cwd, targets, { ...p, preset: p.preset ?? '' }); refresh(); return text(result + gapNote(ctx, targets, cwd, p.preset)); } });
+          async execute(_id, p, _signal, _update, ctx) { const result = startNamed(ctx.cwd, targets, { ...p, preset: p.preset ?? '' }); refresh(); return text(result + presetNotes(ctx, targets, cwd, p.preset)); } });
         pi.registerTool({ name: 'team_status', label: 'Team status', description: 'Read active team registry or the selected team summary.', parameters: Type.Object({ team: Type.Optional(Type.String()) }),
           async execute(_id, p, _signal, _update, ctx) { return text(JSON.stringify(teamStatus(ctx, p.team))); } });
         pi.registerTool({ name: 'team_delegate', label: 'Delegate to a team', description: 'Use this for every request to assign work to a named team, including follow-up assignments. Pass the alias key or natural-language name even if you know an existing team ID. This tool selects the current team or starts one. A bare preset starts a new team. Ask the user before using fromDirty. Relay any lead launch command to the user.',
@@ -144,7 +146,7 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           async execute(_id, p, _signal, _update, ctx) {
             const result = delegate(ctx.cwd, targets, p.team, p.task, p.fromDirty, { title: p.title, name: p.name }, sender());
             refresh();
-            return text(result + gapNote(ctx, targets, cwd, p.team));
+            return text(result + presetNotes(ctx, targets, cwd, p.team));
           } });
         // Closing removes a worktree and maybe a branch, so the user confirms every call in a dialog.
         pi.registerTool({ name: 'team_close', label: 'Close team',
@@ -330,7 +332,7 @@ export default async function piTeam(pi: ExtensionAPI) {
   const panel = teamPanel(pi, team?.id);
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
-  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => readPresets(configCwd), configCwd, mainMail.mode, refresh);
+  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, mainMail.mode, refresh);
   // Main mode restores its preset in its own session_start, which runs before this one.
   if (main) {
     pi.on('session_start', () => refresh());
@@ -540,11 +542,11 @@ export default async function piTeam(pi: ExtensionAPI) {
       }
       if (targets && verb === 'start') {
         const parsed = parseStart(args);
-        const output = startNamed(ctx.cwd, targets, parsed); refresh(); return show(ctx, output + gapNote(ctx, targets, configCwd, parsed.preset));
+        const output = startNamed(ctx.cwd, targets, parsed); refresh(); return show(ctx, output + presetNotes(ctx, targets, configCwd, parsed.preset));
       }
       if (targets && verb === 'delegate') {
         const { target, goal } = splitGoal(args, 'Usage: /team delegate <alias or preset> -- <task>');
-        const output = delegate(ctx.cwd, targets, target, goal, false, undefined, sender()); refresh(); return show(ctx, output + gapNote(ctx, targets, configCwd, target));
+        const output = delegate(ctx.cwd, targets, target, goal, false, undefined, sender()); refresh(); return show(ctx, output + presetNotes(ctx, targets, configCwd, target));
       }
       if (targets && verb === 'alias' && args === 'show') return show(ctx, showAliases(targets));
       if (team && verb === 'close') {
