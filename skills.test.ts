@@ -14,82 +14,45 @@ import defaults from './presets.default.json' with { type: 'json' };
 const item: Role = { ...defaults.presets.base.roles.modeler, models: [] };
 const collisions = ['blender-animation', 'blender-geometry-nodes', 'blender-rendering'];
 
-test('modeler gets the complete bundled set plus the Forma parts path, with routing and delivery checks inlined', () => {
-  const agent = roleAgent('mix', 'modeler', item, 'main');
+test('modeler lists both procedures and the Forma parts path without inlining them', () => {
+  const procedures = ['character-modeling-process', 'mech-modeling-process'];
   const bundled = readdirSync(blenderSkillsDir).filter(name => name !== 'blender-core');
   assert.equal(bundled.length, 27);
-  assert.deepEqual([...agent.skills].sort(), [...bundled, 'forma-hard-surface', 'reference-to-3d'].sort());
-  assert.match(agent.systemPrompt, /Core skill blender-core:[\s\S]*\|[^\n]*blender-asset-qa/);
-  assert.match(agent.systemPrompt, /Core skill model-delivery-checks:/);
-  assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
-  assert.deepEqual(agent.skillPath, [roleSkillsDir]);
-  const local = loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: agent.skillPath, includeDefaults: false }).skills;
+  assert.deepEqual(item.core, ['blender-core', 'model-delivery-checks']);
+  const blenderEntry = fileURLToPath(new URL('./blender-mcp/extension.ts', import.meta.url));
+  for (const mode of ['team', 'main'] as const) {
+    const agent = roleAgent('mix', 'modeler', item, mode);
+    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, 'forma-hard-surface', 'reference-to-3d'].sort());
+    assert.match(agent.systemPrompt, /Core skill blender-core:[\s\S]*\|[^\n]*blender-asset-qa/);
+    assert.match(agent.systemPrompt, /Core skill model-delivery-checks:/);
+    assert.match(agent.systemPrompt, /You have your own headless Blender/);
+    assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
+    assert.ok(blenderTools.every(tool => agent.tools.includes(toolName(tool))));
+    assert.ok(agent.subagentOnlyExtensions.includes(blenderEntry));
+    assert.deepEqual(agent.extensions, []);
+    assert.deepEqual(agent.skillPath, [roleSkillsDir]);
+    for (const name of [...procedures, 'forma-hard-surface']) {
+      const body = readFileSync(join(roleSkillsDir, name, 'SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+      assert.ok(!agent.systemPrompt.includes(body), `${name} must not be inlined`);
+    }
+  }
+  const local = loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: [roleSkillsDir], includeDefaults: false }).skills;
   for (const name of collisions) assert.equal(local.find(s => s.name === name)?.filePath, join(blenderSkillsDir, name, 'SKILL.md'));
-  assert.equal(local.find(s => s.name === 'forma-hard-surface')?.filePath, join(roleSkillsDir, 'forma-hard-surface', 'SKILL.md'));
+  for (const name of [...procedures, 'forma-hard-surface']) {
+    assert.equal(local.find(s => s.name === name)?.filePath, join(roleSkillsDir, name, 'SKILL.md'));
+  }
 });
 
-const baseRoles = defaults.presets.base.roles;
-const specialists = [
-  ['character-modeler', 'character-modeling-process'],
-  ['mech-modeler', 'mech-modeling-process'],
-] as const;
-
-for (const [role, processSkill] of specialists) {
-  test(`${role} gets its own inlined procedure, listed skills, and member-only Blender`, () => {
-    const spec = baseRoles[role];
-    const blenderEntry = fileURLToPath(new URL('./blender-mcp/extension.ts', import.meta.url));
-    assert.deepEqual(spec.models, baseRoles.modeler.models);
-    assert.deepEqual(spec.mcp, ['blender']);
-    assert.deepEqual(spec.core, ['blender-core', 'model-delivery-checks', processSkill]);
-    const hostPointer = baseRoles.modeler.prompt.split('\n').find(line => line.startsWith('Further host skills'));
-    assert.ok(hostPointer);
-    const expectedProcedure = readFileSync(join(roleSkillsDir, processSkill, 'SKILL.md'), 'utf8')
-      .replace(/^---\n[\s\S]*?\n---\n/, '').trim();
-    for (const mode of ['team', 'main'] as const) {
-      const agent = roleAgent('mix', role, spec, mode);
-      const general = roleAgent('mix', 'modeler', baseRoles.modeler, mode);
-      assert.equal(agent.model, `team/mix.${role}`);
-      assert.deepEqual(agent.tools, general.tools);
-      assert.ok(blenderTools.every(tool => agent.tools.includes(toolName(tool))));
-      assert.deepEqual(agent.subagentOnlyExtensions, general.subagentOnlyExtensions);
-      assert.ok(agent.subagentOnlyExtensions.includes(blenderEntry));
-      assert.deepEqual(agent.extensions, []);
-      assert.match(agent.systemPrompt, /You have your own headless Blender/);
-      assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
-      for (const name of spec.core) assert.ok(agent.systemPrompt.includes(`Core skill ${name}:`), name);
-      assert.ok(agent.systemPrompt.includes(expectedProcedure));
-      assert.ok(agent.systemPrompt.includes(hostPointer));
-      assert.deepEqual(agent.skills, spec.skills);
-      assert.deepEqual(agent.skillPath, [roleSkillsDir]);
-    }
-    const local = loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: [roleSkillsDir], includeDefaults: false }).skills;
-    for (const name of spec.skills) {
-      // The host installs reference reconstruction and supplemental rigging skills separately.
-      if (name === 'blender-animation-rigging') continue;
-      const expectedDir = name === 'forma-hard-surface' ? roleSkillsDir : name.startsWith('blender-') ? blenderSkillsDir : undefined;
-      if (expectedDir) assert.equal(local.find(skill => skill.name === name)?.filePath, join(expectedDir, name, 'SKILL.md'), name);
-    }
-    for (const name of [
-      'reference-to-3d', 'forma-hard-surface', 'blender-character-rigging', 'multiview-constraint-solver',
-      'animation-quality-gate', 'closed-surface-uv-coverage', 'blender-scene-setup', 'blender-game-optimization',
-      'blender-workflow-recipes', 'blender-lighting-lookdev',
-    ]) assert.ok(spec.skills.includes(name), name);
-    if (role === 'character-modeler') assert.ok(spec.skills.includes('landmark-fit-repair'));
-  });
-}
-
-test('3D role descriptions and lead/main guidance route character-like mecha by the main risk', () => {
-  assert.match(baseRoles['character-modeler'].description, /character-like mecha when likeness is the main risk/);
-  assert.match(baseRoles['mech-modeler'].description, /character-like mecha when fit, clearance, and motion are the main risks/);
-  assert.match(baseRoles.modeler.description, /props, environments, scenes.*edits to existing assets/);
-  const presets = { mix: baseRoles };
+test('lead and main mode route character and machine work to modeler when the role is present', () => {
+  const presets = { mix: defaults.presets.base.roles };
   for (const prefix of ['pi-team.mix-', 'pi-team.']) {
     const guide = routingGuide(presets, 'mix', prefix);
-    assert.ok(guide.includes(`${prefix}character-modeler:`) && guide.includes('reads as the intended character'));
-    assert.ok(guide.includes(`${prefix}mech-modeler:`) && guide.includes('whether the parts fit and move'));
-    assert.ok(guide.includes(`${prefix}modeler:`) && guide.includes('props, environments, scenes'));
+    const line = guide.split('\n').find(line => line.startsWith(`- ${prefix}modeler:`));
+    assert.ok(line);
+    assert.match(line, /characters, machines/);
+    assert.doesNotMatch(guide, /(?:character|mech)-modeler:/);
+    assert.ok(!routingGuide({ mix: { task: presets.mix.task } }, 'mix', prefix).includes(`${prefix}modeler:`));
   }
-  assert.doesNotMatch(routingGuide({ mix: { modeler: baseRoles.modeler } }, 'mix'), /(?:character|mech)-modeler/);
 });
 
 test('member report instructions follow their actual tool capabilities', () => {

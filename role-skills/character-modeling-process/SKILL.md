@@ -1,6 +1,6 @@
 ---
 name: character-modeling-process
-description: Build, compare, and deliver recognizable 3D characters or mascots from drawings or written character sheets. Use before modeling, rigging, or making loop animations for them.
+description: Use when modeling a 3D character or mascot from drawings or a written character sheet, including likeness checks, rigging, and loop animation.
 ---
 
 # Character modeling process
@@ -8,8 +8,7 @@ description: Build, compare, and deliver recognizable 3D characters or mascots f
 Make the character recognizable from every direction before making it move. For a character-like
 mecha, use this process for the silhouette, proportions, and identity; follow
 `mech-modeling-process` (the sibling `../mech-modeling-process/SKILL.md`) for mechanical sub-parts
-and their fit and motion. Route work by the main risk: likeness to `character-modeler`, mechanical
-fit and motion to `mech-modeler`.
+and their fit and motion.
 
 ## 1. Resolve the references before modeling
 - List every drawing and its view direction. Estimate the camera elevation separately for each

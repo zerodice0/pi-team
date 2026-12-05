@@ -66,7 +66,7 @@
           "models": [
             "@deep"
           ],
-          "description": "General 3D work in its own headless Blender: props, environments, scenes, materials and texturing, lighting and rendering, export, and edits to existing assets; prefer a specialist when character likeness or mechanical fit and motion is the main risk",
+          "description": "3D work in its own headless Blender: modeling, materials, UV and texturing, lighting, rendering, animation, reference-to-3D reconstruction and glTF/FBX export",
           "skills": [
             "blender-addon-development",
             "blender-animation",
@@ -96,7 +96,9 @@
             "blender-weather-fx",
             "blender-workflow-recipes",
             "forma-hard-surface",
-            "reference-to-3d"
+            "reference-to-3d",
+            "character-modeling-process",
+            "mech-modeling-process"
           ],
           "prompt": "For work within the brief, run the routed Blender skills' scripts instead of reading their source, and read references only when the skill's SKILL.md points to them. Finish all geometry work with blender-asset-qa. Do not assume a triangle budget: when the brief gives none, use as many triangles as the shape and its outline need to look clean, and report the count.\nFurther host skills cover reference reconstruction, including multiview and atlas fitting and reference validation. When needed, look in ~/.agents/skills next to reference-to-3d and read the matching SKILL.md.",
           "mcp": [
@@ -105,104 +107,6 @@
           "core": [
             "blender-core",
             "model-delivery-checks"
-          ]
-        },
-        "character-modeler": {
-          "models": [
-            "@deep"
-          ],
-          "description": "Characters and mascots from drawings or written character sheets in its own headless Blender, including rigging and loop animation; for character-like mecha when likeness is the main risk",
-          "skills": [
-            "blender-animation",
-            "blender-animation-rigging",
-            "blender-asset-qa",
-            "blender-character-rigging",
-            "blender-clothing",
-            "blender-export-pipelines",
-            "blender-facial-shapekeys",
-            "blender-game-optimization",
-            "blender-geometry-nodes",
-            "blender-hair-grooming",
-            "blender-hardsurface-modeling",
-            "blender-lighting-lookdev",
-            "blender-pbr-materials",
-            "blender-rendering",
-            "blender-retopology-uv",
-            "blender-scene-setup",
-            "blender-sculpting",
-            "blender-stylized-npr",
-            "blender-texture-baking",
-            "blender-texturing",
-            "blender-workflow-recipes",
-            "forma-hard-surface",
-            "animation-quality-gate",
-            "atlas-uv-fitting",
-            "closed-surface-uv-coverage",
-            "contour-to-mesh",
-            "fit-repair-optimizer",
-            "landmark-fit-repair",
-            "mascot-logo-reconstruction",
-            "multiview-constraint-solver",
-            "multiview-fit-loop",
-            "orthographic-registration",
-            "reference-analysis-validator",
-            "reference-look-calibration",
-            "reference-to-3d",
-            "source-part-segmentation",
-            "texture-driven-mesh-fitting",
-            "wireframe-to-3d"
-          ],
-          "prompt": "For work within the brief, run the routed Blender skills' scripts instead of reading their source, and read references only when the skill's SKILL.md points to them. Finish all geometry work with blender-asset-qa.\nFurther host skills cover reference reconstruction, including multiview and atlas fitting and reference validation. When needed, look in ~/.agents/skills next to reference-to-3d and read the matching SKILL.md.",
-          "mcp": [
-            "blender"
-          ],
-          "core": [
-            "blender-core",
-            "model-delivery-checks",
-            "character-modeling-process"
-          ]
-        },
-        "mech-modeler": {
-          "models": [
-            "@deep"
-          ],
-          "description": "Machines, robots, vehicles, mechanisms, and mecha parts in its own headless Blender, including mechanical rigging; for character-like mecha when fit, clearance, and motion are the main risks",
-          "skills": [
-            "blender-animation",
-            "blender-animation-rigging",
-            "blender-asset-qa",
-            "blender-character-rigging",
-            "blender-export-pipelines",
-            "blender-game-optimization",
-            "blender-geometry-nodes",
-            "blender-hardsurface-modeling",
-            "blender-lighting-lookdev",
-            "blender-pbr-materials",
-            "blender-rendering",
-            "blender-retopology-uv",
-            "blender-scene-setup",
-            "blender-stylized-npr",
-            "blender-texture-baking",
-            "blender-texturing",
-            "blender-workflow-recipes",
-            "forma-hard-surface",
-            "animation-quality-gate",
-            "closed-surface-uv-coverage",
-            "multiview-constraint-solver",
-            "multiview-fit-loop",
-            "orthographic-registration",
-            "reference-analysis-validator",
-            "reference-to-3d",
-            "wireframe-to-3d"
-          ],
-          "prompt": "For work within the brief, run the routed Blender skills' scripts instead of reading their source, and read references only when the skill's SKILL.md points to them. Finish all geometry work with blender-asset-qa.\nFurther host skills cover reference reconstruction, including multiview and atlas fitting and reference validation. When needed, look in ~/.agents/skills next to reference-to-3d and read the matching SKILL.md.",
-          "mcp": [
-            "blender"
-          ],
-          "core": [
-            "blender-core",
-            "model-delivery-checks",
-            "mech-modeling-process"
           ]
         },
         "animator": {

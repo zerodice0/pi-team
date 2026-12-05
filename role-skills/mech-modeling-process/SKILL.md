@@ -1,6 +1,6 @@
 ---
 name: mech-modeling-process
-description: Build and check hard-surface mechs, robots, vehicles, and machines from references. Use before blocking out jointed assemblies, refining mechanical parts, or checking fit, clearance, and travel.
+description: Use when modeling jointed hard-surface machines or mecha from references, from blocking out assemblies to checking mechanical fit, clearance, and travel.
 ---
 
 # Hard-surface mech modeling process
@@ -9,8 +9,7 @@ Check the machine both against the references and as an assembly whose parts mus
 For a character-like mecha, use `character-modeling-process` (the sibling
 `../character-modeling-process/SKILL.md`) for silhouette, landmarks, and identity checks. Take
 proportion targets for both the blockout and the full-body pass from its view-priority table. Use
-this process for mechanical sub-parts. Route work by the main risk: mechanical fit and motion to
-`mech-modeler`, likeness to `character-modeler`.
+this process for mechanical sub-parts and their fit and motion.
 
 ## 1. Read the references before any geometry
 - List every reference view and close-up. For each, write down the camera (front, three-quarter,

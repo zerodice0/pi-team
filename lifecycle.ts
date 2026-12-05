@@ -159,9 +159,7 @@ const routes: [role: string, line: string][] = [
   ['reviewer', 'reviewer: after a member changes code and before you report it to the user as done. Give it the goal, the done criteria and the changed files.'],
   ['qa-tester', 'qa-tester: to run and check a web UI in a browser.'],
   ['vision', 'vision: to read screenshots and design images; do not open the same images yourself.'],
-  ['character-modeler', 'character-modeler: for characters and mascots from drawings or written character sheets, including their rigs and loop animations. For character-like mecha, choose this role when the main risk is whether it reads as the intended character.'],
-  ['mech-modeler', 'mech-modeler: for machines, robots, vehicles and mechanisms, including mechanical rigs. For character-like mecha, choose this role when the main risk is whether the parts fit and move.'],
-  ['modeler', 'modeler: for general 3D work on props, environments, scenes, materials, renders, exports and edits to existing assets. Prefer a specialist when character likeness or mechanical fit and motion is the main risk.'],
+  ['modeler', 'modeler: for 3D work in Blender, including characters, machines, props, environments, materials, rigging, animation, rendering and export.'],
   ['art-reviewer', 'art-reviewer: before you report art, compositing or motion output (renders, sprites, animation clips) as done. Give it the artifacts, the references and the acceptance criteria; for motion, a strip of every frame and a clip at normal speed, since a still cannot show motion. vision only reads UI captures and designs.'],
 ];
 // prefix: the agent name before the role; main mode's agents are pi-team.<role>.
