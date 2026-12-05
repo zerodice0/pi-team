@@ -37,7 +37,7 @@ this process for mechanical sub-parts and their fit and motion.
   proportion pass finds a mismatch in the hero part, fix it and record the change.
 
 ## 4. Refine the assemblies separately, then integrate
-- Refine one assembly at a time (or in parallel sessions), each starting from the blockout pivots
+- Refine one assembly at a time, each starting from the blockout pivots
   and matching the hero part's level of detail. Keep each assembly in its own collection and its
   own build script, so it can be rebuilt alone.
 - Use `forma-hard-surface` for gears, keys, axles, bearings, guards, or holed plates when it suits
