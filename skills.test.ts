@@ -8,7 +8,7 @@ import { getAgentDir, loadSkills } from '@earendil-works/pi-coding-agent';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { routingGuide } from './lifecycle.ts';
 import { presetCatalog, reportFilesRequired, roleAgent, type Role } from './presets.ts';
-import { blenderSkillsDir, coreSkills, inside, leadSkillArgs, repoSkills, roleSkillsDir, skillCatalog } from './skills.ts';
+import { blenderSkillsDir, coreSkills, inside, leadSkillArgs, repoSkills, repoSkillsForRole, roleSkillsDir, skillCatalog } from './skills.ts';
 import defaults from './presets.default.json' with { type: 'json' };
 
 const item: Role = { ...defaults.presets.base.roles.modeler, models: [] };
@@ -124,6 +124,41 @@ test('repo skills override bundled skills for both listed and core skills, witho
   assert.ok(leadSkillArgs(undefined, root).every(arg => !inside(roleSkillsDir, arg) && arg !== roleSkillsDir));
   assert.ok(leadSkillArgs(collisions, root).includes(join(root, '.omp/skills', collisions[0])));
   assert.ok(leadSkillArgs(['blender-asset-qa'], root).every(arg => !inside(roleSkillsDir, arg) && arg !== roleSkillsDir));
+});
+
+test('repository preset restricts explicitly assigned skills and keeps unassigned skills shared', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'pi-team-scoped-skills-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const [folder, name] of [['.pi/skills', 'task-procedure'], ['.agents/skills', 'review-procedure'], ['.omp/skills', 'review-core'], ['.pi/skills', 'shared-workflow']]) {
+    const dir = join(cwd, folder, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: A repository workflow.\n---\nUse ${name} for this role.\n`);
+  }
+  const dir = join(cwd, '.pi', 'teams');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'presets.json'), JSON.stringify({ version: 2, presets: { mix: { roles: {
+    task: { skills: ['task-procedure'] }, reviewer: { optionalSkills: ['review-procedure'], core: ['review-core'] },
+  } } } }));
+  const roles = presetCatalog(cwd).presets.mix;
+  const repo = repoSkills(cwd);
+  for (const mode of ['main', 'team'] as const) {
+    const agent = (role: string) => roleAgent('mix', role, roles[role], mode, repoSkillsForRole(repo, roles, role));
+    const task = agent('task');
+    const reviewer = agent('reviewer');
+    assert.ok(task.skills.includes('shared-workflow'));
+    assert.ok(task.skills.includes('task-procedure'));
+    assert.doesNotMatch(task.systemPrompt, /review-procedure|review-core/);
+    assert.ok(!task.skills.some(name => name === 'review-procedure' || name === 'review-core'));
+    assert.ok(reviewer.skills.includes('review-procedure'));
+    assert.ok(reviewer.skills.includes('shared-workflow'));
+    assert.ok(!reviewer.skills.includes('task-procedure'));
+    assert.match(reviewer.systemPrompt, /Core skill review-core:/);
+  }
+  for (const wanted of [undefined, ['*']]) {
+    const lead = leadSkillArgs(wanted, cwd, roles);
+    assert.ok(lead.includes(join(cwd, '.pi/skills/shared-workflow')));
+    assert.ok(!lead.some(path => /task-procedure|review-procedure|review-core/.test(path)));
+  }
 });
 
 test('catalog resolves configured paths from their settings directories with project, role, then host precedence', t => {

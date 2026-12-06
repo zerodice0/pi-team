@@ -33,7 +33,8 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
   });
   const refresh = widget(pi, { test: () => state.progress() });
   const state = participant(pi, team, () => role, false, key => presets[team.preset][key].max, refresh);
-  trackRun(pi, team, state.row, role => reportFilesRequired(role, presets[team.preset]?.[role]));
+  trackRun(pi, team, state.row, role => reportFilesRequired(role, presets[team.preset]?.[role]),
+    { checkpoints: true, role: role => presets[team.preset]?.[role] });
   registerModels(pi, presets, state.routed, { skipOrchestrator: main });
   registerMailbox(pi, state.owner, state.update);
   // Native progress only reaches the subagents widget. The child's regular Pi tool event also

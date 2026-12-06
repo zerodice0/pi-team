@@ -15,8 +15,8 @@ import { herdrEnvironment } from './herdr-focus.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
-import { addedConditions, attentionGuide, routingGuide } from './lifecycle.ts';
-import { repoSkills, roleSkillCatalog } from './skills.ts';
+import { addedConditions, attentionGuide, routingGuide, scoutGuide } from './lifecycle.ts';
+import { isRepoSkill, repoSkills, repoSkillsForRole, roleSkillCatalog, scopedRepoSkill } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { directMemberCall, hasWorkflow, launchGroups, resolveLaunchOutput, runHasSession, teamRunHint, type Launch } from './subagents.ts';
 import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
@@ -273,7 +273,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     for (const [role, item] of desired) {
       knownRoles.add(role);
       try {
-        const definition = roleAgent(name, role, item, 'main', repo ??= repoSkills(cwd), catalog);
+        const definition = roleAgent(name, role, item, 'main', repoSkillsForRole(repo ??= repoSkills(cwd), roles, role), catalog);
         const serialized = JSON.stringify(definition);
         if (active.get(role)?.serialized === serialized) continue;
         dropRole(role);
@@ -447,6 +447,12 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     const { current, problem } = livePresets(ctx);
     syncRoles(current ?? {}, preset);
     const available = Object.fromEntries(Object.entries(current ?? {}).filter(([role]) => active.has(role)));
+    if (current && event.systemPromptOptions.skills?.length) {
+      const skills = event.systemPromptOptions.skills;
+      const repo = { root: cwd, dirs: [], names: skills.filter(s => isRepoSkill(cwd, s.filePath)).map(s => s.name) };
+      const scoped = repoSkillsForRole(repo, current, 'orchestrator');
+      if (repo.names.length !== scoped.names.length) event.systemPromptOptions.skills = skills.filter(s => scopedRepoSkill(repo, scoped, s));
+    }
     const registered = new Set(pi.getAllTools().map(t => t.name));
     const missing = [...(active.size ? delegationTools : []), askTool, decideTool, roleSkillsTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
     if (missing.length) {
@@ -463,6 +469,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         'Balance doing and delegating:',
         '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single command.',
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
+        scoutGuide,
         '- When the goal is unclear, ask the user before delegating.',
         '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session. The user can look up the URL with /team decision show. For a short decision in chat, use team_ask.',
         attentionGuide,

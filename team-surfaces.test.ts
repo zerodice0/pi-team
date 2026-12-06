@@ -22,7 +22,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
   rmSync(temp, { recursive: true, force: true });
 });
-const { displayTeams, getTeam, locked, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
+const { displayTeams, getTeam, locked, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
 const { headline, row } = await import('./frame.ts');
 const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
@@ -231,7 +231,7 @@ function session(cwd: string, key: string, installMain = true,
   const ctx = {
     cwd, hasUI: false, isIdle: () => idle,
     ui: { notify: (message: string, level: string) => notices.push([message, level]) },
-    sessionManager: { getSessionId: () => key, getSessionFile: () => undefined,
+    sessionManager: { getSessionId: () => key, getSessionFile: () => undefined, getEntries: () => [],
       getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset } }] },
   } as unknown as ExtensionContext;
   const main = mainMode(pi as unknown as ExtensionAPI, load, cwd, () => {}, () => {});
@@ -610,6 +610,72 @@ test('scout telemetry saves distinct successful read paths without merging resum
   assert.equal(run?.resumed, true);
   assert.deepEqual(run?.readPaths, ['a.ts']);
   assert.deepEqual(run?.report?.missing, []);
+});
+
+test('member stats distinguish listed sources and full, partial and reference reads', async () => {
+  const cwd = checkout('skill-sources');
+  const team = fixture('skill-sources', cwd);
+  const { emit, api } = session(cwd, 'skill-sources-member', false);
+  const p: Participant = { key: 'task-1', role: 'task', state: 'working', pid: process.pid, at: Date.now(),
+    sessionId: 'skill-sources-member', sideEffects: false, tokens: 0 };
+  trackRun(api, team, () => p, undefined, { role: () => ({ models: [], skills: ['assigned'], optionalSkills: ['optional'] }) });
+  await emit('session_start', { reason: 'startup' });
+  const skill = (name: string, path: string) => `<skill><name>${name}</name><location>${path}/SKILL.md</location></skill>`;
+  const assigned = join(cwd, '.pi/skills/assigned');
+  const shared = join(cwd, '.omp/skills/shared');
+  await emit('before_agent_start', { messageType: 'user', prompt: 'Goal: inspect skill usage.',
+    systemPrompt: `<available_skills>${skill('assigned', assigned)}${skill('shared', shared)}${skill('optional', '/home/test/optional')}</available_skills>` });
+  const read = async (path: string, limit?: number) => {
+    const event = { toolName: 'read', toolCallId: path };
+    await emit('tool_execution_start', { ...event, args: { path, limit } });
+    await emit('tool_execution_end', { ...event, result: { content: [{ type: 'text', text: 'sample' }] }, isError: false });
+  };
+  await read(join(assigned, 'SKILL.md'));
+  await read(join(shared, 'SKILL.md'), 1);
+  await read(join(shared, 'references/example.json'));
+  await emit('agent_settled');
+  const stats = loadStats().find(r => r.team === team.id)?.skills;
+  assert.deepEqual(stats?.sources, { assigned: ['role', 'repository'], shared: ['repository'], optional: ['optional'] });
+  assert.deepEqual(stats?.read.map(x => [x.name, x.kind]), [['assigned', 'full'], ['shared', 'partial']]);
+  assert.deepEqual(stats?.docs?.map(x => [x.name, x.file, x.kind]), [['shared', 'references/example.json', 'reference']]);
+});
+
+test('live member turns and compactions send mail and save checkpoints for either team mode', async t => {
+  writeJson(mainConfigPath, { checkpoint: { cost: 2, compactions: 1 } });
+  t.after(() => rmSync(mainConfigPath, { force: true }));
+  for (const mode of ['worktree', 'main'] as const) {
+    const cwd = checkout(`checkpoint-${mode}`);
+    const leadSession = mode === 'main' ? session(cwd, 'checkpoint-owner') : undefined;
+    if (leadSession) {
+      await leadSession.emit('session_start', { reason: 'startup' });
+      t.after(() => leadSession.emit('session_shutdown', { reason: 'quit' }));
+    }
+    const team = leadSession?.team() ?? fixture('checkpoint-worktree', cwd);
+    const { emit, api } = session(cwd, `checkpoint-${mode}`, false);
+    const p: Participant = { key: 'task-1', role: 'task', state: 'working', pid: process.pid, at: Date.now(),
+      sessionId: `checkpoint-${mode}`, sideEffects: false, tokens: 0 };
+    trackRun(api, team, () => p, undefined, { checkpoints: true });
+    await emit('session_start', { reason: 'startup' });
+    await emit('tool_result', { toolName: 'write', input: { path: 'artifacts/sample.txt' }, isError: false });
+    await emit('session_compact');
+    const turn = (total: number) => emit('turn_end', { message: { role: 'assistant', provider: 'test', model: 'test',
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total } } } });
+    await turn(2); // Already notified at this level via compaction.
+    await turn(2); // Crosses the next level via cost.
+    const run = loadStats().find(r => r.team === team.id);
+    assert.equal(run?.teamKind, mode);
+    assert.deepEqual(run.checkpoints?.map(n => [n.level, n.cost, n.turns, n.compactions]), [[1, 0, 0, 1], [2, 4, 2, 1]]);
+    for (const checkpoint of run.checkpoints ?? []) {
+      const mail = readJson<{ from: string; to: string; body: string; passive?: boolean }>(join(teamDir(team.id), 'inbox', 'lead', `${checkpoint.mailId}.json`));
+      assert.equal(mail?.from, `task-1@${team.id}`);
+      assert.equal(mail.to, `lead@${team.id}`);
+      assert.equal(mail.passive, undefined);
+      assert.match(mail.body, /task-1 \(task\).*Last known artifact or report: \d+s ago/);
+    }
+    p.state = 'done';
+    await turn(8);
+    assert.equal(loadStats().find(r => r.team === team.id)?.checkpoints?.length, 2);
+  }
 });
 
 test('main mode persists waiting and done, delivers questions even with a busy registry, and releases blocked on off', async t => {

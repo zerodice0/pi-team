@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { namePattern, readJson, root, type Team } from './registry.ts';
-import { loadStats } from './stats.ts';
+import { loadStats, memberRunSignals, type RunStat } from './stats.ts';
 
 const localDate = (date: Date) => [String(date.getFullYear()).padStart(4, '0'), date.getMonth() + 1, date.getDate()]
   .map(part => String(part).padStart(2, '0')).join('-');
@@ -55,14 +55,15 @@ const addRun = (total: Totals, run: { cost: number; turns: number }) => {
 const format = (total: Totals) => `${total.runs} runs · $${total.cost.toFixed(2)} · ${total.turns} turns`;
 
 function mainActivity(dir: string, since: number, until: number, kinds: Map<string, 'main' | 'worktree'>) {
-  const teams = new Map<string, { total: Totals; roles: Map<string, Totals> }>();
+  const teams = new Map<string, { total: Totals; roles: Map<string, Totals>; runs: RunStat[] }>();
   const total = totals();
   let unfinished = 0;
   for (const run of loadStats(join(dir, 'stats'))) {
     if (run.role === 'orchestrator' || !namePattern.test(run.team) || !Number.isFinite(run.startedAt) ||
         run.startedAt < since || run.startedAt > until || !Number.isFinite(run.cost) || !Number.isFinite(run.turns) ||
         (run.teamKind ?? kinds.get(run.team)) !== 'main') continue;
-    const team = teams.get(run.team) ?? { total: totals(), roles: new Map<string, Totals>() };
+    const team = teams.get(run.team) ?? { total: totals(), roles: new Map<string, Totals>(), runs: [] };
+    team.runs.push(run);
     const role = team.roles.get(run.role) ?? totals();
     team.roles.set(run.role, role);
     teams.set(run.team, team);
@@ -72,7 +73,8 @@ function mainActivity(dir: string, since: number, until: number, kinds: Map<stri
   return ['## Main-mode activity',
     `Member run records only (no lead cost), started from local midnight on the since date through ${new Date(until).toISOString()}. Includes saved in-progress snapshots (${unfinished}); resumed runs keep their original start and cumulative totals. Cost and turns are whole recorded runs, not sliced by turn time.`,
     ...[...teams].sort(([a], [b]) => a.localeCompare(b)).map(([id, team]) =>
-      [`### ${id}`, format(team.total), ...[...team.roles].sort(([a], [b]) => a.localeCompare(b)).map(([role, counts]) => `- ${role}: ${format(counts)}`)].join('\n')),
+      [`### ${id}`, format(team.total), ...[...team.roles].sort(([a], [b]) => a.localeCompare(b)).map(([role, counts]) => `- ${role}: ${format(counts)}`),
+        ...memberRunSignals(team.runs).map(note => `- ${note}`)].join('\n')),
     `Main-mode total: ${teams.size} teams · ${format(total)}`];
 }
 

@@ -2,10 +2,27 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { briefCheck, directCount, directWork, leadCheckMayRunLong, listedSkills, reportCheck, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
+import { briefCheck, directCount, directWork, leadCheckMayRunLong, listedSkills, memberRunSignals, reportCheck, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
 import { blenderSkillsDir } from './skills.ts';
 import { classifyLeadBash } from './lead-bash.ts';
 import { join } from 'node:path';
+
+test('retro shows sent checkpoint notices and suggests scoping only repository skills never read', () => {
+  const members = Array.from({ length: 5 }, (_, i): RunStat => recordedRun(`task-${i + 1}`, 'task', {
+    sessionId: `session-${i + 1}`,
+    skills: { listed: ['unused', 'partly', 'reference', 'role-only'], listedChars: 0,
+      sources: { unused: ['repository'], partly: ['repository'], reference: ['repository'], 'role-only': ['role'] },
+      read: i ? [] : [{ name: 'partly', turn: 1, chars: 5, kind: 'partial', partial: true }],
+      docs: i ? [] : [{ name: 'reference', turn: 1, file: 'references/a.md', kind: 'reference' }] },
+    checkpoints: i ? undefined : [{ at: 1000, level: 1, mailId: 'm', compactions: 5, cost: 1, turns: 10 }],
+  }));
+  assert.deepEqual(memberRunSignals(members), [
+    'task-1 (task) sent 1 checkpoint notice: level 1 at $1.00, 10 turns, 5 compactions.',
+    'Repository skill unused was listed to 5 members and never read: consider assigning it to the roles that need it in .pi/teams/presets.json.',
+  ]);
+  assert.equal(memberRunSignals(members.slice(0, 4)).length, 1);
+  assert.match(retroReport(members[0].team, members), /## Signals\n- task-1.*checkpoint notice.*\n- Repository skill unused/);
+});
 
 test('global and project AGENTS paths and inlined core skills count as listed', () => {
   const prompt = [

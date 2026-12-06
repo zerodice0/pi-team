@@ -28,7 +28,7 @@ import { routeCommand, teamTarget, type RouteTarget } from './routing.ts';
 import { routesView } from './routes-view.ts';
 import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
-import { listedRoleSkills, repoSkills, roleSkillCatalog, skillSize } from './skills.ts';
+import { listedRoleSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { directMemberCall, hasWorkflow, resolveLaunchOutput, teamRunHint, type Launch } from './subagents.ts';
 import { weeklyRetro } from './weekly-retro.ts';
@@ -54,10 +54,11 @@ function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
     // Read at each start, so skills the repository adds while the team runs reach members after /reload.
     const repo = repoSkills(team.worktree);
     const catalog = roleSkillCatalog(team.worktree);
+    const roles = presets[team.preset];
     try {
-      for (const [role, item] of Object.entries(presets[team.preset])) {
+      for (const [role, item] of Object.entries(roles)) {
         if (role === 'orchestrator' || (role === 'image' && imageDisabled())) continue;
-        const definition = roleAgent(team.preset, role, item, 'team', repo, catalog);
+        const definition = roleAgent(team.preset, role, item, 'team', repoSkillsForRole(repo, roles, role), catalog);
         const request: { version: 1; name: string; definition: object; result?: { ok: true; registration: Registration } | { ok: false; error: Error } } = {
           version: 1, name: scopedAgent(team, role), definition,
         };
@@ -89,7 +90,8 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
       });
       const item = p.role ? roles[p.role] : undefined;
       const core = item?.core ?? [];
-      const defaults = item ? listedRoleSkills([...(item.skills ?? []), ...repoSkills(cwd).names], item.optionalSkills ?? [], catalog)
+      const repo = p.role && item ? repoSkillsForRole(repoSkills(cwd), roles, p.role) : undefined;
+      const defaults = item ? listedRoleSkills([...(item.skills ?? []), ...(repo?.names ?? [])], item.optionalSkills ?? [], catalog)
         .filter(name => !core.includes(name)) : undefined;
       return text([
         ...(defaults ? [`${p.role} default skills: ${defaults.length ? defaults.join(', ') : 'none'}${core.length ? `; core skills already in its prompt (do not list them): ${core.join(', ')}` : ''}`] : []),
@@ -459,7 +461,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (claim && writeLoadedRoleSkills(team.id, claim, roles)) refresh();
     }, true);
     pi.on('session_start', (_event, ctx) => loadedSkills.restore(ctx));
-    trackRun(pi, team, lead.row);
+    trackRun(pi, team, lead.row, undefined, { role: () => orchestrator });
     // The lead runs like main mode: on a fixed physical model, so pi's thinking level, idle cache
     // warming and prompt cache work as usual (a team/<preset>.orchestrator virtual model had none of
     // that). It picks the first signed-in orchestrator candidate that is not cooling down once, and

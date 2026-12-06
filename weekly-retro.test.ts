@@ -80,7 +80,8 @@ test('weekly retro totals in-window member records separately by main team and r
     turns: 3, cost: 1, state: 'done', ...overrides,
   }));
   write('first', {});
-  write('second', { state: 'running', resumed: true, cost: 0.5 });
+  write('second', { state: 'running', resumed: true, cost: 0.5,
+    checkpoints: [{ at: midnight, level: 1, mailId: 'test', cost: 0.5, turns: 3, compactions: 5 }] });
   write('third', { role: 'scout', cost: 0.25, startedAt: now.getTime() });
   write('fourth', { team: 'legacy', teamKind: undefined, cost: 2 });
   write('old', { startedAt: midnight - 1, endedAt: midnight + 1, cost: 100 });
@@ -91,6 +92,7 @@ test('weekly retro totals in-window member records separately by main team and r
   assert.match(result, /Worktree draft total: 0 teams · 0 runs/);
   assert.match(result, /saved in-progress snapshots \(1\).*original start and cumulative totals/);
   assert.match(result, /### current\n3 runs · \$1\.75 · 9 turns\n- scout: 1 runs · \$0\.25 · 3 turns\n- task: 2 runs · \$1\.50 · 6 turns/);
+  assert.match(result, /- second \(task\) sent 1 checkpoint notice: level 1 at \$0\.50, 3 turns, 5 compactions\./);
   assert.match(result, /### legacy\n1 runs · \$2\.00 · 3 turns/);
   assert.match(result, /Main-mode total: 2 teams · 4 runs · \$3\.75 · 12 turns/);
   assert.doesNotMatch(result, /never a worktree draft|100\.00/);

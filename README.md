@@ -138,6 +138,7 @@ pi-team에 답변이 저장되지 않은 페이지는 게시 후 7일이 지나�
 
 - preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 「preset 구조」).
 - 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`로 만듭니다)
+- 장기 실행 알림: 같은 파일의 `"checkpoint": { "cost": 20, "compactions": 5 }`가 기본값입니다. `cost`는 양의 유한한 달러 금액, `compactions`는 양의 정수입니다. 한쪽만 적으면 다른 쪽은 기본값을 사용합니다. `"checkpoint": false`로 끄며, 잘못된 값은 경고를 표시하고 알림을 끕니다. 새로 시작하거나 재개하는 구성원 세션부터 적용합니다.
 - 별칭: `~/.pi/agent/teams/aliases.json`, 또는 `<repo>/.pi/teams/aliases.json`
 - 시작 제외 목록: `~/.pi/agent/teams/start-ignore`, 또는 `<repo>/.pi/teams/start-ignore`(gitignore 문법)
 
@@ -200,7 +201,7 @@ pi-team에 답변이 저장되지 않은 페이지는 게시 후 7일이 지나�
 | 속성 | 뜻 |
 |---|---|
 | `description` | 한 줄 설명. 팀장이 역할을 고를 때 보는 목록과 agent 설명에 들어갑니다. |
-| `skills` | 팀원에게 줄 스킬 이름을 나열합니다. 스킬은 프로젝트, pi-team의 `role-skills/`, 또는 `~/.agents/skills`처럼 pi가 검색하는 위치에 있어야 합니다. 프로젝트가 `.omp/skills`, `.pi/skills`, `.agents/skills`에 둔 스킬은 역할 목록과 관계없이 팀원에게 제공됩니다. 이름이 같으면 프로젝트, pi-team 역할 스킬, 호스트 스킬 순서로 선택합니다. 스킬 검색에는 pi의 `settings.json`에 등록한 스킬 경로도 포함됩니다. 상대 경로는 프로젝트 설정이면 프로젝트의 `.pi`에서, 사용자 설정이면 pi 사용자 디렉터리에서 해석합니다. |
+| `skills` | 팀원에게 줄 스킬 이름을 나열합니다. 스킬은 프로젝트, pi-team의 `role-skills/`, 또는 `~/.agents/skills`처럼 pi가 검색하는 위치에 있어야 합니다. 프로젝트가 `.omp/skills`, `.pi/skills`, `.agents/skills`에 둔 스킬을 preset의 `skills`, `optionalSkills`, `core`에 지정하면 해당 역할에만 기본으로 제시합니다. 어떤 역할에도 지정하지 않은 저장소 스킬은 모든 역할에 기본으로 제시합니다. 이름이 같으면 프로젝트, pi-team 역할 스킬, 호스트 스킬 순서로 선택합니다. 스킬 검색에는 pi의 `settings.json`에 등록한 스킬 경로도 포함됩니다. 상대 경로는 프로젝트 설정이면 프로젝트의 `.pi`에서, 사용자 설정이면 pi 사용자 디렉터리에서 해석합니다. |
 | `optionalSkills` | 팀원에게 줄 선택 스킬 이름을 나열합니다. `skills`와 같은 이름 형식을 쓰지만, 검색할 수 없거나 모델 호출이 비활성화된 스킬은 팀원의 목록과 `team_skills`의 기본 목록에서 뺍니다. 같은 이름을 `skills`에도 넣으면 필수 스킬로 남습니다. |
 | `core` | 핵심 스킬의 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 본문이 매 턴 실리므로 역할의 기본 작업 방식을 정하는 스킬만 넣습니다. 기본 preset에서 `animator`는 `opentoonz-native-animation`을, `modeler`는 `blender-core`와 `model-delivery-checks`를, `video-editor`는 `video-edit-process`를 핵심 스킬로 씁니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
 | `mcp` | 팀원 전용 MCP 서버 이름 목록. `blender`와 `rea`가 있습니다. |
@@ -314,6 +315,10 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 ### 실행 기록과 스킬 판단
 
 pi-team은 팀장과 구성원이 실행될 때마다 `~/.pi/agent/teams/stats/<팀>-<키>-<세션>.json`에 기록을 남깁니다. 기록에는 역할, 작업 첫 줄, 모델, 턴 수, 토큰과 비용, 최대 문맥, 도구별 호출 수(SKILL.md 읽기 제외), 목록에 실린 스킬과 그 글자 수, 실제로 읽은 스킬(몇 번째 턴에 몇 자)이 들어갑니다. `/team stats orchestrator`는 팀장의 실행당 직접 작업 수도 보여 줍니다. 팀을 닫아도 기록은 남으므로, 역할과 스킬 구성을 그때그때 짐작하지 않고 쌓인 사용 기록으로 판단할 수 있습니다.
+
+팀원 통계에는 스킬이 목록에 실린 출처(`role`, `optional`, `repository` 등)와 전문·부분·참조 문서 읽기를 구분해 저장합니다. 한 팀에서 구성원 5명 이상에게 제시됐지만 아무도 읽지 않은 저장소 스킬은 회고에 표시하고, 저장소 preset에 필요한 역할을 지정하도록 권합니다.
+
+구성원이 실행 중에 비용 $20 또는 문맥 압축 5회에 처음 도달하면 현재 비용, 턴 수, 압축 횟수와 마지막으로 확인한 산출물 또는 중간 보고 이후 경과 시간을 팀장에게 메일로 보냅니다. 시간은 확인한 경우에만 표시합니다. 어느 기준이든 다음 단계($40 또는 10회, $80 또는 20회 등)에 도달하면 다시 보내되, 같은 단계는 한 번만 알립니다. 팀장은 중간 결과를 요청한 뒤 다음 단계를 결정합니다. 알림 자체는 구성원을 멈추거나 다시 시작하지 않으며, 보낸 알림은 통계와 회고에 남습니다.
 
 `/team stats <role>`과 회고에는 팀원이 실행한 스킬 스크립트도 `scripts run: blender-asset-qa/qa_check.py ×2` 형식으로 표시합니다. Bash 명령이나 MCP 코드에서 확인할 수 있는 실행 시도를 세며, 스크립트의 성공 여부까지 뜻하지는 않습니다. `SKILL.md`를 끝까지 읽거나 스크립트를 실행하면 그 스킬을 사용한 것으로 봅니다. `/team stats`는 기록을 다음과 같이 분류하며, 채택과 제외를 판단할 때는 같은 역할의 실행이 5회 이상 필요합니다.
 

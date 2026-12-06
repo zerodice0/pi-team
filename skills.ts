@@ -67,8 +67,8 @@ export function listedRoleSkills(required: string[], optional: string[], catalog
 
 // Skills a repository ships for its own work. pi loads .pi/skills and .agents/skills, but a member
 // lists only its role's named skills, and .omp/skills (omp's folder, which many repositories keep)
-// pi never loads. Every member gets these, found through skillPath so a project skill wins over a
-// general skill of the same name.
+// pi never loads. They are found through skillPath so a project skill wins over a general skill
+// of the same name.
 export interface RepoSkills { names: string[]; dirs: string[]; root?: string }
 export function repoSkills(root: string): RepoSkills {
   const dirs = repoSkillFolders.map(folder => join(root, folder)).filter(exists);
@@ -79,6 +79,18 @@ export function repoSkills(root: string): RepoSkills {
     return { names: [...new Set(skills.map(s => s.name))], dirs, root };
   } catch { return { names: [], dirs, root }; }
 }
+type SkillRole = { skills?: string[]; optionalSkills?: string[]; core?: string[] };
+export function repoSkillsForRole(repo: RepoSkills, roles: Record<string, SkillRole>, role: string): RepoSkills {
+  const assignments = (item?: SkillRole) => [...(item?.skills ?? []), ...(item?.optionalSkills ?? []), ...(item?.core ?? [])];
+  const assigned = new Set(Object.values(roles).flatMap(assignments));
+  const mine = new Set(assignments(roles[role]));
+  return { ...repo, names: repo.names.filter(name => mine.has(name) || !assigned.has(name)) };
+}
+export const isRepoSkill = (checkout: string, path: string) => repoSkillFolders.some(folder => inside(join(checkout, folder), path));
+export function scopedRepoSkill(repo: RepoSkills, allowed: RepoSkills, skill: Skill) {
+  return !repo.root || !isRepoSkill(repo.root, skill.filePath) || !repo.names.includes(skill.name) || allowed.names.includes(skill.name);
+}
+
 // A role's core skills are put into the member's prompt whole, so the member has them from its first
 // turn instead of choosing whether to read them. Names that cannot be found stay listed skills.
 export function coreSkills(names: string[], cwd?: string, catalog = roleSkillCatalog(cwd)) {
@@ -101,9 +113,13 @@ export const inside = (root: string, path: string) => { const rel = relative(roo
 // about 45k characters of system prompt on each turn). Give it these skills, or the orchestrator's
 // own `skills` list, plus any skills the repository itself ships. `skills: ["*"]` keeps them all.
 export const leadSkills = ['fluent-korean', 'herdr-agent-messenger', 'pi-subagents'];
-export function leadSkillArgs(wanted: string[] | undefined, worktree: string) {
+export function leadSkillArgs(wanted: string[] | undefined, worktree: string, roles?: Record<string, SkillRole>) {
   const names = wanted ?? leadSkills;
-  if (names.includes('*')) return [];
-  const chosen = skillCatalog(worktree, false).filter(s => names.includes(s.name) || inside(worktree, s.filePath));
+  const all = names.includes('*');
+  const repo = roles && repoSkills(worktree);
+  const scoped = repo && repoSkillsForRole(repo, roles, 'orchestrator');
+  if (all && (!repo || !scoped || repo.names.length === scoped.names.length)) return [];
+  const chosen = skillCatalog(worktree, false).filter(s =>
+    (!repo || !scoped || scopedRepoSkill(repo, scoped, s)) && (all || names.includes(s.name) || inside(worktree, s.filePath)));
   return ['--no-skills', ...[...new Set(chosen.map(s => dirname(s.filePath)))].flatMap(dir => ['--skill', dir])];
 }

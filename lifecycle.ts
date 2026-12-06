@@ -97,6 +97,7 @@ export const cacheRetention = () => shellLead || 'long';
 // long (device runs, long builds) can set long.
 export const memberCacheRetention = () => shellMember || 'short';
 export const attentionGuide = '- If a needs-attention notice only reports a long-running tool or no recent output, check status once if unsure; do not steer or tell the user unless the run is stuck or failed.';
+export const scoutGuide = '- For the same question, resume the earlier scout or pass its index instead of starting over. A different question or an independent review may start fresh.';
 
 // The lead works like main mode: small work itself, the rest to members. Each rule is one the lead
 // can check while working; a plain "delegate big work" let small jobs grow inside the lead (on
@@ -109,6 +110,7 @@ const balance = [
   '- Hand off midway: when work you started yourself has you reading more than 3-4 files, or fixing the same problem a third time, stop and brief a member with what you found so far (paths, findings, what failed).',
   '- Look at an image yourself only when you must judge it for the user, and not the same image twice.',
   '- For a follow-up on the same files, resume the member that did the previous round instead of starting a fresh one that has to reread everything: find its exact run id with subagent action "status" or "children.list" (a "Mission" id is not a run id), then call action "resume" with that id and a message. Start a fresh member only for a different role, when resume is rejected, or when the previous one has a very large context.',
+  scoutGuide,
   '- Call team_peers only when you need addresses, states or current steps.',
   '- Before telling the user what a member is doing, call team_peers and read its step: a long-running bash call may be a wait loop rather than a build or test.',
   attentionGuide,
@@ -208,7 +210,7 @@ export function refreshLeadPrompt(team: Team, presets: Presets) {
 function leadCommand(team: Team, presets: Presets, tail: string[]) {
   const orchestrator = presets[team.preset].orchestrator;
   const extra = orchestrator.extensions?.flatMap(path => ['--extension', path]) ?? [];
-  const skillArgs = leadSkillArgs(orchestrator.skills, team.worktree);
+  const skillArgs = leadSkillArgs(orchestrator.skills, team.worktree, presets[team.preset]);
   return ['env', `PI_TEAM_ID=${team.id}`, 'PI_TEAM_ROLE=lead', `PI_CACHE_RETENTION=${cacheRetention()}`, `PI_SUBAGENT_CACHE_RETENTION=${memberCacheRetention()}`, 'pi',
     '--append-system-prompt', leadPromptPath(team.id), ...skillArgs, ...extra, ...tail].map(quote).join(' ');
 }

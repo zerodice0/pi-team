@@ -6,8 +6,10 @@ import { commandStart, shellStatements, shellWords } from './shell.ts';
 import { classifyLeadBash, leadTeamPath, memberReportPath, type Coordination, type LeadBash } from './lead-bash.ts';
 import { isRevivalNotice } from './step.ts';
 import { getTeam, mkdir, namePattern, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
-import { presetCatalog, reportFilesRequired, type Presets } from './presets.ts';
+import { presetCatalog, reportFilesRequired, type Presets, type Role } from './presets.ts';
 import { mainTeamId } from './main-team.ts';
+import { inside, isRepoSkill } from './skills.ts';
+import { notifyCheckpoint, readCheckpointLimits, type CheckpointLimits, type CheckpointNotice } from './checkpoint.ts';
 
 // One record per participant session: which skills it was offered, read, or ran scripts from, and
 // what the run cost. Records outlive their teams (teams are archived), so role and skill choices can be
@@ -16,9 +18,10 @@ export const statsDir = join(root, 'stats');
 // partial: a read tool call with a limit or an offset past the first line, or a shell command that
 // does not print the file whole (wc, ls, grep, head, sed -n and the like).
 // docs: how many documents the skill's folder held besides SKILL.md when it was read.
-export interface SkillRead { name: string; turn: number; chars: number; partial?: boolean; docs?: number }
+export interface SkillRead { name: string; turn: number; chars: number; kind?: 'full' | 'partial'; partial?: boolean; docs?: number }
 // A document inside a skill's folder (references/…), which SKILL.md points to for part of the work.
-export interface SkillDoc { name: string; file: string; turn: number; partial?: boolean }
+export interface SkillDoc { name: string; file: string; turn: number; kind?: 'reference'; partial?: boolean }
+export type SkillSource = 'role' | 'optional' | 'repository' | 'instructions' | 'other';
 // One observation per distinct script named by an execution tool call, not proof of success.
 export interface SkillScript { name: string; file: string; turn: number }
 // Documents of a skill besides SKILL.md, as paths inside its folder.
@@ -39,6 +42,7 @@ export interface RunStat {
   v: 1; team: string; teamKind?: 'main' | 'worktree'; preset: string; repo: string; role: string; key: string; sessionId: string;
   task?: string; startedAt: number; endedAt: number; state: string; resumed: boolean; models: string[];
   turns: number; tokens: { input: number; cacheRead: number; cacheWrite: number; output: number }; cost: number; maxContext: number;
+  compactions?: number; lastOutputAt?: number; checkpoints?: CheckpointNotice[];
   // Tool calls by name, without skill reads. Older records lack it.
   tools?: Record<string, number>;
   watchBash?: number; // Shell calls that only inspect processes, time, or member notes, logs and artifacts.
@@ -48,7 +52,7 @@ export interface RunStat {
   // Distinct files successfully opened with read by a scout, relative to its checkout when possible.
   readPaths?: string[];
   // skip: the member's reason when it declared that no listed skill fits (skill_skip).
-  skills: { listed: string[]; listedChars: number; core?: string[]; extra?: string[]; read: SkillRead[]; skip?: string; docs?: SkillDoc[]; scripts?: SkillScript[] };
+  skills: { listed: string[]; listedChars: number; sources?: Record<string, SkillSource[]>; core?: string[]; extra?: string[]; read: SkillRead[]; skip?: string; docs?: SkillDoc[]; scripts?: SkillScript[] };
   // Members only: headings the lead's brief left out, and required content missing from the final report.
   brief?: { chars: number; missing: string[]; unchecked?: 'file reference' };
   // skills: listed skills the report's Checks section names, to compare with the reads on record.
@@ -188,6 +192,7 @@ export function listedSkills(prompt: string) {
     const resolved = home ? dir.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/)/, home) : dir;
     if (!skills.has(name)) skills.set(name, { name, dir: resolved });
   };
+  const instructed = new Set<string>();
   for (const instructions of prompt.matchAll(/<project_instructions\s+path="([^"]+)"\s*>([\s\S]*?)<\/project_instructions>/g)) {
     if (!/^(?:AGENTS(?:\.override)?|CLAUDE)\.md$/i.test(basename(instructions[1]))) continue;
     // Quoted paths can contain spaces. Unquoted paths end at whitespace or markdown punctuation.
@@ -195,7 +200,9 @@ export function listedSkills(prompt: string) {
     for (const path of instructions[2].matchAll(paths)) {
       const dir = dirname(path[1] ?? path[2] ?? path[3] ?? path[4]);
       const name = [...skills.values()].find(s => basename(s.dir) === basename(dir))?.name ?? basename(dir);
-      add(name, dir);
+      const skillDir = isAbsolute(dir) || /^(?:~|\$HOME|\$\{HOME\})(?=\/)/.test(dir) ? dir : resolve(dirname(instructions[1]), dir);
+      instructed.add(name);
+      add(name, skillDir);
     }
   }
   const core: string[] = [];
@@ -203,11 +210,21 @@ export function listedSkills(prompt: string) {
     core.push(m[1]);
     add(m[1], m[2]);
   }
-  return { chars: block.length, skills: [...skills.values()], core };
+  return { chars: block.length, skills: [...skills.values()], core, instructed };
 }
-function recordListedSkills(stat: RunStat, prompt: string) {
+export function recordListedSkills(stat: RunStat, prompt: string, checkout: string, role?: Pick<Role, 'skills' | 'core' | 'optionalSkills'>) {
   const found = listedSkills(prompt);
   stat.skills.listed = [...new Set([...stat.skills.listed, ...found.skills.map(s => s.name)])];
+  for (const { name, dir } of found.skills) {
+    const sources: SkillSource[] = [];
+    if (role?.skills?.includes(name) || role?.core?.includes(name) || found.core.includes(name)) sources.push('role');
+    else if (role?.optionalSkills?.includes(name)) sources.push('optional');
+    if (isRepoSkill(checkout, dir)) sources.push('repository');
+    if (found.instructed.has(name)) sources.push('instructions');
+    if (!sources.length) sources.push('other');
+    const previous = stat.skills.sources && Object.hasOwn(stat.skills.sources, name) ? stat.skills.sources[name] : [];
+    (stat.skills.sources ??= Object.create(null))[name] = [...new Set([...previous, ...sources])];
+  }
   stat.skills.listedChars = Math.max(stat.skills.listedChars, found.chars);
   if (found.core.length) stat.skills.core = [...new Set([...(stat.skills.core ?? []), ...found.core])];
   if (stat.skills.extra) stat.skills.extra = stat.skills.extra.filter(name => !stat.skills.listed.includes(name));
@@ -345,8 +362,9 @@ export const skillAccess = (tool: string, args: unknown, listed: { name: string;
     if (folder) add(listed.find(s => basename(s.dir) === folder)?.name ?? folder, m[0]);
   }
   // Documents are matched by a listed skill's folder name, so a relative path after `cd skills` counts.
-  for (const s of listed) for (const m of text.matchAll(new RegExp(`(?:^|[\\s/"'\`=])${escape(basename(s.dir))}/([\\w./-]+\\.md)`, 'g'))) {
-    if (basename(m[1]) === 'SKILL.md') continue;
+  // Markdown can be anywhere in the skill; files under references need not be Markdown.
+  for (const s of listed) for (const m of text.matchAll(new RegExp(`(?:^|[\\s/"'\`=])${escape(basename(s.dir))}/(references/[\\w./-]+|[\\w./-]+\\.md)(?=$|[^\\w./-])`, 'g'))) {
+    if (basename(m[1]) === 'SKILL.md' || m[1].endsWith('/') || m[1].split('/').includes('..')) continue;
     docs.set(`${s.name}/${m[1]}`, { name: s.name, file: m[1], partial: partial(`${basename(s.dir)}/${m[1]}`) });
   }
   return { skills: [...skills].map(([name, v]) => ({ name, partial: v.partial, dir: v.dir })), docs: [...docs.values()] };
@@ -370,10 +388,10 @@ const recordAccess = (stat: RunStat, access: Access, turn: number, chars: number
   const share = Math.round(chars / Math.max(1, access.skills.length + access.docs.length));
   for (const r of access.skills) {
     const docs = r.dir ? skillDocs(r.dir).length : 0;
-    stat.skills.read.push({ name: r.name, turn, chars: share, ...(r.partial ? { partial: true } : {}), ...(docs ? { docs } : {}) });
+    stat.skills.read.push({ name: r.name, turn, chars: share, kind: r.partial ? 'partial' : 'full', ...(r.partial ? { partial: true } : {}), ...(docs ? { docs } : {}) });
     extra(r.name);
   }
-  if (access.docs.length) stat.skills.docs = [...(stat.skills.docs ?? []), ...access.docs.map(d => ({ name: d.name, file: d.file, turn, ...(d.partial ? { partial: true } : {}) }))];
+  if (access.docs.length) stat.skills.docs = [...(stat.skills.docs ?? []), ...access.docs.map(d => ({ name: d.name, file: d.file, turn, kind: 'reference' as const, ...(d.partial ? { partial: true } : {}) }))];
 };
 // Work a lead should hand to members: built-in tools that read, search, run or edit. Team, subagent,
 // mailbox and lesson tools are coordination; reading a SKILL.md is how a skill is used.
@@ -456,8 +474,11 @@ const textOf = (result: unknown) => {
   return Array.isArray(content) ? content.reduce((n, c) => n + (c.type === 'text' ? c.text?.length ?? 0 : 0), 0) : 0;
 };
 
-export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | undefined, filesRequired = (_role: string) => true) {
+export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | undefined, filesRequired = (_role: string) => true,
+  options: { checkpoints?: boolean; role?: (role: string) => Role | undefined } = {}) {
   let stat: RunStat | undefined;
+  let limits: CheckpointLimits | false = false;
+  let lastFailedNoticeAt = -Infinity;
   let listed: { name: string; dir: string }[] = [];
   const pending = new Map<string, ToolSample>();
   const timedChecks = new Map<string, unknown>();
@@ -470,6 +491,22 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     if (stat.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed, filesRequired(p.role));
     try { mkdir(statsDir); writeJson(file()!, stat); } catch { /* statistics never block the team */ }
   };
+  // Use the same child events that keep the member row live on the board. The parent's
+  // pi-subagents status projection has no cost or compactions and is only read for display.
+  const checkpoint = () => {
+    const p = row();
+    if (!stat || !limits || p?.state !== 'working') return;
+    const now = Date.now();
+    if (now < lastFailedNoticeAt + 60_000) return; // Do not hammer an offline or full mailbox.
+    try {
+      const notice = notifyCheckpoint({ team: team.id, key: p.key }, p.role,
+        { cost: stat.cost, turns: stat.turns, compactions: stat.compactions ?? 0, lastOutputAt: stat.lastOutputAt },
+        limits, stat.checkpoints?.at(-1)?.level, now);
+      if (!notice) return;
+      (stat.checkpoints ??= []).push(notice);
+      save();
+    } catch { lastFailedNoticeAt = now; } // A notice must never block an active member.
+  };
   pi.on('session_start', (_e, ctx) => {
     const p = row();
     if (!p) return;
@@ -481,11 +518,19 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     // A resumed member reopens its session: keep counting on the same record.
     const previous = readJson<RunStat>(file()!);
     stat = previous ? { ...previous, teamKind: blank.teamKind, resumed: true } : blank;
+    stat.compactions = ctx.sessionManager.getEntries().filter(e => e.type === 'compaction').length;
     if (isRevivalNotice(stat.task)) { delete stat.brief; delete stat.task; }
+    limits = false;
+    lastFailedNoticeAt = -Infinity;
+    if (options.checkpoints) try { limits = readCheckpointLimits(); }
+    catch (e) {
+      const warning = `pi-team: checkpoints disabled: ${e instanceof Error ? e.message : String(e)}.`;
+      if (ctx.hasUI) ctx.ui.notify(warning, 'warning'); else process.stderr.write(`${warning}\n`);
+    }
   });
   pi.on('before_agent_start', event => {
     if (!stat) return;
-    listed = recordListedSkills(stat, event.systemPrompt);
+    listed = recordListedSkills(stat, event.systemPrompt, team.worktree, options.role?.(stat.role));
     if (event.messageType === 'user') recordBrief(stat, event.prompt);
   });
   pi.on('turn_end', event => {
@@ -499,6 +544,23 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     stat.cost += u.cost?.total ?? 0;
     stat.maxContext = Math.max(stat.maxContext, (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0));
     if (m.provider !== 'team' && !stat.models.includes(`${m.provider}/${m.model}`)) stat.models.push(`${m.provider}/${m.model}`);
+    checkpoint();
+  });
+  pi.on('session_compact', () => {
+    if (!stat) return;
+    stat.compactions = (stat.compactions ?? 0) + 1;
+    checkpoint();
+  });
+  if (options.checkpoints) pi.on('tool_result', (e, ctx) => {
+    if (!stat || e.isError) return;
+    const path = e.input.path ?? e.input.filePath ?? e.input.saveDir;
+    const artifacts = join(team.worktree, 'artifacts');
+    const artifact = ['write', 'edit', 'codex_generate_image'].includes(e.toolName) && typeof path === 'string' &&
+      (inside(artifacts, resolve(ctx.cwd, path)) || e.toolName === 'codex_generate_image' && resolve(ctx.cwd, path) === artifacts);
+    const report = (e.toolName === 'contact_supervisor' && e.input.reason === 'progress_update') ||
+      (e.toolName === 'team_send' && (e.input.to === 'lead' || e.input.to === `lead@${team.id}`) &&
+        e.content.some(c => c.type === 'text' && /"state":"sent"/.test(c.text)));
+    if (artifact || report) stat.lastOutputAt = Date.now();
   });
   pi.on('tool_execution_start', (e, ctx) => {
     if (stat) {
@@ -633,7 +695,7 @@ function reportPreset(team: Team, dir: string): Presets {
     return cwd ? presetCatalog(cwd).presets : {};
   } catch { return {}; }
 }
-function fromSession(team: Team, p: Participant, filesRequired: boolean): RunStat | undefined {
+function fromSession(team: Team, p: Participant, filesRequired: boolean, role?: Role): RunStat | undefined {
   if (!p.sessionFile || !existsSync(p.sessionFile)) return;
   const stat: RunStat = { v: 1, team: team.id, teamKind: team.kind ?? 'worktree', preset: team.preset, repo: basename(team.repo), role: p.role, key: p.key, sessionId: p.sessionId,
     startedAt: p.startedAt ?? p.at, endedAt: p.at, state: p.state, resumed: false, models: [], turns: 0,
@@ -644,11 +706,12 @@ function fromSession(team: Team, p: Participant, filesRequired: boolean): RunSta
     if (!line) continue;
     let e: any;
     try { e = JSON.parse(line); } catch { continue; }
+    if (e.type === 'compaction') stat.compactions = (stat.compactions ?? 0) + 1;
     if (e.type !== 'message') continue;
     const m = e.message;
     if (m.role === 'system') {
       const prompt = typeof m.content === 'string' && m.content ? m.content : Object.values(m.sections ?? {}).join('\n');
-      listed = recordListedSkills(stat, prompt);
+      listed = recordListedSkills(stat, prompt, team.worktree, role);
     } else if (m.role === 'user') {
       const text = typeof m.content === 'string' ? m.content : (m.content ?? []).map((c: any) => c.text ?? '').join('\n');
       recordBrief(stat, text);
@@ -706,7 +769,8 @@ export function backfillStats(dry = false) {
       if (team.kind === 'main' && p.role === 'orchestrator') continue;
       const file = join(statsDir, `${team.id}-${p.key}-${p.sessionId.slice(0, 13)}.json`);
       if (existsSync(file)) { kept++; continue; }
-      const stat = fromSession(team, p, reportFilesRequired(p.role, presets[team.preset]?.[p.role]));
+      const role = presets[team.preset]?.[p.role];
+      const stat = fromSession(team, p, reportFilesRequired(p.role, role), role);
       if (!stat) continue;
       out.push(`${team.id} ${p.key}: ${stat.turns} turns, listed ${stat.skills.listed.length}, read ${[...new Set(stat.skills.read.map(r => r.name))].join(', ') || 'none'}`);
       if (!dry) { mkdir(statsDir); writeJson(file, stat); }
@@ -731,6 +795,28 @@ function knownReportPreset(teamId: string, teamsDir: string): Presets {
 
 // A retrospective draft for one team, computed from its run records and compared with the same
 // roles in other teams. It costs no model tokens; the lead decides what, if anything, becomes a lesson.
+export function memberRunSignals(runs: RunStat[]) {
+  const members = runs.filter(r => r.role !== 'orchestrator');
+  const presented = new Map<string, Set<string>>();
+  const read = new Set<string>();
+  const notes: string[] = [];
+  for (const r of members) {
+    for (const [name, sources] of Object.entries(r.skills?.sources ?? {})) {
+      if (!sources.includes('repository')) continue;
+      const sessions = presented.get(name) ?? new Set<string>();
+      sessions.add(r.sessionId);
+      presented.set(name, sessions);
+    }
+    for (const name of [...(r.skills?.core ?? []), ...(r.skills?.read ?? []).map(x => x.name), ...(r.skills?.docs ?? []).map(x => x.name)]) read.add(name);
+    const checkpoints = r.checkpoints ?? [];
+    if (checkpoints.length) notes.push(`${r.key} (${r.role}) sent ${checkpoints.length} checkpoint notice${checkpoints.length === 1 ? '' : 's'}: ${checkpoints.map(n => `level ${n.level} at $${n.cost.toFixed(2)}, ${n.turns} turns, ${n.compactions} compactions`).join('; ')}.`);
+  }
+  for (const [name, sessions] of presented) {
+    if (sessions.size >= 5 && !read.has(name)) notes.push(`Repository skill ${name} was listed to ${sessions.size} members and never read: consider assigning it to the roles that need it in .pi/teams/presets.json.`);
+  }
+  return notes;
+}
+
 export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
   const runs = all.filter(s => s.team === teamId && !legacyMainLead(s));
   if (!runs.length) return { text: `No run records for team ${teamId}.`, hasSignals: false };
@@ -777,7 +863,7 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
     ].filter(Boolean);
     lines.push(`- ${r.key} (${r.role}, ${r.state}${r.resumed ? ', resumed' : ''}): ${r.turns} turns, max context ${k(r.maxContext)}, $${r.cost.toFixed(2)}; skills read ${read.join(', ') || 'none'}${r.skills.docs?.length ? ` and ${new Set(r.skills.docs.filter(d => !d.partial).map(d => `${d.name}/${d.file}`)).size} of their documents` : ''}${scripts ? `; scripts run: ${scripts}` : ''}${unused ? `; ${unused} listed never used` : ''}${flags.length ? `; ${flags.join('; ')}` : ''}`);
   }
-  const notes: string[] = [];
+  const notes = memberRunSignals(runs);
   const roles = [...new Set(runs.map(r => r.role))];
   for (const role of roles) {
     const mine = runs.filter(r => r.role === role);
