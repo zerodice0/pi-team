@@ -7,8 +7,9 @@ import { promisify } from 'node:util';
 import { Type } from 'typebox';
 import { checkedAnswers, preparePage, renderDecisionPage, type Answers } from './decision-page.ts';
 import { ensureDecisionServer } from './decision-server.ts';
-import { decisionConfig, expireDecision, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
-import { locked, mainConfigPath, readJson, root } from './registry.ts';
+import { createDecisionSetup, type TailscaleRunner } from './decision-setup.ts';
+import { expireDecision, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
+import { locked, root } from './registry.ts';
 
 export const decideTool = 'team_decide';
 export const decisionMessage = 'pi-team-decision-answers';
@@ -86,7 +87,8 @@ interface DecisionSessionOptions {
   changed(link?: DecisionLink, restoring?: boolean): void;
   defaultActive?: boolean;
   storage?: string;
-  config?: () => unknown;
+  configPath?: string;
+  runTailscale?: TailscaleRunner;
   interval?: number;
   ensureServer?: typeof ensureDecisionServer;
 }
@@ -94,7 +96,7 @@ interface DecisionSessionOptions {
 export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessionOptions) {
   const dir = options.storage ?? storage;
   const ensureServer = options.ensureServer ?? ensureDecisionServer;
-  const config = () => decisionConfig(options.config ? options.config() : readJson<{ decisionPages?: unknown }>(mainConfigPath)?.decisionPages);
+  const { config, setup } = createDecisionSetup(options.configPath, options.runTailscale);
   let active: { ctx: ExtensionContext; signal: AbortSignal; stop: () => void } | undefined;
   let timer: NodeJS.Timeout | undefined;
   let publishing = false;
@@ -198,14 +200,21 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
         return { details: { slug: existing.slug }, content: [{ type: 'text', text: 'Decision page cancelled.' }] };
       }
       if (existing) throw new Error('This session already has a decision page. If it is no longer needed, call team_decide with action: cancel before publishing again.');
-      const transport = config();
       const { page, assets } = preparePage(input, ctx.cwd);
       const slug = makeSlug();
       const stage = publicDir(dir, slug);
-      const published = Date.now();
+      const signal = _signal ? AbortSignal.any([run.signal, _signal]) : run.signal;
+      const verifySession = () => {
+        if (!live(run, owner) || signal.aborted) throw new Error('Session stopped before publication completed.');
+      };
       publishing = true;
       let committed: Pending | undefined;
       try {
+        try { await setup(ctx, signal); }
+        catch (e) { notify(ctx, `Decision page access setup: ${String(e)}`, 'warning'); }
+        verifySession();
+        const transport = config();
+        const published = Date.now();
         mkdir(stage);
         for (const [name, source] of assets) copyFileSync(source, join(stage, name));
         writeFileSync(join(stage, 'index.html'), renderDecisionPage(page, formName(slug)), { mode: 0o600 });
@@ -213,14 +222,10 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
         let ready: Pending;
         if (external(transport)) {
           // A publisher controls where its output goes; do not let it keep running past session shutdown.
-          const signal = _signal ? AbortSignal.any([run.signal, _signal]) : run.signal;
           ready = { ...pg, ...await publishExternal(transport, slug, stage, signal) };
         } else {
           ready = { ...pg, url: `${serverBase(transport)}/${slug}/`, transport: { builtIn: transport } };
         }
-        const verifySession = () => {
-          if (!live(run, owner) || _signal?.aborted) throw new Error('Session stopped before publication completed.');
-        };
         verifySession();
         locked(`${indexFor(dir, owner)}.lock`, () => {
           if (pendingFor(owner, dir)) throw new Error('This session already has a decision page.');
@@ -242,12 +247,19 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
       } finally { publishing = false; }
     },
   });
-  pi.registerCommand('team-decision', { description: 'Show, cancel, or re-publish this session’s decision page', async handler(input, ctx) {
+  pi.registerCommand('team-decision', { description: 'Show, cancel, re-publish, or configure access to decision pages', async handler(input, ctx) {
     try {
       const owner = options.owner(ctx), run = active;
+      const action = input.trim();
+      if (action === 'setup') {
+        if (!run || !owner) return notify(ctx, 'Decision page setup requires an active main session or team lead.', 'warning');
+        if (!ctx.hasUI) return notify(ctx, 'Decision page setup requires an interactive UI.', 'warning');
+        if (publishing) return notify(ctx, 'The decision page is being published. Try again when it finishes.', 'warning');
+        return await setup(ctx, run.signal, true);
+      }
       const pg = owner && pendingFor(owner, dir);
       if (!pg || !run || !owner) return notify(ctx, 'No pending decision page.');
-      switch (input.trim()) {
+      switch (action) {
         case '': case 'status': return notify(ctx, `${pg.page.title}: ${pg.url}`);
         case 'cancel':
           if (publishing) return notify(ctx, 'The decision page is being published. Try again when it finishes.', 'warning');
@@ -270,7 +282,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
             return notify(ctx, `Decision page: ${pg.url}`);
           } finally { publishing = false; }
         }
-        default: return notify(ctx, 'Use /team-decision [status|cancel|republish].', 'warning');
+        default: return notify(ctx, 'Use /team-decision [status|cancel|republish|setup].', 'warning');
       }
     } catch (e) { notify(ctx, `pi-team decision page: ${String(e)}`, 'warning'); }
   } });

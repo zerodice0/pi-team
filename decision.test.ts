@@ -14,6 +14,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { decideTool, decisionMessage, registerDecisionSession, type DecisionLink } from './decision.ts';
 import { checkedAnswers, preparePage, renderDecisionPage } from './decision-page.ts';
 import { decisionServer } from './decision-server.ts';
+import type { TailscaleRunner } from './decision-setup.ts';
 import { mainHerdrState } from './herdr-status.ts';
 import { decisionConfig, decisionLifetime, decisionLockPort, defaultDecisionPort, formName, makeSlug, mkdir, pageDir, pageSlugs, publicDir, readOutcome, readPage, retired, saveOutcome, savePage, type Owner, type Pending } from './decision-store.ts';
 
@@ -126,7 +127,8 @@ test('server handles form POST, unknown and finished slugs, size limits, media, 
   writeFileSync(join(dir, 'frame.png'), png);
   writeFileSync(join(dir, 'sample.mp4'), 'abcdef');
   const { page } = preparePage(sample([{ path: 'frame.png', caption: 'Frame' }, { path: 'sample.mp4', caption: 'Video' }, { path: 'frame.png', caption: 'Symlink test' }]), dir);
-  const cfg = { bind: loopback, port: defaultDecisionPort, publicUrl: 'https://decisions.example.com/review' };
+  const localConfig = { bind: loopback, port: defaultDecisionPort };
+  const cfg = { ...localConfig, publicUrl: 'https://decisions.example.com/review' };
   const base = `/review/${slug}/`;
   const folder = publicDir(dir, slug);
   mkdir(folder);
@@ -136,7 +138,10 @@ test('server handles form POST, unknown and finished slugs, size limits, media, 
   writeFileSync(join(folder, 'media-4.png'), 'not in manifest');
   symlinkSync(join(pageDir(dir, slug), 'page.json'), join(folder, 'media-3.png'));
   savePage(dir, { slug, owner: 'lead:example', page, published: Date.now(), url: `${cfg.publicUrl}/${slug}/`, transport: { builtIn: cfg } });
-  const server = decisionServer(dir, cfg, 240, 20);
+  const localSlug = makeSlug();
+  savePage(dir, { slug: localSlug, owner: 'main:local', page, published: Date.now(), url: `http://${loopback}:${localConfig.port}/${localSlug}/`, transport: { builtIn: localConfig } });
+  // A server started for a local page must also accept later pages using a configured public URL.
+  const server = decisionServer(dir, localConfig, 240, 20);
   t.after(() => { server.close(); server.closeAllConnections(); });
   const port = await listen(server);
   const get = (path: string, headers?: Record<string, string>) => raw(port, path, { headers });
@@ -156,6 +161,9 @@ test('server handles form POST, unknown and finished slugs, size limits, media, 
   for (const path of ['../page.json', '%2e%2e%2fpage.json', '%2e%2e/page.json', '/page.json', 'page.json', 'media-3.png', 'media-4.png']) assert.equal((await get(base + path)).status, 404, path);
   assert.equal((await post(form(slug), {}, `/review/${makeSlug()}/answers`)).status, 404);
   assert.equal((await post(form(slug), { origin: 'https://other.example.com' })).status, 403);
+  assert.equal((await post(form(localSlug), {}, `/review/${localSlug}/answers`)).status, 404);
+  assert.equal((await post(form(localSlug), {}, `/${localSlug}/answers`)).status, 403);
+  assert.equal((await post(form(localSlug), { origin: `http://${loopback}:${localConfig.port}` }, `/${localSlug}/answers`)).status, 200);
   assert.equal((await post(form(slug), { 'content-type': 'application/json' })).status, 415);
   assert.equal((await post(form(slug, `&extra=${'x'.repeat(32769)}`))).status, 413);
   const chunked = await raw(port, `${base}answers`, { method: 'POST', headers: { origin: 'https://decisions.example.com', 'content-type': 'application/x-www-form-urlencoded', 'transfer-encoding': 'chunked' }, body: 'x'.repeat(32769) });
@@ -247,7 +255,15 @@ test('an embedded runtime without a Node CLI falls back to a server that does no
   await assert.rejects(raw(port, '/'), { code: 'ECONNREFUSED' });
 });
 
-function session(dir: string, owner: Owner, config: NonNullable<Parameters<typeof registerDecisionSession>[1]['config']>, ensureServer?: Parameters<typeof registerDecisionSession>[1]['ensureServer']) {
+function session(dir: string, owner: Owner, config: () => unknown, ensureServer?: Parameters<typeof registerDecisionSession>[1]['ensureServer'], access?: {
+  hasUI?: boolean;
+  run: TailscaleRunner;
+  select?: (title: string, options: string[]) => Promise<string | undefined>;
+  confirm?: (title: string, message: string) => Promise<boolean>;
+}) {
+  const configPath = join(dir, 'main.json');
+  const initial = config();
+  if (initial !== undefined) writeFileSync(configPath, JSON.stringify({ decisionPages: initial }));
   type Message = { customType: string; content: string; details: { slug: string } };
   type Tool = { execute(id: string, input: unknown, signal: undefined, update: undefined, context: unknown): Promise<{ details: { slug: string; url: string }; content: { text: string }[] }> };
   let tool: Tool | undefined;
@@ -259,7 +275,11 @@ function session(dir: string, owner: Owner, config: NonNullable<Parameters<typeo
   const transitions: (DecisionLink | undefined)[] = [];
   const blocked: { active: boolean; label?: string }[] = [];
   let idle = true;
-  const ctx = { cwd: dir, isIdle: () => idle, hasUI: true, ui: { notify: (message: string) => notices.push(message) }, sessionManager: { getEntries: () => entries } };
+  const ctx = { cwd: dir, isIdle: () => idle, hasUI: access?.hasUI ?? true, ui: {
+    notify: (message: string) => notices.push(message),
+    select: access?.select ?? (() => assert.fail('Unexpected decision-page setup dialog')),
+    confirm: access?.confirm ?? (() => assert.fail('Unexpected Serve removal dialog')),
+  }, sessionManager: { getEntries: () => entries } };
   const pi = {
     events: { emit: (name: string, value: (typeof blocked)[number]) => { if (name === 'herdr:blocked') blocked.push(value); } },
     on: (name: string, callback: (_event: unknown, ctx: unknown) => void) => hooks.set(name, callback),
@@ -273,7 +293,8 @@ function session(dir: string, owner: Owner, config: NonNullable<Parameters<typeo
   };
   const api = pi as unknown as ExtensionAPI;
   const herdr = mainHerdrState(api, () => {});
-  const runtime = registerDecisionSession(api, { storage: dir, owner: () => owner, config,
+  const runtime = registerDecisionSession(api, { storage: dir, owner: () => owner, configPath,
+    runTailscale: access?.run ?? (async () => { throw new Error('tailscale is not installed in this test'); }),
     interval: 25, ensureServer, changed: link => {
       transitions.push(link);
       herdr(link && { phase: 'needs-you', question: { summary: link.title, options: [], url: link.url } });
@@ -281,6 +302,201 @@ function session(dir: string, owner: Owner, config: NonNullable<Parameters<typeo
   return { start: () => hooks.get('session_start')?.({}, ctx), stop: () => hooks.get('session_shutdown')?.({}, ctx), sent, transitions, blocked, notices, refresh: runtime.refresh,
     idle: (v: boolean) => { idle = v; }, publish: (input: unknown) => tool!.execute('call', input, undefined, undefined, ctx), command: (text: string) => runCommand!(text, ctx) };
 }
+
+const accessHost = 'device.example.ts.net';
+const accessPort = 8443;
+const accessOrigin = `https://${accessHost}:${accessPort}`;
+const accessTarget = `http://${loopback}:${accessPort}`;
+const configFile = (dir: string) => join(dir, 'main.json');
+const accessFile = (dir: string) => join(dir, 'decision-access.json');
+const savedJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
+const tailnet = 'Open on my tailnet with Tailscale (tailnet only)';
+const local = 'This machine only';
+const later = 'Ask me later';
+const accessTitle = 'Open pi-team decision pages on other devices?';
+const detector = ['status', '--json', '--peers=false'];
+const inspect = ['serve', 'status', '--json'];
+const addRule = ['serve', '--bg', `--https=${accessPort}`, accessTarget];
+const removeRule = ['serve', `--https=${accessPort}`, '--set-path=/', 'off'];
+function fakeTailscale(settings: { missing?: boolean; loggedOut?: boolean; failure?: boolean; unconfirmed?: boolean; partial?: boolean } = {}) {
+  const calls: string[][] = [];
+  const rule = { TCP: { [accessPort]: { HTTPS: true } }, Web: { [`${accessHost}:${accessPort}`]: { Handlers: { '/': { Proxy: accessTarget } } } } };
+  let status: object | null = null;
+  const run: TailscaleRunner = async args => {
+    calls.push(args);
+    switch (JSON.stringify(args)) {
+      case JSON.stringify(detector):
+        if (settings.missing) throw Object.assign(new Error('tailscale not found'), { code: 'ENOENT' });
+        return JSON.stringify(settings.loggedOut ? { BackendState: 'NeedsLogin' } : { BackendState: 'Running', Self: { DNSName: `${accessHost}.` } });
+      case JSON.stringify(inspect): return JSON.stringify(status);
+      case JSON.stringify(addRule):
+        if (settings.failure) throw new Error('operator permission denied');
+        if (!settings.unconfirmed) status = rule;
+        if (settings.partial) throw new Error('CLI timed out after applying the rule');
+        return '';
+      case JSON.stringify(removeRule): status = null; return '';
+      default: return assert.fail(`Unexpected Tailscale command: ${args.join(' ')}`);
+    }
+  };
+  return { run, calls, rule, setStatus: (value: object | null) => { status = value; } };
+}
+
+function accessSession(t: TestContext, dir: string, access: NonNullable<Parameters<typeof session>[4]>, owner: Owner = 'main:access', ensure = async () => {}) {
+  const waiting = session(dir, owner, () => undefined, ensure, access);
+  waiting.start();
+  t.after(() => waiting.stop());
+  return waiting;
+}
+
+test('publishing waits for Tailscale consent, verifies Serve and merges publicUrl into main.json', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const main = { preset: 'sample', arbitrary: { keep: true }, decisionPages: { bind: loopback, port: accessPort } };
+  writeFileSync(configFile(dir), JSON.stringify(main));
+  let selected = false;
+  const waiting = accessSession(t, dir, { run: fake.run, select: async (title, choices) => {
+    assert.equal(title, accessTitle);
+    assert.deepEqual(choices, [tailnet, local, later]);
+    assert.deepEqual(fake.calls, [detector]);
+    assert.deepEqual(pageSlugs(dir), []);
+    selected = true;
+    return tailnet;
+  } }, 'main:access', async () => { assert.ok(selected); });
+  const { details } = await waiting.publish(sample());
+  assert.equal(details.url, `${accessOrigin}/${details.slug}/`);
+  assert.deepEqual(fake.calls, [detector, detector, inspect, addRule, inspect]);
+  assert.deepEqual(savedJson(configFile(dir)), { ...main, decisionPages: { ...main.decisionPages, publicUrl: accessOrigin } });
+  assert.deepEqual(savedJson(accessFile(dir)), { answer: 'tailscale', rule: { host: accessHost, port: accessPort } });
+});
+
+for (const absent of ['missing', 'loggedOut'] as const) test(`Tailscale ${absent} shows the proxy note once across sessions`, async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale({ [absent]: true });
+  const first = accessSession(t, dir, { run: fake.run });
+  assert.match((await first.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:/);
+  assert.match(first.notices.join('\n'), /decisionPages.publicUrl.*proxy or tunnel/);
+  first.stop();
+  const next = accessSession(t, dir, { run: fake.run }, 'lead:access');
+  await next.publish(sample());
+  assert.deepEqual(fake.calls, [detector]);
+  assert.deepEqual(next.notices, []);
+  assert.deepEqual(savedJson(accessFile(dir)), { answer: 'unavailable' });
+  assert.equal(existsSync(configFile(dir)), false);
+});
+
+test('ask later retries on the next publish, local is remembered, and setup reopens the question', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const answers = [later, local, later, local];
+  const select = async () => answers.shift();
+  const first = accessSession(t, dir, { run: fake.run, select });
+  await first.publish(sample());
+  assert.deepEqual(savedJson(accessFile(dir)), {});
+  await first.command('cancel');
+  await first.publish(sample());
+  assert.deepEqual(savedJson(accessFile(dir)), { answer: 'local' });
+  first.stop();
+  const next = accessSession(t, dir, { run: fake.run, select }, 'lead:access');
+  await next.publish(sample());
+  assert.equal(answers.length, 2);
+  await next.command('cancel');
+  await next.command('setup');
+  assert.deepEqual(savedJson(accessFile(dir)), {});
+  await next.publish(sample());
+  assert.deepEqual(answers, []);
+  assert.deepEqual(fake.calls, [detector, detector, detector, detector]);
+});
+
+for (const failure of ['failure', 'unconfirmed', 'partial'] as const) test(`Tailscale ${failure} keeps the page local and shows exact manual setup`, async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale({ [failure]: true });
+  writeFileSync(configFile(dir), JSON.stringify({ decisionPages: { port: accessPort } }));
+  const waiting = accessSession(t, dir, { run: fake.run, select: async () => tailnet });
+  assert.match((await waiting.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:8443\//);
+  assert.deepEqual(savedJson(configFile(dir)), { decisionPages: { port: accessPort } });
+  assert.ok(waiting.notices.some(note => note.includes(`tailscale ${addRule.join(' ')}`) && note.includes(`"publicUrl": "${accessOrigin}"`)));
+  const reason = { failure: 'operator permission denied', unconfirmed: 'did not confirm', partial: 'CLI timed out' }[failure];
+  assert.ok(waiting.notices.some(note => note.includes(reason)));
+  assert.equal(fake.calls.some(call => call.includes('off')), failure === 'partial');
+  await waiting.command('cancel');
+  const total = fake.calls.length;
+  await waiting.publish(sample());
+  assert.equal(fake.calls.length, total, 'retry must be explicitly requested after a failed setup');
+});
+
+test('concurrent sessions do not open duplicate access prompts', { timeout: 2500 }, async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const opened = Promise.withResolvers<void>();
+  const choice = Promise.withResolvers<string>();
+  const first = accessSession(t, dir, { run: fake.run, select: async () => { opened.resolve(); return choice.promise; } });
+  const other = accessSession(t, dir, { run: fake.run }, 'lead:access');
+  const publishing = first.publish(sample());
+  try {
+    await opened.promise;
+    assert.match((await other.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:/);
+    assert.deepEqual(fake.calls, [detector]);
+  } finally { choice.resolve(local); await publishing; }
+  assert.deepEqual(savedJson(accessFile(dir)), { answer: 'local' });
+});
+
+test('headless and configured proxy publications do not probe for Tailscale or remember an answer', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const first = accessSession(t, dir, { run: fake.run, hasUI: false });
+  assert.match((await first.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:/);
+  assert.equal(existsSync(accessFile(dir)), false);
+  writeFileSync(configFile(dir), JSON.stringify({ decisionPages: { publicUrl: 'https://decisions.example.com/review' } }));
+  const next = accessSession(t, dir, { run: fake.run }, 'lead:access');
+  assert.match((await next.publish(sample())).details.url, /^https:\/\/decisions\.example\.com\/review\//);
+  assert.deepEqual(fake.calls, []);
+  assert.equal(existsSync(accessFile(dir)), false);
+});
+
+test('setup switches links to local and removes only the confirmed rule pi-team added', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const main = { unrelated: 'keep', decisionPages: { port: accessPort } };
+  writeFileSync(configFile(dir), JSON.stringify(main));
+  let agreed = false;
+  let remove = false;
+  const waiting = accessSession(t, dir, { run: fake.run, select: async (_title, choices) => {
+    if (!agreed) { agreed = true; return tailnet; }
+    assert.ok(choices.includes(local));
+    return local;
+  }, confirm: async (title, message) => {
+    assert.equal(title, 'Remove the Tailscale Serve rule added by pi-team?');
+    assert.equal(message, `Stop forwarding ${accessHost}:${accessPort} to ${accessTarget}.`);
+    return remove;
+  } });
+  await waiting.command('setup');
+  await waiting.command('setup');
+  assert.deepEqual(savedJson(configFile(dir)), main);
+  assert.ok(!fake.calls.some(call => call.includes('off')));
+  assert.ok(waiting.notices.at(-1)?.includes('left in place'));
+  // An explicit setup may also clean up a retained rule without re-enabling it first.
+  remove = true;
+  await waiting.command('setup');
+  assert.deepEqual(fake.calls.slice(-4), [detector, inspect, removeRule, inspect]);
+  assert.deepEqual(savedJson(configFile(dir)), main);
+  assert.deepEqual(savedJson(accessFile(dir)), { answer: 'local' });
+  assert.match((await waiting.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:8443\//);
+});
+
+test('setup never overwrites existing Serve or Funnel rules or removes an unowned rule', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  fake.setStatus({ ...fake.rule, AllowFunnel: { [`${accessHost}:${accessPort}`]: true } });
+  writeFileSync(configFile(dir), JSON.stringify({ decisionPages: { port: accessPort } }));
+  const waiting = accessSession(t, dir, { run: fake.run, select: async (_title, choices) => choices.includes(tailnet) ? tailnet : local });
+  assert.match((await waiting.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:8443\//);
+  assert.deepEqual(fake.calls, [detector, detector, inspect]);
+  assert.ok(waiting.notices.some(note => note.includes('already has a Serve or Funnel rule')));
+  writeFileSync(configFile(dir), JSON.stringify({ decisionPages: { port: accessPort, publicUrl: accessOrigin } }));
+  await waiting.command('setup');
+  assert.deepEqual(fake.calls, [detector, detector, inspect]);
+  assert.deepEqual(savedJson(configFile(dir)), { decisionPages: { port: accessPort } });
+});
 
 test('persists a page before ensuring the server and withdraws it if startup fails', async t => {
   const dir = temporary(t);
@@ -379,10 +595,13 @@ test('external argv publisher is used without a built-in server and portal polli
   const port = await listen(portal);
   const script = join(dir, 'publisher.mjs');
   writeFileSync(script, `import {existsSync} from 'node:fs'; const [dir, slug] = process.argv.slice(2); if (!existsSync(dir + '/index.html')) process.exit(1); console.log('https://preview.example.com/' + slug + '/');`);
-  const waiting = session(dir, 'lead:example', () => ({ publishCommand: [process.execPath, script, '{dir}', '{slug}'], answersUrl: `http://${loopback}:${port}/{slug}/answers.json` }), async () => { assert.fail('External publication must not launch the built-in server.'); });
+  const fake = fakeTailscale();
+  const waiting = session(dir, 'lead:example', () => ({ publishCommand: [process.execPath, script, '{dir}', '{slug}'], answersUrl: `http://${loopback}:${port}/{slug}/answers.json` }), async () => { assert.fail('External publication must not launch the built-in server.'); }, { run: fake.run });
   t.after(() => waiting.stop());
   waiting.start();
   const { details } = await waiting.publish(sample());
+  assert.deepEqual(fake.calls, []);
+  assert.equal(existsSync(accessFile(dir)), false);
   assert.equal(details.url, `https://preview.example.com/${details.slug}/`);
   answer = { page: formName(details.slug), saved_at: new Date().toISOString(), answers: { q1: 'A', q2: 'Portal answer' }, user: 'portal user' };
   await delay(() => waiting.sent.length === 1 && waiting.transitions.at(-1) === undefined, 3500);

@@ -175,9 +175,11 @@ export interface MainConfig { preset?: string; cacheRetention?: string; subagent
 export const hostPreset = () => readJson<MainConfig>(mainConfigPath)?.preset || undefined;
 // Change only the preset, keeping the cache settings kept in the same file.
 export function setHostPreset(preset: string | undefined) {
-  const { preset: _old, ...rest } = readJson<MainConfig>(mainConfigPath) ?? {};
-  const next = preset ? { preset, ...rest } : rest;
-  if (Object.keys(next).length) writeJson(mainConfigPath, next); else remove(mainConfigPath);
+  locked(`${mainConfigPath}.lock`, () => {
+    const { preset: _old, ...rest } = readJson<MainConfig>(mainConfigPath) ?? {};
+    const next = preset ? { preset, ...rest } : rest;
+    if (Object.keys(next).length) writeJson(mainConfigPath, next); else remove(mainConfigPath);
+  });
 }
 export function pidLive(pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;

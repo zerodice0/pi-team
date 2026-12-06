@@ -61,18 +61,21 @@ function serveFile(req: IncomingMessage, res: ServerResponse, path: string, type
 }
 
 export function decisionHandler(root: string, config: BuiltInConfig) {
-  const url = new URL(serverBase(config));
-  const prefix = url.pathname.replace(/\/$/, '');
-  const origins = new Set([url.origin, new URL(serverBase({ bind: config.bind, port: config.port })).origin]);
+  const localOrigin = new URL(serverBase({ bind: config.bind, port: config.port })).origin;
   return async (req: IncomingMessage, res: ServerResponse) => {
     const path = req.url?.split('?', 1)[0] ?? '';
-    const relative = prefix && path.startsWith(`${prefix}/`) ? path.slice(prefix.length) : path;
     // Match the raw target: URL normalization must not turn a traversal into a permitted path.
-    const route = /^\/([a-f0-9]{32})(\/([a-z0-9.-]*))?$/.exec(relative);
+    const route = /^(.*)\/([a-f0-9]{32})(\/([a-z0-9.-]*))?$/.exec(path);
     if (!route) return response(res, 404, 'Page not found.');
-    const [, slug, slash, asset] = route;
+    const [, requestPrefix, slug, slash, asset] = route;
     const manifest = readPage(root, slug);
     if (!manifest || !('builtIn' in manifest.transport)) return response(res, 404, 'Page not found.');
+    // Old and new pages may use different public URLs on the same listening socket.
+    const transport = manifest.transport.builtIn;
+    if (transport.bind !== config.bind || transport.port !== config.port) return response(res, 404, 'Page not found.');
+    const url = new URL(serverBase(transport));
+    const prefix = url.pathname.replace(/\/$/, '');
+    if (requestPrefix && requestPrefix !== prefix) return response(res, 404, 'Page not found.');
     const get = req.method === 'GET' || req.method === 'HEAD';
     const outcome = readOutcome(root, slug);
     if (asset === 'answers.json' && get) {
@@ -81,7 +84,7 @@ export function decisionHandler(root: string, config: BuiltInConfig) {
     }
     if (outcome !== undefined || expireDecision(root, manifest)) return response(res, 410, 'This decision page is finished.');
     if (asset === 'answers' && req.method === 'POST') {
-      if (!req.headers.origin || !origins.has(req.headers.origin)) return rejectBody(req, res, 403, 'Invalid form origin.');
+      if (req.headers.origin !== localOrigin && req.headers.origin !== url.origin) return rejectBody(req, res, 403, 'Invalid form origin.');
       if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return rejectBody(req, res, 415, 'Expected a URL-encoded form.');
       if (Number(req.headers['content-length']) > formLimit) return rejectBody(req, res, 413, 'Answers exceed 32 KB.');
       const chunks: Buffer[] = [];
@@ -137,7 +140,7 @@ export function decisionServer(root: string, config: BuiltInConfig, idleMs = 30_
   return server;
 }
 
-const identity = (root: string, config: BuiltInConfig) => createHash('sha256').update(JSON.stringify(['pi-team-decision-v1', root, config.bind, config.port, config.publicUrl])).digest('hex');
+const identity = (root: string, config: BuiltInConfig) => createHash('sha256').update(JSON.stringify(['pi-team-decision-v2', root, config.bind, config.port])).digest('hex');
 const health = () => new Promise<string>(resolve => {
   const socket = createConnection({ host: '127.0.0.1', port: decisionLockPort });
   let value = '';
