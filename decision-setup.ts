@@ -1,16 +1,22 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { execFile } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { decisionConfig, external, type DecisionConfig } from './decision-store.ts';
-import { locked, mainConfigPath, pidLive, readJson, writeJson } from './registry.ts';
+import { errorCode, exists, locked, mainConfigPath, pidLive, readJson, readText, writeAtomic, writeJson } from './registry.ts';
 
 const setupTitle = 'Open pi-team decision pages on other devices?';
 const tailnet = 'Open on my tailnet with Tailscale (tailnet only)';
 const local = 'This machine only';
+const switchToLocal = 'Change to this machine only';
 const later = 'Ask me later';
 const keep = 'Keep current access';
 const loopback = '127.0.0.1';
+const loopbackBind = (bind: string) => bind === loopback || bind === '::1';
+const remoteAccess = (config: DecisionConfig) => external(config) || !!config.publicUrl || !loopbackBind(config.bind);
+const setupCommand = '/team-decision setup';
+const appCli = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
 const probe = ['status', '--json', '--peers=false'];
 const serveStatus = ['serve', 'status', '--json'];
 const dnsPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -38,28 +44,42 @@ function matches(status: Json, rule: Rule) {
 
 const exec = promisify(execFile);
 export type TailscaleRunner = (args: string[], signal?: AbortSignal) => Promise<string>;
-const runTailscale: TailscaleRunner = async (args, signal) => (await exec('tailscale', args, {
+const executeCli = async (file: string, args: string[], signal?: AbortSignal) => (await exec(file, args, {
   timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true, signal,
 })).stdout;
 
-export function createDecisionSetup(configPath = mainConfigPath, run = runTailscale) {
+export function createTailscaleRunner(platform = process.platform, execute = executeCli, appAvailable = () => existsSync(appCli)): TailscaleRunner {
+  return async (args, signal) => {
+    try { return await execute('tailscale', args, signal); }
+    catch (e) {
+      if (platform !== 'darwin' || errorCode(e) !== 'ENOENT' || signal?.aborted || !appAvailable()) throw e;
+      return execute(appCli, args, signal);
+    }
+  };
+}
+
+export function createDecisionSetup(configPath = mainConfigPath, run = createTailscaleRunner()) {
   const answerPath = join(dirname(configPath), 'decision-access.json');
-  const readMain = () => {
-    const value = readJson<unknown>(configPath);
-    if (value === undefined) return {};
-    const main = object(value);
+  const parseMain = (text: string | undefined) => {
+    if (text === undefined) return {};
+    const main = object(JSON.parse(text));
     if (!main) throw new Error('Invalid Pi teams/main.json configuration.');
     return main;
   };
-  const config = () => decisionConfig(readMain().decisionPages);
+  const config = () => decisionConfig(parseMain(readText(configPath)).decisionPages);
   const readAccess = () => readJson<Access>(answerPath) ?? {};
   const update = (expected: DecisionConfig, change: (raw: Json) => Json) => locked(`${configPath}.lock`, () => {
-    const main = readMain();
+    // Replace the target atomically without severing a user's config symlink.
+    const path = exists(configPath) ? realpathSync(configPath) : configPath;
+    const text = readText(path);
+    const main = parseMain(text);
     if (JSON.stringify(decisionConfig(main.decisionPages)) !== JSON.stringify(expected)) throw new Error('Decision page configuration changed during setup.');
     const next = change(object(main.decisionPages) ?? {});
     decisionConfig(next);
     if (Object.keys(next).length) main.decisionPages = next; else delete main.decisionPages;
-    writeJson(configPath, main);
+    const indent = text === undefined ? '  ' : text.match(/\r?\n([ \t]+)"/)?.[1] ?? '';
+    const newline = text?.includes('\r\n') ? '\r\n' : '\n';
+    writeAtomic(path, JSON.stringify(main, null, indent).replaceAll('\n', newline) + newline);
   });
   const dns = async (signal?: AbortSignal) => {
     try {
@@ -94,7 +114,7 @@ export function createDecisionSetup(configPath = mainConfigPath, run = runTailsc
     // Hold a short filesystem lock when claiming the dialog, not while waiting for the user.
     const access = locked(`${answerPath}.lock`, () => {
       const current = config();
-      if (!explicit && (external(current) || current.publicUrl)) return;
+      if (!explicit && remoteAccess(current)) return;
       const saved = readAccess();
       if (saved.busy && pidLive(saved.busy)) {
         if (explicit) warn('Decision page access setup is already open in another session.');
@@ -108,42 +128,46 @@ export function createDecisionSetup(configPath = mainConfigPath, run = runTailsc
     if (!access) return;
     try {
       const current = config();
-      const remote = external(current) || !!current.publicUrl;
+      const remote = remoteAccess(current);
       if (!explicit && remote) return;
       const rule = validRule(access.rule);
       let host: string | undefined;
       let answer: string | undefined;
       if (remote) {
-        answer = await ctx.ui.select('Decision pages already have remote access. Change to this machine only?', [keep, local], dialog);
+        const change = external(current)
+          ? 'This removes decisionPages, including publishCommand and answersUrl, from main.json for future pages.'
+          : 'This removes publicUrl if set and changes a non-loopback bind to 127.0.0.1 for future pages.';
+        answer = await ctx.ui.select(`Decision pages already have remote access. ${change}`, [keep, switchToLocal], dialog);
       } else {
         host = await dns(signal);
         if (signal.aborted) return;
         if (!host) {
           access.answer = 'unavailable';
-          ctx.ui.notify(`Decision pages stay local. To open them on another device, set decisionPages.publicUrl in ${configPath} to the URL of your own proxy or tunnel.`, 'info');
+          ctx.ui.notify(`Decision pages stay local. Start Tailscale and sign in, then run ${setupCommand} to try again. To use your own proxy or tunnel instead, set decisionPages.publicUrl in ${configPath} to its URL.`, 'info');
           return;
         }
         answer = await ctx.ui.select(setupTitle, [tailnet, local, later], dialog);
       }
       if (signal.aborted) return;
       if (answer === later) delete access.answer;
-      if (answer === local) {
-        if (external(current)) update(current, () => ({}));
-        else if (current.publicUrl || current.bind !== loopback && current.bind !== '::1') {
-          update(current, raw => {
+      if (answer === (remote ? switchToLocal : local)) {
+        // Choosing local on an unconfigured host only records a preference.
+        if (explicit && remote && answer === switchToLocal) {
+          if (external(current)) update(current, () => ({}));
+          else update(current, raw => {
             const { publicUrl: _old, ...rest } = raw;
-            return { ...rest, ...(current.bind !== loopback && current.bind !== '::1' ? { bind: loopback } : {}) };
+            return { ...rest, ...(!loopbackBind(current.bind) ? { bind: loopback } : {}) };
           });
         }
         access.answer = 'local';
         if (rule && await ctx.ui.confirm('Remove the Tailscale Serve rule added by pi-team?', `Stop forwarding ${hostPort(rule)} to ${target(rule)}.`, dialog)) {
           if (signal.aborted) return;
           try { await removeRule(rule); delete access.rule; }
-          catch (e) { warn(`Decision page links will be local, but the Serve rule was not confirmed removed. ${String(e)}`); return; }
+          catch (e) { warn(`Decision page links will be local, but the Serve rule was not confirmed removed. ${String(e)} Run ${setupCommand} to retry.`); return; }
         }
         ctx.ui.notify(rule && access.rule ? 'Decision page links will be local. The Tailscale Serve rule was left in place.' : 'Future decision page links will be local.', 'info');
       }
-      if (answer !== tailnet || !host || external(current) || current.publicUrl) return;
+      if (answer !== tailnet || !host || external(current) || remote) return;
       access.answer = 'tailscale';
       const next = { host, port: current.port };
       const url = `https://${hostPort(next)}`;
@@ -172,8 +196,8 @@ export function createDecisionSetup(configPath = mainConfigPath, run = runTailsc
           try { await removeRule(next); delete access.rule; }
           catch { cleanup = ' The Serve rule may still exist; check tailscale serve status.'; }
         }
-        const manual = attempted ? `\nAfter resolving the issue, run:\n${['tailscale', ...enable(next)].join(' ')}\nThen set decisionPages.publicUrl in ${configPath}: "publicUrl": ${JSON.stringify(url)}` : '';
-        warn(`Tailscale setup did not complete. Using local decision page links. ${String(e)}${cleanup}${manual}`);
+        const manual = `\nFor manual setup, first resolve the issue, bind the decision server to ${loopback}, and verify Tailscale port ${next.port} has no Serve or Funnel rule. Then run:\n${['tailscale', ...enable(next)].join(' ')}\nOn macOS, use ${appCli} if tailscale is not on PATH. After confirming the rule is tailnet-only, set decisionPages.publicUrl in ${configPath}: "publicUrl": ${JSON.stringify(url)}`;
+        warn(`Tailscale setup did not complete. Using local decision page links. ${String(e)}${cleanup} Run ${setupCommand} to retry.${manual}`);
       }
     } finally {
       delete access.busy;

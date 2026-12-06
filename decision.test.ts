@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders } from 'node:http';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { decideTool, decisionMessage, registerDecisionSession, type DecisionLink } from './decision.ts';
 import { checkedAnswers, preparePage, renderDecisionPage } from './decision-page.ts';
 import { decisionServer } from './decision-server.ts';
-import type { TailscaleRunner } from './decision-setup.ts';
+import { createTailscaleRunner, type TailscaleRunner } from './decision-setup.ts';
 import { mainHerdrState } from './herdr-status.ts';
 import { decisionConfig, decisionLifetime, decisionLockPort, defaultDecisionPort, formName, makeSlug, mkdir, pageDir, pageSlugs, publicDir, readOutcome, readPage, retired, saveOutcome, savePage, type Owner, type Pending } from './decision-store.ts';
 
@@ -258,7 +258,7 @@ test('an embedded runtime without a Node CLI falls back to a server that does no
 function session(dir: string, owner: Owner, config: () => unknown, ensureServer?: Parameters<typeof registerDecisionSession>[1]['ensureServer'], access?: {
   hasUI?: boolean;
   run: TailscaleRunner;
-  select?: (title: string, options: string[]) => Promise<string | undefined>;
+  select?: (title: string, options: string[], dialog: { timeout: number; signal: AbortSignal }) => Promise<string | undefined>;
   confirm?: (title: string, message: string) => Promise<boolean>;
 }) {
   const configPath = join(dir, 'main.json');
@@ -312,13 +312,14 @@ const accessFile = (dir: string) => join(dir, 'decision-access.json');
 const savedJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 const tailnet = 'Open on my tailnet with Tailscale (tailnet only)';
 const local = 'This machine only';
+const switchToLocal = 'Change to this machine only';
 const later = 'Ask me later';
 const accessTitle = 'Open pi-team decision pages on other devices?';
 const detector = ['status', '--json', '--peers=false'];
 const inspect = ['serve', 'status', '--json'];
 const addRule = ['serve', '--bg', `--https=${accessPort}`, accessTarget];
 const removeRule = ['serve', `--https=${accessPort}`, '--set-path=/', 'off'];
-function fakeTailscale(settings: { missing?: boolean; loggedOut?: boolean; failure?: boolean; unconfirmed?: boolean; partial?: boolean } = {}) {
+function fakeTailscale(settings: { missing?: boolean; loggedOut?: boolean; statusFailure?: boolean; failure?: boolean; unconfirmed?: boolean; partial?: boolean } = {}) {
   const calls: string[][] = [];
   const rule = { TCP: { [accessPort]: { HTTPS: true } }, Web: { [`${accessHost}:${accessPort}`]: { Handlers: { '/': { Proxy: accessTarget } } } } };
   let status: object | null = null;
@@ -328,17 +329,22 @@ function fakeTailscale(settings: { missing?: boolean; loggedOut?: boolean; failu
       case JSON.stringify(detector):
         if (settings.missing) throw Object.assign(new Error('tailscale not found'), { code: 'ENOENT' });
         return JSON.stringify(settings.loggedOut ? { BackendState: 'NeedsLogin' } : { BackendState: 'Running', Self: { DNSName: `${accessHost}.` } });
-      case JSON.stringify(inspect): return JSON.stringify(status);
+      case JSON.stringify(inspect):
+        if (settings.statusFailure) throw new Error('Serve status permission denied');
+        return JSON.stringify(status);
       case JSON.stringify(addRule):
         if (settings.failure) throw new Error('operator permission denied');
-        if (!settings.unconfirmed) status = rule;
+        if (!settings.unconfirmed) {
+          const existing = status as Partial<typeof rule> | null;
+          status = { ...status, TCP: { ...existing?.TCP, ...rule.TCP }, Web: { ...existing?.Web, ...rule.Web } };
+        }
         if (settings.partial) throw new Error('CLI timed out after applying the rule');
         return '';
       case JSON.stringify(removeRule): status = null; return '';
       default: return assert.fail(`Unexpected Tailscale command: ${args.join(' ')}`);
     }
   };
-  return { run, calls, rule, setStatus: (value: object | null) => { status = value; } };
+  return { run, calls, rule, status: () => status, setStatus: (value: object | null) => { status = value; } };
 }
 
 function accessSession(t: TestContext, dir: string, access: NonNullable<Parameters<typeof session>[4]>, owner: Owner = 'main:access', ensure = async () => {}) {
@@ -348,11 +354,38 @@ function accessSession(t: TestContext, dir: string, access: NonNullable<Paramete
   return waiting;
 }
 
-test('publishing waits for Tailscale consent, verifies Serve and merges publicUrl into main.json', async t => {
+test('CLI runner uses the macOS app only when the PATH executable is missing', async () => {
+  const app = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+  const missing = Object.assign(new Error('tailscale not found'), { code: 'ENOENT' });
+  const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+  const signal = new AbortController().signal;
+  const calls: string[] = [];
+  let failure = missing;
+  const execute = async (file: string, args: string[], passedSignal?: AbortSignal) => {
+    calls.push(file);
+    assert.deepEqual(args, detector);
+    assert.equal(passedSignal, signal);
+    if (file === 'tailscale') throw failure;
+    assert.equal(file, app);
+    return 'app status';
+  };
+  const available = () => true;
+  assert.equal(await createTailscaleRunner('darwin', execute, available)(detector, signal), 'app status');
+  assert.deepEqual(calls.splice(0), ['tailscale', app]);
+  await assert.rejects(createTailscaleRunner('darwin', execute, () => false)(detector, signal), { code: 'ENOENT' });
+  await assert.rejects(createTailscaleRunner('linux', execute, available)(detector, signal), { code: 'ENOENT' });
+  failure = denied;
+  await assert.rejects(createTailscaleRunner('darwin', execute, available)(detector, signal), { code: 'EACCES' });
+  assert.deepEqual(calls, ['tailscale', 'tailscale', 'tailscale']);
+});
+
+test('publishing waits for Tailscale consent, verifies Serve and preserves the symlink and indentation of main.json', async t => {
   const dir = temporary(t);
   const fake = fakeTailscale();
   const main = { preset: 'sample', arbitrary: { keep: true }, decisionPages: { bind: loopback, port: accessPort } };
-  writeFileSync(configFile(dir), JSON.stringify(main));
+  const destination = 'dotfile.json';
+  writeFileSync(join(dir, destination), JSON.stringify(main, null, '\t') + '\n');
+  symlinkSync(destination, configFile(dir));
   let selected = false;
   const waiting = accessSession(t, dir, { run: fake.run, select: async (title, choices) => {
     assert.equal(title, accessTitle);
@@ -365,23 +398,30 @@ test('publishing waits for Tailscale consent, verifies Serve and merges publicUr
   const { details } = await waiting.publish(sample());
   assert.equal(details.url, `${accessOrigin}/${details.slug}/`);
   assert.deepEqual(fake.calls, [detector, detector, inspect, addRule, inspect]);
-  assert.deepEqual(savedJson(configFile(dir)), { ...main, decisionPages: { ...main.decisionPages, publicUrl: accessOrigin } });
+  const expected = { ...main, decisionPages: { ...main.decisionPages, publicUrl: accessOrigin } };
+  assert.equal(readlinkSync(configFile(dir)), destination);
+  assert.equal(readFileSync(configFile(dir), 'utf8'), JSON.stringify(expected, null, '\t') + '\n');
   assert.deepEqual(savedJson(accessFile(dir)), { answer: 'tailscale', rule: { host: accessHost, port: accessPort } });
 });
 
 for (const absent of ['missing', 'loggedOut'] as const) test(`Tailscale ${absent} shows the proxy note once across sessions`, async t => {
   const dir = temporary(t);
-  const fake = fakeTailscale({ [absent]: true });
+  const settings = { [absent]: true };
+  const fake = fakeTailscale(settings);
   const first = accessSession(t, dir, { run: fake.run });
   assert.match((await first.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:/);
-  assert.match(first.notices.join('\n'), /decisionPages.publicUrl.*proxy or tunnel/);
+  assert.match(first.notices.join('\n'), /sign in, then run \/team-decision setup.*proxy or tunnel.*decisionPages\.publicUrl/);
   first.stop();
-  const next = accessSession(t, dir, { run: fake.run }, 'lead:access');
+  const next = accessSession(t, dir, { run: fake.run, select: async () => local }, 'lead:access');
   await next.publish(sample());
   assert.deepEqual(fake.calls, [detector]);
   assert.deepEqual(next.notices, []);
   assert.deepEqual(savedJson(accessFile(dir)), { answer: 'unavailable' });
   assert.equal(existsSync(configFile(dir)), false);
+  settings[absent] = false;
+  await next.command('setup');
+  assert.deepEqual(fake.calls, [detector, detector]);
+  assert.deepEqual(savedJson(accessFile(dir)), { answer: 'local' });
 });
 
 test('ask later retries on the next publish, local is remembered, and setup reopens the question', async t => {
@@ -407,7 +447,7 @@ test('ask later retries on the next publish, local is remembered, and setup reop
   assert.deepEqual(fake.calls, [detector, detector, detector, detector]);
 });
 
-for (const failure of ['failure', 'unconfirmed', 'partial'] as const) test(`Tailscale ${failure} keeps the page local and shows exact manual setup`, async t => {
+for (const failure of ['statusFailure', 'failure', 'unconfirmed', 'partial'] as const) test(`Tailscale ${failure} keeps the page local and shows exact manual setup`, async t => {
   const dir = temporary(t);
   const fake = fakeTailscale({ [failure]: true });
   writeFileSync(configFile(dir), JSON.stringify({ decisionPages: { port: accessPort } }));
@@ -415,8 +455,9 @@ for (const failure of ['failure', 'unconfirmed', 'partial'] as const) test(`Tail
   assert.match((await waiting.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:8443\//);
   assert.deepEqual(savedJson(configFile(dir)), { decisionPages: { port: accessPort } });
   assert.ok(waiting.notices.some(note => note.includes(`tailscale ${addRule.join(' ')}`) && note.includes(`"publicUrl": "${accessOrigin}"`)));
-  const reason = { failure: 'operator permission denied', unconfirmed: 'did not confirm', partial: 'CLI timed out' }[failure];
-  assert.ok(waiting.notices.some(note => note.includes(reason)));
+  const reason = { statusFailure: 'Serve status permission denied', failure: 'operator permission denied', unconfirmed: 'did not confirm', partial: 'CLI timed out' }[failure];
+  assert.ok(waiting.notices.some(note => note.includes(reason) && note.includes('/team-decision setup')));
+  if (failure === 'statusFailure') assert.deepEqual(fake.calls, [detector, detector, inspect]);
   assert.equal(fake.calls.some(call => call.includes('off')), failure === 'partial');
   await waiting.command('cancel');
   const total = fake.calls.length;
@@ -440,6 +481,35 @@ test('concurrent sessions do not open duplicate access prompts', { timeout: 2500
   assert.deepEqual(savedJson(accessFile(dir)), { answer: 'local' });
 });
 
+test('a timed-out access dialog leaves the choice open for the next publication', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  let dialogs = 0;
+  const waiting = accessSession(t, dir, { run: fake.run, select: async (_title, _choices, dialog) => {
+    assert.equal(dialog.timeout, 60_000);
+    assert.equal(dialog.signal.aborted, false);
+    return ++dialogs === 1 ? undefined : local;
+  } });
+  await waiting.publish(sample());
+  assert.deepEqual(savedJson(accessFile(dir)), {});
+  await waiting.command('cancel');
+  await waiting.publish(sample());
+  assert.equal(dialogs, 2);
+  assert.deepEqual(fake.calls, [detector, detector]);
+  assert.deepEqual(savedJson(accessFile(dir)), { answer: 'local' });
+});
+
+test('the first local choice records a preference without rewriting the existing config', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const text = '{   "decisionPages" : { "bind": "::1" }, "preset": "sample" }';
+  writeFileSync(configFile(dir), text);
+  const waiting = accessSession(t, dir, { run: fake.run, select: async () => local });
+  assert.match((await waiting.publish(sample())).details.url, /^http:\/\/\[::1\]:/);
+  assert.equal(readFileSync(configFile(dir), 'utf8'), text);
+  assert.deepEqual(savedJson(accessFile(dir)), { answer: 'local' });
+});
+
 test('headless and configured proxy publications do not probe for Tailscale or remember an answer', async t => {
   const dir = temporary(t);
   const fake = fakeTailscale();
@@ -453,6 +523,65 @@ test('headless and configured proxy publications do not probe for Tailscale or r
   assert.equal(existsSync(accessFile(dir)), false);
 });
 
+for (const [bind, host] of [['192.0.2.25', '192.0.2.25'], ['2001:db8::1', '[2001:db8::1]']]) {
+  test(`existing bind ${bind} skips the first-run prompt and changes only via explicit setup`, async t => {
+    const dir = temporary(t);
+    const fake = fakeTailscale();
+    const main = { preset: 'sample', decisionPages: { bind, port: accessPort } };
+    const text = JSON.stringify(main, null, 4) + '\n';
+    writeFileSync(configFile(dir), text);
+    let dialogs = 0;
+    const waiting = accessSession(t, dir, { run: fake.run, select: async (title, options) => {
+      assert.match(title, /changes a non-loopback bind to 127\.0\.0\.1/);
+      assert.deepEqual(options, ['Keep current access', switchToLocal]);
+      return ++dialogs === 1 ? options[0] : switchToLocal;
+    } });
+    const { details } = await waiting.publish(sample());
+    assert.equal(details.url, `http://${host}:${accessPort}/${details.slug}/`);
+    assert.equal(dialogs, 0);
+    assert.equal(existsSync(accessFile(dir)), false);
+    await waiting.command('setup');
+    assert.equal(readFileSync(configFile(dir), 'utf8'), text);
+    await waiting.command('setup');
+    assert.deepEqual(savedJson(configFile(dir)), { ...main, decisionPages: { bind: loopback, port: accessPort } });
+    assert.deepEqual(fake.calls, []);
+    assert.equal(dialogs, 2);
+  });
+}
+
+test('explicitly switching from external publishing discloses the removed settings and restores the built-in publisher', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const main = { preset: 'sample', decisionPages: { publishCommand: ['not-run', '{dir}', '{slug}'], answersUrl: 'https://decisions.example.com/{slug}/answers.json' } };
+  writeFileSync(configFile(dir), JSON.stringify(main));
+  let dialogs = 0;
+  const waiting = accessSession(t, dir, { run: fake.run, select: async (title, options) => {
+    assert.match(title, /removes decisionPages, including publishCommand and answersUrl/);
+    assert.deepEqual(options, ['Keep current access', switchToLocal]);
+    return ++dialogs === 1 ? options[0] : switchToLocal;
+  } });
+  await waiting.command('setup');
+  assert.deepEqual(savedJson(configFile(dir)), main);
+  await waiting.command('setup');
+  assert.deepEqual(savedJson(configFile(dir)), { preset: 'sample' });
+  assert.match((await waiting.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:/);
+  assert.deepEqual(fake.calls, []);
+});
+
+test('setup and publication report malformed main.json without replacing it', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const text = '{ "preset": "sample", "decisionPages": ';
+  writeFileSync(configFile(dir), text);
+  const waiting = accessSession(t, dir, { run: fake.run });
+  await waiting.command('setup');
+  assert.match(waiting.notices.at(-1) ?? '', /SyntaxError/);
+  await assert.rejects(waiting.publish(sample()), SyntaxError);
+  assert.equal(readFileSync(configFile(dir), 'utf8'), text);
+  assert.equal(existsSync(accessFile(dir)), false);
+  assert.deepEqual(fake.calls, []);
+});
+
 test('setup switches links to local and removes only the confirmed rule pi-team added', async t => {
   const dir = temporary(t);
   const fake = fakeTailscale();
@@ -462,8 +591,7 @@ test('setup switches links to local and removes only the confirmed rule pi-team 
   let remove = false;
   const waiting = accessSession(t, dir, { run: fake.run, select: async (_title, choices) => {
     if (!agreed) { agreed = true; return tailnet; }
-    assert.ok(choices.includes(local));
-    return local;
+    return choices.includes(switchToLocal) ? switchToLocal : local;
   }, confirm: async (title, message) => {
     assert.equal(title, 'Remove the Tailscale Serve rule added by pi-team?');
     assert.equal(message, `Stop forwarding ${accessHost}:${accessPort} to ${accessTarget}.`);
@@ -483,15 +611,29 @@ test('setup switches links to local and removes only the confirmed rule pi-team 
   assert.match((await waiting.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:8443\//);
 });
 
+test('setup adds its own rule beside an existing rule on another port', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const key = `${accessHost}:443`;
+  const other = { TCP: { 443: { HTTPS: true } }, Web: { [key]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:9090' } } } }, AllowFunnel: { [key]: true } };
+  fake.setStatus(other);
+  writeFileSync(configFile(dir), JSON.stringify({ decisionPages: { port: accessPort } }));
+  const waiting = accessSession(t, dir, { run: fake.run, select: async () => tailnet });
+  const { details } = await waiting.publish(sample());
+  assert.equal(details.url, `${accessOrigin}/${details.slug}/`);
+  assert.deepEqual(fake.calls, [detector, detector, inspect, addRule, inspect]);
+  assert.deepEqual(fake.status(), { ...other, TCP: { ...other.TCP, ...fake.rule.TCP }, Web: { ...other.Web, ...fake.rule.Web } });
+});
+
 test('setup never overwrites existing Serve or Funnel rules or removes an unowned rule', async t => {
   const dir = temporary(t);
   const fake = fakeTailscale();
   fake.setStatus({ ...fake.rule, AllowFunnel: { [`${accessHost}:${accessPort}`]: true } });
   writeFileSync(configFile(dir), JSON.stringify({ decisionPages: { port: accessPort } }));
-  const waiting = accessSession(t, dir, { run: fake.run, select: async (_title, choices) => choices.includes(tailnet) ? tailnet : local });
+  const waiting = accessSession(t, dir, { run: fake.run, select: async (_title, choices) => choices.includes(tailnet) ? tailnet : switchToLocal });
   assert.match((await waiting.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:8443\//);
   assert.deepEqual(fake.calls, [detector, detector, inspect]);
-  assert.ok(waiting.notices.some(note => note.includes('already has a Serve or Funnel rule')));
+  assert.ok(waiting.notices.some(note => note.includes('already has a Serve or Funnel rule') && note.includes('has no Serve or Funnel rule')));
   writeFileSync(configFile(dir), JSON.stringify({ decisionPages: { port: accessPort, publicUrl: accessOrigin } }));
   await waiting.command('setup');
   assert.deepEqual(fake.calls, [detector, detector, inspect]);
