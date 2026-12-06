@@ -211,7 +211,7 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 
 #### 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `video-edit-process`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `video-edit-process`, `motion-vocabulary`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
 역할 전용 스킬은 팀원의 `skillPath`로 전달되며 메인 세션과 팀장의 기본 스킬 목록에는 들어가지 않습니다. 메인 모드와 팀장은 `team_role_skills`로 자기 세션에 필요한 역할의 스킬만 잠시 불러올 수 있습니다. 팀장은 `team_skills`로 검색한 스킬을 필요한 팀원에게 따로 줄 수도 있습니다.
 
@@ -233,6 +233,8 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 | `motion-designer` | UI의 애니메이션과 전환을 설계하고 다듬습니다. |
 | `modeler` | Blender에서 모델링, 재질, UV, 리깅, 애니메이션, 3D 렌더와 내보내기를 맡습니다. |
 | `video-editor` | 카메라·화면 녹화와 다른 역할의 산출물을 완성 영상으로 편집합니다. 음성을 전사하고, 대본을 기준으로 컷을 정리하고, 오디오와 자막을 다듬습니다. 세로 숏폼 제작, 인코딩, 게시 전 검사도 맡습니다. |
+
+모든 기본 preset에서 `motion-designer`, `ui-designer`, `flutter-designer`, `frontend-dev`, `mobile-dev`, `game-dev`는 [`motion-vocabulary`](role-skills/motion-vocabulary/SKILL.md)를 `skills` 목록으로 받습니다. 핵심 스킬이 아니므로 모션을 설계하거나 바꿀 때 읽습니다. 어떤 모션을 어떤 값으로 적용했는지, 사용자가 무엇을 느끼고 예상하도록 설계했는지, 모션 줄이기 설정에서는 어떻게 동작하는지 표에 적어 보고합니다.
 
 `video-editor`는 모든 기본 preset에서 `@deep` 슬롯을 쓰고, [핵심 편집 절차](role-skills/video-edit-process/SKILL.md)와 필수 스킬 `fluent-korean`을 받습니다. `optionalSkills`에 지정한 `shorts`는 설치되어 있고 모델이 호출할 수 있을 때만 목록에 추가합니다. 없어도 핵심 절차로 편집할 수 있습니다. MCP는 사용하지 않습니다.
 

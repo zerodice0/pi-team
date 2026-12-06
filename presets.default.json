@@ -133,7 +133,8 @@
             "design-system",
             "design-taste-frontend",
             "ui-styling",
-            "baseline-ui"
+            "baseline-ui",
+            "motion-vocabulary"
           ]
         },
         "flutter-designer": {
@@ -144,7 +145,8 @@
           "skills": [
             "flutter-frontend-design",
             "ui-ux-pro-max",
-            "design-system"
+            "design-system",
+            "motion-vocabulary"
           ]
         },
         "ux-reviewer": {
@@ -168,7 +170,8 @@
             "emil-design-eng",
             "review-animations",
             "improve-animations",
-            "fixing-motion-performance"
+            "fixing-motion-performance",
+            "motion-vocabulary"
           ]
         },
         "video-editor": {
@@ -195,7 +198,8 @@
             "frontend-design",
             "ui-styling",
             "baseline-ui",
-            "fixing-accessibility"
+            "fixing-accessibility",
+            "motion-vocabulary"
           ]
         },
         "mobile-dev": {
@@ -209,7 +213,8 @@
             "kotlin-docs-latest",
             "swift-docs-latest",
             "android-cli",
-            "herdr-agent-messenger"
+            "herdr-agent-messenger",
+            "motion-vocabulary"
           ],
           "prompt": "Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted. When done, run `device release <kind> <device>` for that claim; never use a bare release."
         },
@@ -220,7 +225,8 @@
           "description": "Game implementation, game feel and game UI/HUD",
           "skills": [
             "game-feel",
-            "game-ui-ux"
+            "game-ui-ux",
+            "motion-vocabulary"
           ],
           "prompt": "Before you write code, find which engine and which pinned version the project uses (its manifest or lock file) and use the APIs of that version; an existing project keeps its version unless the brief asks for a migration.\nOptimise only after measuring: turn the target into a frame time budget, find the largest bottleneck on a release-like build, fix that one, and measure again on the same scene and device. Report the numbers before and after.\nWhen you change saved data, test a save and load round trip, a truncated or corrupted file, and a save written by the previous version."
         },

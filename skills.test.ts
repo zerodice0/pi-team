@@ -76,8 +76,8 @@ test('default Flutter roles keep their skills and describe the design-to-impleme
   const { 'mobile-dev': dev, 'flutter-designer': designer } = defaults.presets.base.roles;
   assert.match(dev.description, /Implements approved.*visual proposals and mockups to flutter-designer/);
   assert.match(designer.description, /visuals and mockups.*implementation and device runs to mobile-dev/);
-  assert.deepEqual(dev.skills, ['flutter-frontend-design', 'flutter-docs-latest', 'kotlin-docs-latest', 'swift-docs-latest', 'android-cli', 'herdr-agent-messenger']);
-  assert.deepEqual(designer.skills, ['flutter-frontend-design', 'ui-ux-pro-max', 'design-system']);
+  assert.deepEqual(dev.skills, ['flutter-frontend-design', 'flutter-docs-latest', 'kotlin-docs-latest', 'swift-docs-latest', 'android-cli', 'herdr-agent-messenger', 'motion-vocabulary']);
+  assert.deepEqual(designer.skills, ['flutter-frontend-design', 'ui-ux-pro-max', 'design-system', 'motion-vocabulary']);
 });
 
 test('higher preset layers only replace descriptions that they explicitly override', t => {
