@@ -1,22 +1,26 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders } from 'node:http';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { decideTool, decisionMessage, registerDecisionSession, type DecisionLink } from './decision.ts';
 import { checkedAnswers, preparePage, renderDecisionPage } from './decision-page.ts';
 import { decisionServer } from './decision-server.ts';
 import { mainHerdrState } from './herdr-status.ts';
-import { decisionConfig, defaultDecisionPort, formName, makeSlug, mkdir, pageDir, publicDir, readOutcome, retired, saveOutcome, savePage, type Owner } from './decision-store.ts';
+import { decisionConfig, decisionLifetime, decisionLockPort, defaultDecisionPort, formName, makeSlug, mkdir, pageDir, pageSlugs, publicDir, readOutcome, readPage, retired, saveOutcome, savePage, type Owner, type Pending } from './decision-store.ts';
 
 const run = promisify(execFile);
 const loopback = '127.0.0.1';
+const repo = fileURLToPath(new URL('.', import.meta.url));
+const tracked = async () => (await run('git', ['ls-files', '-z'], { cwd: repo })).stdout.split('\0').filter(Boolean);
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const sample = (visuals: { path: string; caption: string }[] = []) => ({ title: '이미지 비교 <안전>', intro: '두 가지를 골라 주세요.', language: 'ko', decisions: [
   { id: 'layout', title: '배치', context: '첫 번째 후보를 살펴보세요.', visuals, options: [{ value: 'A', label: '위로', detail: '권고 이유', recommended: true }, { value: 'B', label: '아래로' }] },
@@ -39,6 +43,13 @@ async function listen(server: ReturnType<typeof createServer>) {
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   return address.port;
+}
+function connected(port: number) {
+  return new Promise<boolean>(resolve => {
+    const socket = createConnection({ host: loopback, port });
+    const finish = (open: boolean) => { socket.destroy(); resolve(open); };
+    socket.once('connect', () => finish(true)).once('error', () => finish(false));
+  });
 }
 function raw(port: number, path: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
   return new Promise<{ status: number; body: Buffer; headers: IncomingHttpHeaders }>((resolve, reject) => {
@@ -99,6 +110,16 @@ test('validates transport configuration and uses only generic example hosts in t
   for (const url of docs.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)) assert.match(url[1], /^(?:127\.0\.0\.1|localhost|(?:[a-z0-9-]+\.)*example\.(?:com|org|net|test))$/);
 });
 
+test('the tracked repository does not name the maintainer’s devices or personal launchers', async () => {
+  // Split the names so this test does not itself reintroduce them.
+  const names = [['mac', 'book'], ['mac', ' studio'], ['win', 'mini'], ['rog', 'allyx'], ['red-', 'camel'],
+    ['kidori-', 'incense-', 'alchemist'], ['opentoonz-', 'local']].map(parts => parts.join(''));
+  for (const path of await tracked()) {
+    const text = `${path}\n${readFileSync(join(repo, path), 'utf8')}`.toLowerCase();
+    for (const name of names) assert.ok(!text.includes(name), `${path}: contains ${name}`);
+  }
+});
+
 test('server handles form POST, unknown and finished slugs, size limits, media, traversal and idle stop', async t => {
   const dir = temporary(t);
   const slug = makeSlug();
@@ -151,6 +172,81 @@ test('server handles form POST, unknown and finished slugs, size limits, media, 
   assert.equal(server.listening, false);
 });
 
+test('abandoned decisions expire without traffic and do not keep an idle server alive', async t => {
+  const dir = temporary(t);
+  const cfg = { bind: loopback, port: defaultDecisionPort };
+  const { page } = preparePage(sample(), dir);
+  const expired: Pending[] = ['main:abandoned', 'lead:abandoned', 'main:answered'].map(owner => {
+    const slug = makeSlug();
+    return { slug, owner: owner as Owner, page, published: Date.now() - decisionLifetime - 1000, url: `http://${loopback}:${cfg.port}/${slug}/`, transport: { builtIn: cfg } };
+  });
+  for (const pg of expired) {
+    mkdir(publicDir(dir, pg.slug));
+    savePage(dir, pg);
+  }
+  const [visited, abandoned, answered] = expired;
+  const saved = { page: formName(answered.slug), saved_at: new Date(answered.published + 1000).toISOString(), answers: { q1: 'A', q2: 'Saved before expiry' } };
+  assert.ok(saveOutcome(dir, answered.slug, saved));
+  const server = decisionServer(dir, cfg, 250, 15);
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const port = await listen(server);
+  const stopped = once(server, 'close');
+  assert.equal((await raw(port, `/${visited.slug}/`)).status, 410);
+  await stopped;
+  assert.equal(readOutcome(dir, abandoned.slug), null);
+  assert.ok(retired(dir, abandoned.slug));
+  assert.ok(!existsSync(publicDir(dir, abandoned.slug)));
+  assert.deepEqual(readOutcome(dir, answered.slug), saved);
+  assert.equal(retired(dir, answered.slug), undefined);
+});
+
+test('the daemon serves a git checkout copy without node_modules and logs real bind failures', { timeout: 10_000 }, async t => {
+  const dir = temporary(t);
+  const copy = join(dir, 'repo');
+  for (const path of new Set([...(await tracked()), 'decision-daemon.ts'])) {
+    const to = join(copy, path);
+    mkdir(dirname(to));
+    cpSync(join(repo, path), to);
+  }
+  assert.ok(!existsSync(join(copy, 'node_modules')));
+  const root = join(dir, 'data');
+  const reserve = createServer();
+  const port = await listen(reserve);
+  t.after(() => { reserve.close(); });
+  const cfg = { bind: loopback, port };
+  const args = ['--input-type=module', '-e', `import { ensureDecisionServer } from './decision-server.ts'; await ensureDecisionServer(${JSON.stringify(root)}, ${JSON.stringify(cfg)});`];
+  await assert.rejects(run(process.execPath, args, { cwd: copy, timeout: 6000 }), /Decision server did not start\. See .*daemon\.log/);
+  assert.match(readFileSync(join(root, 'daemon.log'), 'utf8'), new RegExp(`EADDRINUSE.*${port}`));
+  const released = once(reserve, 'close'); reserve.close(); await released;
+
+  // Keep the subprocess handle so the test can always stop its own daemon.
+  const child = spawn(process.execPath, ['decision-daemon.ts', root, JSON.stringify(cfg)], { cwd: copy, stdio: ['ignore', 'ignore', 'pipe'] });
+  const exited = once(child, 'exit');
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+  t.after(async () => { child.kill(); await exited; });
+  await delay(async () => {
+    assert.equal(child.exitCode, null, stderr);
+    try { return (await raw(port, '/')).status === 404; } catch { return false; }
+  });
+});
+
+test('an embedded runtime without a Node CLI falls back to a server that does not keep Pi alive', { timeout: 6000 }, async t => {
+  const dir = temporary(t);
+  const reserve = createServer();
+  const port = await listen(reserve);
+  const released = once(reserve, 'close'); reserve.close(); await released;
+  const cfg = { bind: loopback, port };
+  const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
+    import { ensureDecisionServer } from './decision-server.ts';
+    Object.defineProperty(process.versions, 'bun', { value: 'test' });
+    await ensureDecisionServer(${JSON.stringify(dir)}, ${JSON.stringify(cfg)});
+    console.log((await fetch('http://${loopback}:${port}/')).status);
+  `], { cwd: repo, env: { ...process.env, PATH: '' }, timeout: 5000 });
+  assert.equal(stdout.trim(), '404');
+  await assert.rejects(raw(port, '/'), { code: 'ECONNREFUSED' });
+});
+
 function session(dir: string, owner: Owner, config: NonNullable<Parameters<typeof registerDecisionSession>[1]['config']>, ensureServer?: Parameters<typeof registerDecisionSession>[1]['ensureServer']) {
   type Message = { customType: string; content: string; details: { slug: string } };
   type Tool = { execute(id: string, input: unknown, signal: undefined, update: undefined, context: unknown): Promise<{ details: { slug: string; url: string }; content: { text: string }[] }> };
@@ -185,6 +281,52 @@ function session(dir: string, owner: Owner, config: NonNullable<Parameters<typeo
   return { start: () => hooks.get('session_start')?.({}, ctx), stop: () => hooks.get('session_shutdown')?.({}, ctx), sent, transitions, blocked, notices, refresh: runtime.refresh,
     idle: (v: boolean) => { idle = v; }, publish: (input: unknown) => tool!.execute('call', input, undefined, undefined, ctx), command: (text: string) => runCommand!(text, ctx) };
 }
+
+test('persists a page before ensuring the server and withdraws it if startup fails', async t => {
+  const dir = temporary(t);
+  let attempt = 0;
+  let slug: string | undefined;
+  const waiting = session(dir, 'main:example', () => undefined, async () => {
+    const pending = pageSlugs(dir).map(s => readPage(dir, s)!).filter(pg => readOutcome(dir, pg.slug) === undefined);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].owner, 'main:example');
+    slug = pending[0].slug;
+    assert.ok(existsSync(join(publicDir(dir, slug), 'index.html')));
+    if (++attempt === 1) throw new Error('Could not start the server');
+  });
+  waiting.start();
+  t.after(() => waiting.stop());
+  await assert.rejects(waiting.publish(sample()), /Could not start the server/);
+  assert.ok(slug && retired(dir, slug));
+  assert.equal(readOutcome(dir, slug), null);
+  assert.equal(waiting.transitions.length, 0);
+  await waiting.publish(sample());
+  assert.ok(waiting.transitions.at(-1));
+});
+
+test('the model can cancel or replace only its own unanswered page', async t => {
+  const dir = temporary(t);
+  const ensure = async () => {};
+  const first = session(dir, 'main:example', () => undefined, ensure);
+  const other = session(dir, 'lead:example', () => undefined, ensure);
+  first.start(); other.start();
+  t.after(() => { first.stop(); other.stop(); });
+  const { details } = await first.publish(sample());
+  const { details: otherPage } = await other.publish(sample());
+  await first.publish({ action: 'cancel', slug: otherPage.slug });
+  assert.equal(first.transitions.at(-1), undefined);
+  assert.equal(readOutcome(dir, details.slug), null);
+  assert.equal(readOutcome(dir, otherPage.slug), undefined);
+  assert.equal(other.transitions.at(-1)?.url, otherPage.url);
+  const { details: replacement } = await first.publish(sample());
+  assert.notEqual(replacement.slug, details.slug);
+  assert.equal(first.transitions.at(-1)?.url, replacement.url);
+  first.idle(false);
+  const answer = { page: formName(replacement.slug), saved_at: new Date().toISOString(), answers: { q1: 'B', q2: 'Keep this answer' } };
+  assert.ok(saveOutcome(dir, replacement.slug, answer));
+  await assert.rejects(first.publish({ action: 'cancel' }), /Submitted answers are kept/);
+  assert.deepEqual(readOutcome(dir, replacement.slug), answer);
+});
 
 test('delivers durable answers after resume, waits for idle and unblocks on delivery or cancellation', async t => {
   const dir = temporary(t);
@@ -292,6 +434,6 @@ test('real shared daemon, browser-like curl submission and Pi extension delivery
     first.stop(); second.stop();
     rmSync(dir, { recursive: true, force: true });
     // The detached daemon owns the lock and shuts itself down when its last page finishes.
-    await delay(async () => { try { await raw(port, '/'); return false; } catch { return true; } }, 34_000);
+    await delay(async () => !await connected(port) && !await connected(decisionLockPort), 34_000);
   }
 });

@@ -4,13 +4,29 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { checkedAnswers, decisionParameters, preparePage, renderDecisionPage, type Answers } from './decision-page.ts';
+import { Type } from 'typebox';
+import { checkedAnswers, preparePage, renderDecisionPage, type Answers } from './decision-page.ts';
 import { ensureDecisionServer } from './decision-server.ts';
-import { decisionConfig, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
+import { decisionConfig, expireDecision, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
 import { locked, mainConfigPath, readJson, root } from './registry.ts';
 
 export const decideTool = 'team_decide';
 export const decisionMessage = 'pi-team-decision-answers';
+const decisionParameters = Type.Object({
+  action: Type.Optional(Type.Union([Type.Literal('publish'), Type.Literal('cancel')], { description: 'Defaults to publish. Cancel only this session’s unanswered page.' })),
+  title: Type.Optional(Type.String({ description: 'Page title. Required when publishing.' })),
+  intro: Type.Optional(Type.String()),
+  language: Type.Optional(Type.String({ description: 'Language tag of the supplied text (for example en or ko).' })),
+  decisions: Type.Optional(Type.Array(Type.Object({
+    id: Type.String({ description: 'Stable identifier for this decision.' }),
+    title: Type.String(),
+    context: Type.String({ description: 'Brief context needed to decide.' }),
+    visuals: Type.Optional(Type.Array(Type.Object({ path: Type.String(), caption: Type.String() }))),
+    options: Type.Optional(Type.Array(Type.Object({ value: Type.String(), label: Type.String(), detail: Type.Optional(Type.String()), recommended: Type.Optional(Type.Boolean()) }))),
+    freeText: Type.Optional(Type.Boolean({ description: 'Use a required written answer instead of options.' })),
+    note: Type.Optional(Type.Boolean({ description: 'Include an optional note input for this decision.' })),
+  }), { minItems: 1, maxItems: 49, description: 'Decisions to show. Required when publishing.' })),
+});
 const command = promisify(execFile);
 const storage = join(root, 'decision-pages');
 const indexFor = (storage: string, owner: Owner) => join(storage, 'owners', `${createHash('sha256').update(owner).digest('hex')}.json`);
@@ -21,7 +37,7 @@ function pendingFor(owner: Owner, storage: string) {
   const slug = readData<string>(indexFor(storage, owner));
   if (!slug || !slugPattern.test(slug)) return;
   const request = readPage(storage, slug);
-  if (request?.owner === owner && !retired(storage, slug) && readOutcome(storage, slug) !== null) return request;
+  if (request?.owner === owner && !retired(storage, slug) && readOutcome(storage, slug) !== null && !expireDecision(storage, request)) return request;
 }
 export function pendingDecisionLink(owner: Owner) {
   try { const pending = pendingFor(owner, storage); return pending && decisionLink(pending); }
@@ -103,6 +119,12 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
     const index = indexFor(dir, pg.owner);
     locked(`${index}.lock`, () => { if (readData(index) === pg.slug) rmSync(index, { force: true }); });
   };
+  const cancel = (pg: Pending) => {
+    if (!saveOutcome(dir, pg.slug, null)) return false;
+    retire(pg);
+    display();
+    return true;
+  };
   const poll = async (restoring = false) => {
     const run = active;
     if (!run || publishing || checking) return;
@@ -119,7 +141,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
         retryAt = Date.now() + 2500;
         try {
           const fromPortal = await checkExternal(pg, pg.transport.answersUrl, run.signal);
-          if (fromPortal && live(run, owner)) saveOutcome(dir, pg.slug, fromPortal);
+          if (fromPortal && live(run, owner) && !expireDecision(dir, pg)) saveOutcome(dir, pg.slug, fromPortal);
         } catch { /* A temporarily unavailable portal does not end the decision. */ }
         record = readOutcome(dir, pg.slug);
       } else if (record === undefined && 'builtIn' in pg.transport && Date.now() >= retryAt) {
@@ -127,7 +149,11 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
         await ensureServer(dir, pg.transport.builtIn);
       }
       if (!live(run, owner)) return;
-      if (record === null) { display(); return; }
+      if (record === null) {
+        // A cancellation can be followed by a replacement while an external check is in flight.
+        if (!pendingFor(owner, dir)) display();
+        return;
+      }
       if (record && (queued?.slug !== pg.slug || Date.now() - queued.at >= 10_000) && run.ctx.isIdle()) {
         queued = { slug: pg.slug, at: Date.now() };
         // Pi persists the custom message as part of the resumed turn. Retire the page only after
@@ -159,20 +185,26 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
   });
 
   pi.registerTool({ name: decideTool, label: 'Publish decision page', defaultActive: options.defaultActive ?? false,
-    description: 'Publish a visual decision page, then tell the user its URL and end your turn. Their form answers will resume this session automatically. Use the same language as the user.',
+    description: 'Publish a visual decision page with title and decisions. Use the user’s language and set language to its tag (for example ko or en). Give the user the URL and end your turn; their form answers will resume this session. If they answer in chat or no longer need this page, call with action: cancel. Cancel before publishing a replacement.',
     parameters: decisionParameters,
     async execute(_id, input, _signal, _update, ctx) {
       const owner = options.owner(ctx), run = active;
       if (!owner || !run) throw new Error('team_decide is only available to an active main session or team lead.');
       if (publishing) throw new Error('A decision page is already being published.');
-      if (pendingFor(owner, dir)) throw new Error('This session already has a decision page. Use /team-decision to see its URL, cancel it, or re-publish it.');
+      const existing = pendingFor(owner, dir);
+      if (input.action === 'cancel') {
+        if (!existing) return { details: {}, content: [{ type: 'text', text: 'No pending decision page.' }] };
+        if (!cancel(existing)) throw new Error('The page is already finished. Submitted answers are kept for delivery.');
+        return { details: { slug: existing.slug }, content: [{ type: 'text', text: 'Decision page cancelled.' }] };
+      }
+      if (existing) throw new Error('This session already has a decision page. If it is no longer needed, call team_decide with action: cancel before publishing again.');
       const transport = config();
       const { page, assets } = preparePage(input, ctx.cwd);
       const slug = makeSlug();
       const stage = publicDir(dir, slug);
       const published = Date.now();
       publishing = true;
-      let committed = false;
+      let committed: Pending | undefined;
       try {
         mkdir(stage);
         for (const [name, source] of assets) copyFileSync(source, join(stage, name));
@@ -184,21 +216,30 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
           const signal = _signal ? AbortSignal.any([run.signal, _signal]) : run.signal;
           ready = { ...pg, ...await publishExternal(transport, slug, stage, signal) };
         } else {
-          await ensureServer(dir, transport);
           ready = { ...pg, url: `${serverBase(transport)}/${slug}/`, transport: { builtIn: transport } };
         }
-        if (!live(run, owner) || _signal?.aborted) throw new Error('Session stopped before publication completed.');
+        const verifySession = () => {
+          if (!live(run, owner) || _signal?.aborted) throw new Error('Session stopped before publication completed.');
+        };
+        verifySession();
         locked(`${indexFor(dir, owner)}.lock`, () => {
           if (pendingFor(owner, dir)) throw new Error('This session already has a decision page.');
           savePage(dir, ready);
           writeData(indexFor(dir, owner), slug);
         });
-        committed = true;
+        committed = ready;
+        // Commit before checking server health so an idle server sees the page before it stops.
+        if ('builtIn' in ready.transport) await ensureServer(dir, ready.transport.builtIn);
+        verifySession();
+        if (readOutcome(dir, slug) === null) throw new Error('The decision page was cancelled during publication.');
         retryAt = Date.now() + 2500;
         display(decisionLink(ready));
         return { details: { slug, url: ready.url }, content: [{ type: 'text', text: `Decision page: ${ready.url}\nGive this URL to the user and end your turn now. The session will resume when they submit their answers.` }] };
-      } catch (e) { if (!committed) rmSync(pageDir(dir, slug), { force: true, recursive: true }); throw e; }
-      finally { publishing = false; }
+      } catch (e) {
+        if (committed) cancel(committed);
+        else rmSync(pageDir(dir, slug), { force: true, recursive: true });
+        throw e;
+      } finally { publishing = false; }
     },
   });
   pi.registerCommand('team-decision', { description: 'Show, cancel, or re-publish this session’s decision page', async handler(input, ctx) {
@@ -209,9 +250,8 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
       switch (input.trim()) {
         case '': case 'status': return notify(ctx, `${pg.page.title}: ${pg.url}`);
         case 'cancel':
-          if (!saveOutcome(dir, pg.slug, null)) return notify(ctx, 'Answers have already been submitted.', 'warning');
-          retire(pg);
-          display();
+          if (publishing) return notify(ctx, 'The decision page is being published. Try again when it finishes.', 'warning');
+          if (!cancel(pg)) return notify(ctx, 'The decision page is already finished.', 'warning');
           return notify(ctx, 'Decision cancelled.');
         case 'republish': {
           if (publishing || readOutcome(dir, pg.slug) !== undefined) return notify(ctx, 'The decision cannot be re-published right now.', 'warning');

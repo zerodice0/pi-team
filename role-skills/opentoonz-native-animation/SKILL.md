@@ -20,7 +20,7 @@ description: OpenToonz 1.8로 2D 애니메이션 장면(.tnz)을 코드로 작�
    ```
 
    - 세션 안의 `DISPLAY`는 KWin이 정합니다(예: `:2`). 스크립트가 끝나면 KWin도 함께 끝납니다. 끝난 뒤 `kwin_wayland --virtual`과 자기 OpenToonz 프로세스가 남지 않았는지 확인합니다.
-   - 스크립트 안에서 `export QT_QPA_PLATFORM=xcb`를 직접 지정합니다. 바깥의 `QT_QPA_PLATFORM=offscreen`이 새어 들어오면, 실행기가 `${QT_QPA_PLATFORM:-xcb}`를 따르므로 창이 하나도 생기지 않습니다.
+   - 스크립트 안에서 `export QT_QPA_PLATFORM=xcb`를 직접 지정합니다. 실행기가 `${QT_QPA_PLATFORM:-xcb}`를 따른다면, 바깥의 `QT_QPA_PLATFORM=offscreen`이 새어 들어올 때 창이 생기지 않습니다.
    - 추가 설치나 sudo가 필요 없습니다(KWin 6.8.3에서 확인). Xvfb를 새로 설치하지 않습니다.
    - `kwin_wayland`가 없는 호스트에서만 사용자 세션 값을 씁니다. 매 실행 직전에 `systemctl --user show-environment`에서 `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`를 가져옵니다. 여기에 `DISPLAY`가 없으면(Steam 게임 모드의 gamescope 세션 등) `/run/user/<uid>/gamescope-environment`를 확인합니다. 이 경로는 앱이 사용자 화면에 뜨므로, 그렇게 했다고 보고합니다. `XAUTHORITY` 경로는 로그인마다 바뀌므로 기록된 값을 재사용하지 않습니다.
 4. **도구를 확인합니다.** 창 조작에 `xdotool`, 창 캡처에 ImageMagick `import`, 인코딩에 `ffmpeg`·`ffprobe`, 픽셀 검사에 Pillow·numpy가 있는 Python이 필요합니다. PATH의 `python3`가 Pillow 없는 인터프리터로 잡힐 수 있으니 실제 인터프리터를 확인합니다.

@@ -1,21 +1,5 @@
-import { Type } from 'typebox';
 import { statSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
-
-export const decisionParameters = Type.Object({
-  title: Type.String({ description: 'Page title.' }),
-  intro: Type.Optional(Type.String()),
-  language: Type.Optional(Type.String({ description: 'Specify the language tag of the supplied text (for example en or ko).' })),
-  decisions: Type.Array(Type.Object({
-    id: Type.String({ description: 'Stable identifier for this decision.' }),
-    title: Type.String(),
-    context: Type.String({ description: 'Brief context needed to decide.' }),
-    visuals: Type.Optional(Type.Array(Type.Object({ path: Type.String(), caption: Type.String() }))),
-    options: Type.Optional(Type.Array(Type.Object({ value: Type.String(), label: Type.String(), detail: Type.Optional(Type.String()), recommended: Type.Optional(Type.Boolean()) }))),
-    freeText: Type.Optional(Type.Boolean({ description: 'Use a required written answer instead of options.' })),
-    note: Type.Optional(Type.Boolean({ description: 'Include an optional note input for this decision.' })),
-  }), { minItems: 1, maxItems: 49 }),
-});
 
 export const assetTypes: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',

@@ -86,7 +86,16 @@ export function retirePage(root: string, slug: string) {
   writeData(join(pageDir(root, slug), 'finished.json'), Date.now(), true);
   rmSync(publicDir(root, slug), { recursive: true, force: true });
 }
+export const decisionLifetime = 7 * 86_400_000;
 const retention = 30 * 86_400_000;
+// Expiry competes with submissions just like a cancellation, so it cannot discard a saved answer.
+export function expireDecision(root: string, page: Pending) {
+  if (Date.now() - page.published < decisionLifetime) return false;
+  const outcome = readOutcome(root, page.slug);
+  if (outcome !== null && (outcome !== undefined || !saveOutcome(root, page.slug, null))) return false;
+  if (!retired(root, page.slug)) retirePage(root, page.slug);
+  return true;
+}
 export function pageSlugs(root: string) {
   try { return readdirSync(join(root, 'pages'), { withFileTypes: true }).filter(e => e.isDirectory() && slugPattern.test(e.name)).map(e => e.name); }
   catch (e) { if (fsCode(e) === 'ENOENT') return []; throw e; }
@@ -95,8 +104,10 @@ export function pruneDecisions(root: string) {
   for (const slug of pageSlugs(root)) {
     const dir = pageDir(root, slug);
     try {
+      const page = readPage(root, slug);
       const time = retired(root, slug);
-      if ((time && Date.now() - time > retention) || (!readPage(root, slug) && Date.now() - statSync(dir).mtimeMs > retention)) rmSync(dir, { recursive: true, force: true });
+      if ((time && Date.now() - time > retention) || (!page && Date.now() - statSync(dir).mtimeMs > retention)) rmSync(dir, { recursive: true, force: true });
+      else if (page && !time) expireDecision(root, page);
     } catch { /* Leave unreadable records intact. */ }
   }
 }

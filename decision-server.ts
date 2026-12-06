@@ -1,13 +1,14 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, closeSync, createReadStream, fstatSync, openSync, realpathSync } from 'node:fs';
+import { appendFileSync, constants, closeSync, createReadStream, fstatSync, openSync, realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createConnection, createServer as createControl } from 'node:net';
-import { extname, join } from 'node:path';
+import { delimiter, extname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { assetTypes, escapeHtml, formLimit, labelsFor, parseSubmission } from './decision-page.ts';
-import { type BuiltInConfig, decisionConfig, decisionLockPort, external, formName, mkdir, pageSlugs, pruneDecisions, publicDir, readOutcome, readPage, saveOutcome, serverBase } from './decision-store.ts';
+import { type BuiltInConfig, decisionLockPort, expireDecision, formName, mkdir, pageSlugs, pruneDecisions, publicDir, readOutcome, readPage, saveOutcome, serverBase } from './decision-store.ts';
 
 const mediaName = /^media-[1-9]\d*\.[a-z0-9]+$/;
 const security = {
@@ -78,7 +79,7 @@ export function decisionHandler(root: string, config: BuiltInConfig) {
       if (!outcome) return response(res, 404, 'No answers.');
       return response(res, 200, JSON.stringify(outcome), 'application/json; charset=utf-8');
     }
-    if (outcome !== undefined) return response(res, 410, 'This decision page is finished.');
+    if (outcome !== undefined || expireDecision(root, manifest)) return response(res, 410, 'This decision page is finished.');
     if (asset === 'answers' && req.method === 'POST') {
       if (!req.headers.origin || !origins.has(req.headers.origin)) return rejectBody(req, res, 403, 'Invalid form origin.');
       if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return rejectBody(req, res, 415, 'Expected a URL-encoded form.');
@@ -93,7 +94,7 @@ export function decisionHandler(root: string, config: BuiltInConfig) {
       let answers;
       try { answers = parseSubmission(manifest.page, formName(slug), manifest.published, new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
       catch { return response(res, 400, 'Invalid or incomplete decision answers.'); }
-      if (!saveOutcome(root, slug, answers)) return response(res, 410, 'This decision page is finished.');
+      if (expireDecision(root, manifest) || !saveOutcome(root, slug, answers)) return response(res, 410, 'This decision page is finished.');
       const lang = manifest.page.language;
       const saved = labelsFor(lang)[5];
       return response(res, 200, `<!doctype html><html lang="${escapeHtml(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${saved}</title><p>${saved}</p></html>`, 'text/html; charset=utf-8');
@@ -113,20 +114,26 @@ export function decisionServer(root: string, config: BuiltInConfig, idleMs = 30_
     void handler(req, res).catch(() => { if (res.headersSent) res.destroy(); else response(res, 500, 'Could not process decision request.'); });
   });
   server.setTimeout(15_000, socket => socket.destroy());
-  const pending = () => pageSlugs(root).some(slug => {
-    try {
-      const manifest = readPage(root, slug);
-      return manifest && 'builtIn' in manifest.transport && readOutcome(root, slug) === undefined;
-    } catch { return false; }
+  const pending = () => {
+    let found = false;
+    for (const slug of pageSlugs(root)) {
+      try {
+        const manifest = readPage(root, slug);
+        if (manifest && 'builtIn' in manifest.transport && readOutcome(root, slug) === undefined && !expireDecision(root, manifest)) found = true;
+      } catch { /* Ignore unreadable pages. */ }
+    }
+    return found;
+  };
+  server.once('listening', () => {
+    let emptySince = Date.now();
+    const tick = setInterval(() => {
+      try {
+        if (pending()) emptySince = Date.now();
+        else if (Date.now() - emptySince >= idleMs) { server.close(); server.closeAllConnections(); }
+      } catch { /* Retry the scan on a transient filesystem failure. */ }
+    }, checkMs).unref();
+    server.once('close', () => clearInterval(tick));
   });
-  let emptySince = Date.now();
-  const tick = setInterval(() => {
-    try {
-      if (pending()) emptySince = Date.now();
-      else if (Date.now() - emptySince >= idleMs) { server.close(); server.closeAllConnections(); }
-    } catch { /* Retry the scan on a transient filesystem failure. */ }
-  }, checkMs).unref();
-  server.once('close', () => clearInterval(tick));
   return server;
 }
 
@@ -139,35 +146,71 @@ const health = () => new Promise<string>(resolve => {
   socket.on('data', data => { value += data.toString('utf8'); if (value.length > 64) done(); });
 });
 
+const run = promisify(execFile);
+const plainNode = () => process.release.name === 'node' && !process.versions.bun &&
+  !('sea' in process.features && process.features.sea) && !process.getBuiltinModule?.('node:sea')?.isSea();
+
+async function nodeExecutable() {
+  if (plainNode()) return process.execPath;
+  // An embedded Pi's executable is not a Node CLI. Skip even aliases to the same binary.
+  let current = process.execPath;
+  try { current = realpathSync(current); } catch { /* The binary may have been replaced during an upgrade. */ }
+  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
+    const node = resolve(dir, process.platform === 'win32' ? 'node.exe' : 'node');
+    try {
+      if (realpathSync(node) === current) continue;
+      const { stdout } = await run(node, ['-p',
+        `const [major, minor] = process.versions.node.split('.').map(Number);
+         (${plainNode.toString()})() && (major > 22 || (major === 22 && minor >= 19)) ? 'pi-team-node' : ''`,
+      ], { timeout: 1000, maxBuffer: 4096, windowsHide: true });
+      if (stdout.trim() === 'pi-team-node') return node;
+    } catch { /* Try the next PATH entry. */ }
+  }
+}
+
 export async function ensureDecisionServer(root: string, config: BuiltInConfig) {
   mkdir(root);
   const real = realpathSync(root);
   const expected = identity(real, config);
-  const found = await health();
-  if (found === expected) return;
-  if (found) throw new Error('Another pi-team decision server is active with a different configuration or data directory.');
-  // The daemon holds the exclusive loopback control port for its lifetime, not a PID file.
-  // Concurrent launches race on bind, and losing sessions reuse the matching winner.
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--serve-decisions', real, JSON.stringify(config)], {
-    detached: true, stdio: 'ignore', windowsHide: true,
-  });
-  let failure: Error | undefined;
-  child.on('error', e => { failure = e; });
-  child.unref();
+  const matching = async () => {
+    const found = await health();
+    if (found && found !== expected) throw new Error('Another pi-team decision server is active with a different configuration or data directory.');
+    return found === expected;
+  };
+  if (await matching()) return;
+  const node = await nodeExecutable();
+  if (await matching()) return;
+  const log = join(real, 'daemon.log');
+  const logFailure = (error: unknown) => {
+    try { appendFileSync(log, `${new Date().toISOString()} ${String(error)}\n`, { mode: 0o600 }); }
+    catch { /* The launcher still reports the log path if the filesystem becomes unavailable. */ }
+  };
+  // Concurrent launches race on the loopback control port and reuse the matching winner.
+  if (node) {
+    const stderr = openSync(log, 'a', 0o600);
+    try {
+      const entry = fileURLToPath(new URL('./decision-daemon.ts', import.meta.url));
+      const child = spawn(node, [entry, real, JSON.stringify(config)], {
+        detached: true, stdio: ['ignore', 'ignore', stderr], windowsHide: true,
+      });
+      child.on('error', logFailure);
+      child.unref();
+    } finally { closeSync(stderr); }
+  } else {
+    void startDecisionDaemon(real, config, true).catch(logFailure);
+  }
   const until = Date.now() + 4000;
   do {
-    if (failure) throw failure;
     await sleep(75);
-    const found = await health();
-    if (found === expected) return;
-    if (found) throw new Error('Another pi-team decision server is active with a different configuration or data directory.');
+    if (await matching()) return;
   } while (Date.now() < until);
-  throw new Error(`Decision server did not start. Check that ${config.bind}:${config.port} and loopback control port ${decisionLockPort} are available.`);
+  throw new Error(`Decision server did not start. See ${log} for details.`);
 }
 
-async function daemon(root: string, config: BuiltInConfig) {
+export async function startDecisionDaemon(root: string, config: BuiltInConfig, inProcess = false) {
+  let server: ReturnType<typeof decisionServer> | undefined;
   let ready = false;
-  const control = createControl(socket => { socket.on('error', () => {}); socket.end(ready ? identity(root, config) : ''); });
+  const control = createControl(socket => { socket.on('error', () => {}); socket.end(ready && server?.listening ? identity(root, config) : ''); });
   const listen = (server: ReturnType<typeof createControl>, port: number, host: string) => new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen({ host, port, exclusive: true }, () => { server.removeListener('error', reject); resolve(); });
@@ -175,17 +218,10 @@ async function daemon(root: string, config: BuiltInConfig) {
   await listen(control, decisionLockPort, '127.0.0.1');
   try {
     pruneDecisions(root);
-    const server = decisionServer(root, config);
+    server = decisionServer(root, config);
     server.once('close', () => { ready = false; control.close(); });
     await listen(server, config.port, config.bind);
     ready = true;
+    if (inProcess) { server.unref(); control.unref(); }
   } catch (e) { control.close(); throw e; }
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--serve-decisions') {
-  try {
-    const config = decisionConfig(JSON.parse(process.argv[4]));
-    if (external(config)) throw new Error('Expected built-in decision server configuration.');
-    await daemon(process.argv[3], config);
-  } catch (e) { console.error(String(e)); process.exitCode = 1; }
 }
