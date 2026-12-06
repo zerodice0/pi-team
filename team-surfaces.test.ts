@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ import { after, test, type TestContext } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { Participant, Team } from './registry.ts';
 import type { Catalog, Presets } from './presets.ts';
+import type { RunStat } from './stats.ts';
 
 const temp = mkdtempSync(join(tmpdir(), 'pi-team-surfaces-'));
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -27,9 +28,9 @@ const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
 const { presetCatalog } = await import('./presets.ts');
-const { guardDelegation } = await import('./index.ts');
-const { leadPrompt } = await import('./lifecycle.ts');
-const { loadStats, trackRun } = await import('./stats.ts');
+const { guardDelegation, registerTeamReport } = await import('./index.ts');
+const { closeGuide, closeTeam, leadPrompt } = await import('./lifecycle.ts');
+const { loadStats, retroAsk, retroDraft, retroReport, statsDir, trackRun } = await import('./stats.ts');
 const { board, status, widget } = await import('./board.ts');
 const { teamLines, teamPanel } = await import('./panel.ts');
 const { readOverrides, setOverride, teamRoutes } = await import('./overrides.ts');
@@ -463,6 +464,73 @@ test('main and lead prompts treat a long-running tool notice as a status signal 
   const pattern = /^- If a needs-attention notice only reports a long-running tool or no recent output, check status once if unsure; do not steer or tell the user unless the run is stuck or failed\.$/m;
   assert.match(sections['pi-team-main'], pattern);
   assert.match(leadPrompt({ ...fixture('lead-attention', cwd), preset: 'test' }, sessionPresets), pattern);
+});
+
+function retroFixture(id: string) {
+  const cwd = checkout(id);
+  execFileSync('git', ['-c', 'user.name=Retro Test', '-c', 'user.email=retro@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', 'Base'], { cwd });
+  const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+  const team = { ...fixture(id, cwd), preset: 'test', baseCommit };
+  writeJson(join(teamDir(id), 'team.json'), team);
+  const { api, tools } = session(cwd, `${id}-owner`, false);
+  let done = 0;
+  registerTeamReport(api, team, () => { done++; });
+  const recordRun = (watchBash: number) => writeJson(join(statsDir, `${id}-lead.json`), {
+    v: 1, team: id, preset: team.preset, repo: cwd, role: 'orchestrator', key: 'lead', sessionId: 'retro-lead',
+    startedAt: 1, endedAt: 2, state: 'done', resumed: false, models: [], turns: 4, cost: 0, maxContext: 0,
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, skills: { listed: [], listedChars: 0, read: [] }, watchBash,
+  } satisfies RunStat);
+  const execute = async (status = 'done') => (await tools.get('team_report')!.execute('report', { summary: 'Finished.', status })).content[0].text;
+  return { team, recordRun, execute, done: () => done, summaryPath: join(teamDir(id), 'summary.md'), retroPath: join(teamDir(id), 'retro.md') };
+}
+
+test('team_report saves the full draft but does not ask for review without a signal', async () => {
+  const { team, recordRun, execute, done, summaryPath, retroPath } = retroFixture('retro-no-signal');
+  recordRun(9);
+  assert.equal(await execute('working'), summaryPath);
+  assert.equal(existsSync(retroPath), false);
+  assert.equal(done(), 0);
+
+  assert.equal(await execute(), [summaryPath, '', `Retrospective saved to ${retroPath}: no signals.`, `- ${closeGuide(team.id)}`].join('\n'));
+  assert.equal(done(), 1);
+  const full = readFileSync(retroPath, 'utf8');
+  assert.match(full, /## Runs\n- lead [^\n]+watch calls 9\n\n## Signals\n- Nothing stands out\.\n$/);
+  assert.equal(full, `${retroReport(team.id)}\n`);
+});
+
+test('team_report returns the full draft and review instructions when there is a signal', async () => {
+  const { team, recordRun, execute, summaryPath, retroPath } = retroFixture('retro-with-signal');
+  recordRun(10);
+  const result = await execute();
+  const full = retroReport(team.id);
+  assert.match(full, /## Signals\n- The lead \(lead\) watched processes or logs in 10 shell calls:/);
+  assert.equal(result, [summaryPath, '', full, '', retroAsk, `- ${closeGuide(team.id)}`].join('\n'));
+  assert.equal(readFileSync(retroPath, 'utf8'), `${full}\n`);
+});
+
+test('closing the team refreshes the full draft before archiving it', async () => {
+  const { team, recordRun, execute } = retroFixture('retro-close-refresh');
+  recordRun(9);
+  await execute();
+  recordRun(10);
+  closeTeam(team.id, false, false, true);
+  const archived = readFileSync(join(root, 'archive', team.id, 'retro.md'), 'utf8');
+  assert.match(archived, /## Signals\n- The lead \(lead\) watched processes or logs in 10 shell calls:/);
+  assert.equal(archived, `${retroReport(team.id)}\n`);
+});
+
+test('the lead prompt gives the same retrospective guidance before and after a signal', () => {
+  const { team, recordRun } = retroFixture('retro-static-prompt');
+  assert.deepEqual(retroDraft(team.id), { text: `No run records for team ${team.id}.`, hasSignals: false });
+  const prompt = leadPrompt(team, sessionPresets);
+  assert.match(prompt, /^- When you finish with team_report status done, it saves a retrospective draft built from the run records\. Follow the review instructions briefly if it returns them; if it reports no signals, skip the review\.$/m);
+
+  recordRun(9);
+  assert.equal(retroDraft(team.id).hasSignals, false);
+  assert.equal(leadPrompt(team, sessionPresets), prompt);
+  recordRun(10);
+  assert.equal(retroDraft(team.id).hasSignals, true);
+  assert.equal(leadPrompt(team, sessionPresets), prompt);
 });
 
 test('scout telemetry saves distinct successful read paths without merging resumed reads', async t => {

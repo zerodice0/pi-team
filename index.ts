@@ -32,7 +32,7 @@ import { listedRoleSkills, repoSkills, roleSkillCatalog, skillSize } from './ski
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { resolveLaunchOutput, type Launch } from './subagents.ts';
 import { weeklyRetro } from './weekly-retro.ts';
-import { backfillStats, directWork, loadStats, retroAsk, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
+import { backfillStats, directWork, loadStats, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
 import { clipText, errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
 interface Registration { dispose(): void }
@@ -346,6 +346,21 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
   } catch { /* completions are a convenience */ }
   return null;
 }
+export function registerTeamReport(pi: ExtensionAPI, team: Team, markDone: () => void) {
+  pi.registerTool({ name: 'team_report', label: 'Team report', description: 'Save the team summary and gathered outcomes to summary.md. Use status done on completion.',
+    parameters: Type.Object({ summary: Type.String(), status: Type.String() }),
+    async execute(_id, p) {
+      const path = report(team, p.summary, p.status);
+      if (p.status !== 'done') return text(path);
+      markDone();
+      const retro = retroDraft(team.id);
+      const retroPath = writeRetro(team.id, retro.text);
+      const close = `- ${closeGuide(team.id)}`;
+      if (retro.hasSignals) return text([path, '', retro.text, '', retroAsk, close].join('\n'));
+      const saved = retroPath ? `Retrospective saved to ${retroPath}: no signals.` : 'Retrospective could not be saved: no signals.';
+      return text([path, '', saved, close].join('\n'));
+    } });
+}
 export default async function piTeam(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return; // The required child extension owns member mode.
   const mode = process.env.PI_TEAM_ROLE;
@@ -488,17 +503,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (e.toolName === 'write' || e.toolName === 'edit') return { block: true, reason: 'This orchestrator role is read-only.' };
     });
     registerTeamSkills(pi, presets[team.preset], team.worktree);
-    pi.registerTool({ name: 'team_report', label: 'Team report', description: 'Save the team summary and gathered outcomes to summary.md. Use status done on completion.',
-      parameters: Type.Object({ summary: Type.String(), status: Type.String() }),
-      async execute(_id, p) {
-        const path = report(team, p.summary, p.status);
-        if (p.status !== 'done') return text(path);
-        lead.update('done');
-        // A retrospective draft from the run records; the lead turns only lasting patterns into lessons.
-        const retro = retroReport(team.id);
-        writeRetro(team.id, retro);
-        return text([path, '', retro, '', retroAsk, `- ${closeGuide(team.id)}`].join('\n'));
-      } });
+    registerTeamReport(pi, team, () => lead.update('done'));
   }
   const show = (ctx: ExtensionContext, output: string) => { if (ctx.hasUI) ctx.ui.notify(output, 'info'); else process.stdout.write(`${output}\n`); };
   pi.registerCommand('team', { description: 'Start, inspect, message or close a Pi team',

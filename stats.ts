@@ -645,9 +645,9 @@ function knownReportPreset(teamId: string, teamsDir: string): Presets {
 
 // A retrospective draft for one team, computed from its run records and compared with the same
 // roles in other teams. It costs no model tokens; the lead decides what, if anything, becomes a lesson.
-export function retroReport(teamId: string, all = loadStats(), teamsDir = root) {
+export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
   const runs = all.filter(s => s.team === teamId && !legacyMainLead(s));
-  if (!runs.length) return `No run records for team ${teamId}.`;
+  if (!runs.length) return { text: `No run records for team ${teamId}.`, hasSignals: false };
   // Old records required five sections. Optional file/artifact gaps need not be counted again.
   const presets = runs.some(r => r.report?.missing.some(m => m === 'Changed files' || m === 'Artifacts')) ? knownReportPreset(teamId, teamsDir) : {};
   const reportOf = (r: RunStat) => r.report && (reportFilesRequired(r.role, presets[r.preset]?.[r.role]) ? r.report : {
@@ -739,8 +739,12 @@ export function retroReport(teamId: string, all = loadStats(), teamsDir = root) 
   if (loose.length) notes.push(`${loose.length} of ${reported.length} reports were not in the standard form.`);
   const extra = runs.flatMap(r => (r.skills.extra ?? []).map(n => `${n} (${r.role})`));
   if (extra.length) notes.push(`Members read or ran scripts from skills their role does not list: ${[...new Set(extra)].join(', ')}.`);
-  lines.push('', '## Signals', ...(notes.length ? notes.map(n => `- ${n}`) : ['- Nothing stands out.']));
-  return lines.join('\n');
+  const hasSignals = notes.length > 0;
+  lines.push('', '## Signals', ...(hasSignals ? notes.map(n => `- ${n}`) : ['- Nothing stands out.']));
+  return { text: lines.join('\n'), hasSignals };
+}
+export function retroReport(teamId: string, all = loadStats(), teamsDir = root) {
+  return retroDraft(teamId, all, teamsDir).text;
 }
 export const retroAsk = [
   'Review this retrospective draft before you finish:',
@@ -750,5 +754,6 @@ export const retroAsk = [
 ].join('\n');
 // Saved beside summary.md so it is archived with the team; stats records stay in teams/stats.
 export function writeRetro(teamId: string, retro: string, dir = join(root, teamId)) {
-  try { writeFileSync(join(dir, 'retro.md'), `${retro}\n`); } catch { /* the draft is a convenience */ }
+  const path = join(dir, 'retro.md');
+  try { writeFileSync(path, `${retro}\n`); return path; } catch { /* the draft is a convenience */ }
 }
