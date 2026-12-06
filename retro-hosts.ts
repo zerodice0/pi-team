@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mainConfigPath, readJson } from './registry.ts';
 import { retroSchemaVersion, type RetroExport } from './retro-export.ts';
+import { validateRetroReport } from './retro-schema.ts';
 
 const maxHosts = 16;
 const maxOutput = 8 * 1024 * 1024;
@@ -47,29 +48,32 @@ export function remoteRetroWindow(env = process.env) {
   if (since === undefined || until === undefined) throw new Error('Invalid remote retrospective window.');
   return { since: new Date(since), now: new Date(until) };
 }
+const frame = `\nPI_TEAM_RETRO_JSON_V${retroSchemaVersion}\n`;
 function remoteCommand(since: Date, now: Date, all: boolean) {
   const start = since.getTime(), end = now.getTime();
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) throw new Error('Invalid retrospective window.');
-  // Only a fixed command, numeric timestamps and a fixed flag cross the SSH shell boundary.
-  return 'unset PI_SUBAGENT_CHILD; cd /tmp && ' +
+  // The login shell only parses `exec /bin/sh -c` and one literal string. The script has
+  // no single quotes or backslashes, so POSIX shells, fish and csh agree on its quoting.
+  // The frame lets us ignore startup output from that shell before the command runs.
+  const script = `unset PI_SUBAGENT_CHILD; echo; echo ${frame.trim()}; cd /tmp && ` +
     'PATH="$HOME/.pi/agent/bin:$HOME/.local/bin:$HOME/bin:$PATH" ' +
-    `${envStart}=${start} ${envEnd}=${end} exec pi --offline --no-session -p '/team retro --json${all ? ' --all' : ''}' </dev/null`;
+    `${envStart}=${start} ${envEnd}=${end} exec pi --offline --no-session -p "/team retro --json${all ? ' --all' : ''}" </dev/null`;
+  return `exec /bin/sh -c '${script}'`;
 }
 
 type RemoteResult = { destination: string; report: RetroExport } | { destination: string; error: string };
-function remoteReport(text: string, since: Date, now: Date): RetroExport | undefined {
-  let data: unknown;
-  try { data = JSON.parse(text); } catch { return; }
-  if (!data || typeof data !== 'object') return;
-  const d = data as Partial<RetroExport>;
-  if (d.schemaVersion === retroSchemaVersion && typeof d.host === 'string' && d.host.length > 0 && d.host.length <= 255 &&
-      !/[\x00-\x1f\x7f]/.test(d.host) && d.window?.since === since.toISOString() && d.window?.until === now.toISOString() &&
-      d.worktreeDrafts && Array.isArray(d.worktreeDrafts.items) && d.mainActivity && d.roleTotals && d.sessionTotals &&
-      d.toolErrors && d.checkpointNotices && d.checks && d.skillUse && d.sequentialReadOverlap) return d as RetroExport;
+const timeoutEnv = 'PI_TEAM_RETRO_SSH_TIMEOUT_MS';
+export function retroSshTimeout(env: NodeJS.ProcessEnv) {
+  const value = env[timeoutEnv];
+  if (value === undefined) return 180_000;
+  if (!/^\d{1,7}$/.test(value) || Number(value) < 1_000 || Number(value) > 3_600_000) {
+    throw new Error(`${timeoutEnv} must be an integer from 1000 to 3600000 (milliseconds).`);
+  }
+  return Number(value);
 }
 
 export function fetchRetroHost(host: string, since: Date, now: Date, all: boolean,
-  { timeout = 60_000, env = process.env } = {}): Promise<RemoteResult> {
+  { env = process.env, timeout = retroSshTimeout(env) } = {}): Promise<RemoteResult> {
   validateRetroHosts([host]);
   const command = remoteCommand(since, now, all);
   return new Promise(resolve => {
@@ -78,12 +82,13 @@ export function fetchRetroHost(host: string, since: Date, now: Date, all: boolea
     (error, stdout) => {
       if (error) {
         const detail = error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output exceeded the size limit'
-          : error.killed ? `timed out after ${timeout} ms` : `ssh or remote pi failed (exit ${error.code ?? error.signal ?? 'unknown'})`;
+          : error.killed ? `timed out after ${timeout} ms (raise ${timeoutEnv} or use a shorter window)` : `ssh or remote pi failed (exit ${error.code ?? error.signal ?? 'unknown'})`;
         resolve({ destination: host, error: detail });
         return;
       }
-      const report = remoteReport(stdout, since, now);
-      resolve(report ? { destination: host, report } : { destination: host, error: 'invalid JSON, unsupported schema, or mismatched time window' });
+      const marker = stdout.lastIndexOf(frame);
+      const report = marker < 0 ? undefined : validateRetroReport(stdout.slice(marker + frame.length), since, now);
+      resolve(report ? { destination: host, report } : { destination: host, error: 'invalid retrospective report (JSON, schema, size, or time window)' });
     });
   });
 }

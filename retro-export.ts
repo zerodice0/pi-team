@@ -8,7 +8,8 @@ import { addTiming, finished, identity, participantSessions, summarizeSession, t
 import { retroInventory } from './weekly-retro.ts';
 
 export const retroSchemaVersion = 1;
-const defaultLimit = 10, allLimit = 100, signalsLimit = 20, evidenceLimit = 5;
+export const retroLimits = { default: 10, all: 100, signals: 20, evidence: 5 };
+const { default: defaultLimit, all: allLimit, signals: signalsLimit, evidence: evidenceLimit } = retroLimits;
 const capped = <T>(items: T[], limit: number) => ({ total: items.length, omitted: Math.max(0, items.length - limit), items: items.slice(0, limit) });
 const shortSignal = (s: string) => {
   const clean = maskSecrets(s).trim();
@@ -231,7 +232,8 @@ export async function retroExport(since: Date, all: boolean, dir = root, now = n
     roles.set(r.role, group);
   }
   const checkpoints = inWindow.flatMap(r => (r.checkpoints ?? []).filter(n => n.at >= start && n.at <= until)
-    .map(n => ({ team: r.team, member: r.key, role: r.role, path: sessions.get(recordId(r))?.path, ...n, at: time(n.at) })))
+    .map(({ at, level, mailId, cost, turns, compactions, lastOutputAt }) => ({ team: r.team, member: r.key, role: r.role,
+      path: sessions.get(recordId(r))?.path, at: time(at), level, mailId, cost, turns, compactions, lastOutputAt })))
     .sort((a, b) => b.cost - a.cost || a.at.localeCompare(b.at));
   const overlap = [];
   let overlaps = 0;

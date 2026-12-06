@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { standaloneRetro } from './index.ts';
+import { standalonePresetShow, standaloneRetro } from './index.ts';
 import { presetCatalog, roleAgent } from './presets.ts';
 import { retroExport } from './retro-export.ts';
-import { mergeRetros, readRetroHosts, remoteRetroWindow, saveRetroJson, validateRetroHosts } from './retro-hosts.ts';
+import { mergeRetros, readRetroHosts, remoteRetroWindow, retroSshTimeout, saveRetroJson, validateRetroHosts } from './retro-hosts.ts';
+import { validateRetroReport } from './retro-schema.ts';
 import { roleSkillCatalog } from './skills.ts';
 import { retroOptions } from './weekly-retro.ts';
 
@@ -81,6 +83,37 @@ test('retro joins saved drafts, current measurements, run snapshots and local se
   assert.equal(d.skillUse.items.find(r => r.name === 'extra')?.unlistedUseRuns, 1);
   assert.equal(d.sequentialReadOverlap.items[0]?.shared, 3);
   assert.doesNotMatch(JSON.stringify(d), /PRIVATE MESSAGE|Finished\.|Goal: implement/);
+  const wire = JSON.parse(JSON.stringify(d));
+  assert.deepEqual(validateRetroReport(JSON.stringify(wire), since, now), wire);
+  const extra = structuredClone(wire);
+  extra.rawTranscript = 'PRIVATE MESSAGE';
+  extra.worktreeDrafts.items[0].current.rawTranscript = 'PRIVATE MESSAGE';
+  extra.skillUse.items[0].sources.rawTranscript = 'PRIVATE MESSAGE';
+  assert.deepEqual(validateRetroReport(JSON.stringify(extra), since, now), wire);
+  const invalid = (edit: (copy: typeof wire) => void) => {
+    const copy = structuredClone(wire);
+    edit(copy);
+    assert.equal(validateRetroReport(JSON.stringify(copy), since, now), undefined);
+  };
+  invalid(copy => { copy.schemaVersion = 77; });
+  invalid(copy => { copy.window.until = since.toISOString(); });
+  invalid(copy => { copy.sessionTotals.lead.cost = '3'; });
+  invalid(copy => { copy.toolErrors.kinds.items[0].examples.items[0].line = 0; });
+  invalid(copy => { copy.worktreeDrafts.items[0].saved.signals.items = ['a'.repeat(401)]; });
+  invalid(copy => { copy.worktreeDrafts.items = Array(101).fill(copy.worktreeDrafts.items[0]); copy.worktreeDrafts.total = 101; });
+  invalid(copy => { copy.mainActivity.teams.omitted = 1; });
+});
+
+test('session scan stops at the first newer append and still measures the final in-window report', async t => {
+  const { write, exportJson } = fixture(t);
+  write('work/team.json', { id: 'work', kind: 'worktree', preset: 'mix' });
+  const path = write('task.jsonl', jsonl([user(1, 'Goal: implement'), turn(1, 2), turn(2, 3), turn(13, 90)]) + 'malformed newer tail\n'.repeat(50));
+  write('work/members/task.json', { sessionId: 'one', key: 'task-1', role: 'task', startedAt: at(1), at: at(3), state: 'done', sessionFile: path });
+  write('stats/task.json', { v: 1, team: 'work', role: 'task', sessionId: 'one', key: 'task-1', startedAt: at(1), endedAt: at(3), state: 'done', turns: 2, cost: 5 });
+  const report = await exportJson();
+  assert.deepEqual(report.sessionTotals.member, { cost: 5, turns: 2, compactions: 0 });
+  assert.equal(report.coverage.malformedLines, 0);
+  assert.equal(report.checks.examples.items.find(example => example.kind === 'report:silent')?.line, 3);
 });
 
 test('retro JSON caps details and signal lengths without limiting totals, including --all', async t => {
@@ -100,6 +133,9 @@ test('retro JSON caps details and signal lengths without limiting totals, includ
   assert.throws(() => retroOptions('--hosts --json', now), /Usage/);
   assert.ok(standaloneRetro(['--offline', '--no-session', '-p', '/team retro --json']));
   assert.ok(!standaloneRetro(['-p', '/team retro --json']));
+  assert.ok(standalonePresetShow(['--no-session', '-p', '/team preset show mix']));
+  assert.ok(!standalonePresetShow(['--no-session', '-p', '/team preset use mix']));
+  assert.ok(!standalonePresetShow(['-p', '/team preset show mix']));
 });
 
 test('retroHosts rejects malformed config and remote boundaries', t => {
@@ -112,12 +148,19 @@ test('retroHosts rejects malformed config and remote boundaries', t => {
   }
   assert.deepEqual(remoteRetroWindow({ PI_TEAM_RETRO_SINCE_MS: `${+since}`, PI_TEAM_RETRO_UNTIL_MS: `${+now}` }), { since, now });
   assert.throws(() => remoteRetroWindow({ PI_TEAM_RETRO_SINCE_MS: '1; ls', PI_TEAM_RETRO_UNTIL_MS: `${+now}` }), /Invalid/);
+  assert.equal(retroSshTimeout({}), 180_000);
+  assert.equal(retroSshTimeout({ PI_TEAM_RETRO_SSH_TIMEOUT_MS: '240000' }), 240_000);
+  for (const value of ['0', '999', '3600001', '1e5', '1; ls']) {
+    assert.throws(() => retroSshTimeout({ PI_TEAM_RETRO_SSH_TIMEOUT_MS: value }), /PI_TEAM_RETRO_SSH_TIMEOUT_MS/);
+  }
 });
 
 test('ssh on PATH receives separate arguments, isolates failures and saves a private merge', async t => {
   const { root, write, exportJson } = fixture(t);
   const local = await exportJson();
-  const remote = write('remote.json', { ...local, host: 'remote-host' });
+  const remote = write('remote.json', { ...local, host: 'remote-host', window: { ...local.window, unrecognized: 'private' }, rawTranscript: 'private' });
+  const wrong = write('wrong.json', { ...local, host: 'wrong-host', sessionTotals: { ...local.sessionTotals, lead: null } });
+  const shell = spawnSync('fish', ['--version'], { stdio: 'ignore' }).status === 0 ? 'fish' : '/bin/sh';
   mkdirSync(join(root, '.pi', 'agent', 'bin'), { recursive: true });
   writeFileSync(join(root, '.pi', 'agent', 'bin', 'pi'), `#!/bin/sh
 [ -z "\${PI_SUBAGENT_CHILD+x}" ] && [ "$PWD" = /tmp ] || exit 96
@@ -131,14 +174,22 @@ exec cat "$RETRO_TEST_REMOTE"
 while [ "$1" != -- ]; do [ "$#" -gt 1 ] || exit 93; shift; done
 shift
 [ "$#" = 2 ] || exit 94
-case "$2" in *'${+since}'*'${+now}'*'/team retro --json --all'*) ;; *) exit 95;; esac
-case "$1" in ok-box) exec /bin/sh -c "$2";; bad-box) exit 12;; wrong-box) echo '{}';; slow-box) exec sleep 5;; esac
+case "$2" in 'exec /bin/sh -c '*"'"*'${+since}'*'${+now}'*'/team retro --json --all'*) ;; *) exit 95;; esac
+case "$1" in
+  ok-box) printf 'startup banner without newline'; exec "$RETRO_TEST_SHELL" -c "$2";;
+  bad-box) exit 12;;
+  wrong-box) RETRO_TEST_REMOTE="$RETRO_TEST_WRONG" exec "$RETRO_TEST_SHELL" -c "$2";;
+  slow-box) exec sleep 5;;
+esac
 `, { mode: 0o700 });
   assert.deepEqual((await mergeRetros(local, [], true)).hosts, [{ report: local }]);
   const merged = await mergeRetros(local, ['ok-box', 'bad-box', 'wrong-box', 'slow-box'], true,
-    { timeout: 500, env: { ...process.env, HOME: root, PI_SUBAGENT_CHILD: '1', PATH: `${root}:${process.env.PATH}`, RETRO_TEST_REMOTE: remote } });
+    { timeout: 500, env: { ...process.env, HOME: root, PI_SUBAGENT_CHILD: '1', PATH: `${root}:${process.env.PATH}`,
+      RETRO_TEST_REMOTE: remote, RETRO_TEST_WRONG: wrong, RETRO_TEST_SHELL: shell } });
   assert.deepEqual(merged.hosts.map(h => 'report' in h ? h.report.host : h.error),
-    ['test-host', 'remote-host', 'ssh or remote pi failed (exit 12)', 'invalid JSON, unsupported schema, or mismatched time window', 'timed out after 500 ms']);
+    ['test-host', 'remote-host', 'ssh or remote pi failed (exit 12)', 'invalid retrospective report (JSON, schema, size, or time window)',
+      'timed out after 500 ms (raise PI_TEAM_RETRO_SSH_TIMEOUT_MS or use a shorter window)']);
+  assert.doesNotMatch(JSON.stringify(merged), /rawTranscript|unrecognized|private/);
   const path = saveRetroJson(merged);
   t.after(() => rmSync(join(path, '..'), { recursive: true, force: true }));
   assert.equal(statSync(path).mode & 0o777, 0o600);

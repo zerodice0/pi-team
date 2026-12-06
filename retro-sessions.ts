@@ -77,7 +77,9 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
   }, draft.role);
   const totals = timing();
   let active = false, malformed = 0, malformedTimes = 0, line = 0, briefLine: number | undefined, reportLine: number | undefined;
-  let brief: RunStat['brief'], report: RunStat['report'];
+  let brief: RunStat['brief'], report: RunStat['report'], lastReport: string | undefined;
+  const finalRow = p.role !== 'orchestrator' && p.at <= until && finished(p.state);
+  const cutoff = Math.max(until, draft?.until ?? -Infinity);
   let revival = false;
   try {
     const file = lstatSync(path);
@@ -91,9 +93,14 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
         let e: any;
         try { e = JSON.parse(raw); } catch { malformed++; continue; }
         if (!e || typeof e !== 'object') { malformed++; continue; }
+        const outer = time(e.timestamp);
+        // Pi appends entries in file order with a fresh outer timestamp, including when
+        // resuming or branching. Only use that timestamp to stop; legacy messages may
+        // only have the inner timestamp, which is not the time of the append.
+        if (outer > cutoff) break;
         const m = e.type === 'message' ? e.message : undefined;
         if (!m && e.type !== 'compaction') continue;
-        const outer = time(e.timestamp), when = Number.isFinite(outer) ? outer : time(m?.timestamp);
+        const when = Number.isFinite(outer) ? outer : time(m?.timestamp);
         if (!Number.isFinite(when)) { malformedTimes++; continue; }
         if (draft && when <= draft.until) measured!.observe(e);
         if (p.role !== 'orchestrator' && !brief && !revival && m?.role === 'user' && when <= until) {
@@ -103,9 +110,9 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
             if (!revival) { brief = briefCheck(text); briefLine = line; }
           }
         }
-        if (m?.role === 'assistant' && terminalAssistant(m.stopReason) && p.role !== 'orchestrator' && when <= until) {
+        if (finalRow && !p.error && m?.role === 'assistant' && terminalAssistant(m.stopReason) && when <= until) {
           const text = contents(m.content);
-          if (text) { report = reportCheck(text, stat?.skills.listed, filesRequired); reportLine = line; }
+          if (text) { if (!p.result) lastReport = text; reportLine = line; }
         }
         if (when < since || when > until) continue;
         active = true;
@@ -120,11 +127,9 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
       }
     } finally { reader.close(); input.destroy(); }
   } catch { return; }
-  if (p.role !== 'orchestrator' && p.at <= until && finished(p.state) && (p.result || p.error)) {
-    report = reportCheck(p.error ? undefined : p.result, stat?.skills.listed, filesRequired);
-    // The participant result is authoritative but is not necessarily verbatim in the final assistant entry.
-    if (p.error) reportLine = undefined;
+  // Only classify the final result, not every terminal assistant message in a long session.
+  if (finalRow && (p.error || p.result || lastReport)) {
+    report = reportCheck(p.error ? undefined : p.result || lastReport, stat?.skills.listed, filesRequired);
   }
-  if (!finished(p.state) || p.at > until) { report = undefined; reportLine = undefined; }
   return { totals, active, malformed, malformedTimes, brief, report, briefLine, reportLine, measured: measured ? measured.finish(filesRequired) : undefined, path };
 }

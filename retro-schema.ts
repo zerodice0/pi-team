@@ -1,0 +1,85 @@
+import { Type, type TSchema } from 'typebox';
+import { Check, Clean } from 'typebox/value';
+import { retroLimits, retroSchemaVersion, type RetroExport } from './retro-export.ts';
+import { briefHeadings, reportHeadings } from './stats.ts';
+
+const number = Type.Number({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const positive = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+const label = (maxLength = 255) => Type.String({ minLength: 1, maxLength, pattern: '^[^\\x00-\\x1f\\x7f]+$' });
+const path = label(4096);
+const iso = Type.String({ pattern: '^(?:[+-]\\d{6}|\\d{4})-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$' });
+const counts = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.map(key => [key, count])) as Record<K, typeof count>;
+const table = <T extends TSchema>(item: T, maxItems = retroLimits.all) => ({
+  total: count, omitted: count, items: Type.Array(item, { maxItems }),
+});
+const timing = { turns: count, cost: number, compactions: count };
+const totals = { ...timing, runs: count, runsWithCompactionCount: count };
+const participant = { team: label(), member: label(), role: label() };
+const evidence = { ...participant, path, line: positive };
+const bySide = Type.Object(counts(['lead', 'member']));
+const signals = Type.Object(table(Type.String({ minLength: 1, maxLength: 400 }), retroLimits.signals));
+
+// Project untrusted reports onto the public export fields, including at nested levels.
+const schema = Type.Object({
+  schemaVersion: Type.Literal(retroSchemaVersion), host: label(),
+  window: Type.Object({ since: iso, until: iso, timeZone: label(), bases: Type.Object({ drafts: label(), runs: label(), sessions: label() }) }),
+  coverage: Type.Object({
+    ...counts(['registeredMainTeams', 'knownMainTeams', 'teamsWithRunsOrDrafts', 'sessionsRead', 'unreadableDirectories',
+      'unreadableParticipantRecords', 'sessionsUnreadable', 'malformedLines', 'untimedEntries', 'runStatsWithoutSessionRef']),
+    missingSessions: Type.Object(table(Type.Object({ ...participant, path: Type.Optional(path) }))),
+  }),
+  worktreeDrafts: Type.Object({ ...table(Type.Object({ team: label(), path, savedAt: iso,
+    saved: Type.Object({ runs: count, turns: count, cost: number, signals }),
+    current: Type.Object({ ...totals, ...counts(['measuredSessions', 'savedStatsFallback', 'directLeadCalls']), signals }),
+  })), savedTotals: Type.Object({ runs: count, cost: number }) }),
+  mainActivity: Type.Object({ memberStatsOnly: Type.Literal(true), ...counts(['activeTeams', 'teamsWithRuns', 'inProgress']),
+    startedInWindow: Type.Object(totals), overlappingWindow: Type.Object(totals),
+    teams: Type.Object(table(Type.Object({ team: label(), ...totals }))),
+  }),
+  runTotals: Type.Object(totals),
+  roleTotals: Type.Object(table(Type.Object({ role: label(), ...totals }))),
+  sessionTotals: Type.Object({ lead: Type.Object(timing), member: Type.Object(timing), ...counts(['sessionsWithActivity', 'leadSessions', 'memberSessions']) }),
+  expensiveRuns: Type.Object(table(Type.Object({ ...participant, path: Type.Optional(path), startedAt: iso, endedAt: iso,
+    state: label(), mode: Type.Union([Type.Literal('main'), Type.Literal('worktree'), Type.Literal('unknown')]), ...timing, compactions: Type.Optional(count),
+  }))),
+  expensiveSessionWindows: Type.Object(table(Type.Object({ ...participant, path, ...timing }))),
+  checkpointNotices: Type.Object(table(Type.Object({ ...participant, path: Type.Optional(path), at: iso,
+    ...timing, level: positive, mailId: label(), lastOutputAt: Type.Optional(count),
+  }))),
+  toolErrors: Type.Object({ count, bySide, kinds: Type.Object(table(Type.Object({
+    kind: Type.String({ pattern: '^[\\w.-]{1,80}:[\\w.-]{1,80}$' }), count, bySide,
+    examples: Type.Object(table(Type.Object(evidence), 2 * retroLimits.evidence)),
+  }))) }),
+  checks: Type.Object({
+    brief: Type.Object({ ...counts(['complete', 'partial', 'notStandard', 'fileReference', 'unavailable', 'remeasured']), missing: Type.Object(counts(briefHeadings)) }),
+    report: Type.Object({ ...counts(['complete', 'incomplete', 'silent', 'unfinished', 'unavailable', 'remeasured', 'structured', 'failed', 'notRun', 'unmet']),
+      missing: Type.Object(counts(reportHeadings)) }),
+    examples: Type.Object(table(Type.Object({ ...evidence, kind: label(),
+      missing: Type.Array(Type.String({ enum: [...briefHeadings, ...reportHeadings] }), { maxItems: briefHeadings.length }),
+    }))),
+  }),
+  skillUse: Type.Object(table(Type.Object({ role: label(), name: label(), ...counts(['listedRuns', 'unlistedUseRuns', 'coreRuns', 'fullReadRuns']),
+    sources: Type.Object(Object.fromEntries(['role', 'optional', 'repository', 'instructions', 'other', 'unknown'].map(key => [key, Type.Optional(count)]))),
+    reads: Type.Object(counts(['full', 'partial', 'reference', 'partialReference', 'scripts'])),
+  }))),
+  sequentialReadOverlap: Type.Object(table(Type.Object({ team: label(), role: label(), first: label(), next: label(), shared: count, smaller: count,
+    firstPath: Type.Optional(path), nextPath: Type.Optional(path),
+  }))),
+});
+
+function consistentTables(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return true;
+  const { total, omitted, items } = value as { total?: number; omitted?: number; items?: unknown[] };
+  if (items && total !== items.length + omitted!) return false;
+  return Object.values(value).every(consistentTables);
+}
+
+export function validateRetroReport(text: string, since: Date, until: Date): RetroExport | undefined {
+  try {
+    const data: unknown = JSON.parse(text);
+    if (!Check(schema, data) || data.window.since !== since.toISOString() || data.window.until !== until.toISOString()) return;
+    const report = Clean(schema, data);
+    if (consistentTables(report)) return report as RetroExport;
+  } catch { /* An invalid report fails only this host. */ }
+}
