@@ -16,7 +16,7 @@ import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
 import { addedConditions, attentionGuide, routingGuide, scoutGuide } from './lifecycle.ts';
-import { isRepoSkill, repoSkills, repoSkillsForRole, roleSkillCatalog, scopedRepoSkill } from './skills.ts';
+import { isRepoSkill, repoSkills, repoSkillsForRole, roleSkillCatalog, scopedRepoSkill, type SkillAssignments } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { directMemberCall, hasWorkflow, launchGroups, resolveLaunchOutput, runHasSession, teamRunHint, type Launch } from './subagents.ts';
 import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
@@ -115,7 +115,7 @@ function pruneOverrides() {
     }
   } catch { /* nothing to prune */ }
 }
-type MainCatalog = Pick<Catalog, 'presets' | 'problems' | 'warnings' | 'dropped'>;
+type MainCatalog = Pick<Catalog, 'presets' | 'problems' | 'warnings' | 'dropped'> & Partial<Pick<Catalog, 'repositorySkills'>>;
 export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string, mailMode: (enabled: boolean) => void, refresh: () => void) {
   let preset: string | undefined;
   let warned = new Set<string>();
@@ -263,7 +263,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     previous?.registration.dispose();
   };
   const unregister = () => { for (const role of active.keys()) dropRole(role); knownRoles.clear(); };
-  const syncRoles = (roles: Record<string, Role>, name: string, strict = false) => {
+  const syncRoles = (roles: Record<string, Role>, name: string, assignments?: SkillAssignments, strict = false) => {
     const desired = Object.entries(roles).filter(([role]) => role !== 'orchestrator' && (role !== 'image' || !imageDisabled()));
     const names = new Set(desired.map(([role]) => role));
     for (const role of active.keys()) if (!names.has(role)) dropRole(role);
@@ -273,7 +273,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     for (const [role, item] of desired) {
       knownRoles.add(role);
       try {
-        const definition = roleAgent(name, role, item, 'main', repoSkillsForRole(repo ??= repoSkills(cwd), roles, role), catalog);
+        const definition = roleAgent(name, role, item, 'main', repoSkillsForRole(repo ??= repoSkills(cwd), assignments, role), catalog);
         const serialized = JSON.stringify(definition);
         if (active.get(role)?.serialized === serialized) continue;
         dropRole(role);
@@ -304,7 +304,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     if (!Object.hasOwn(catalog.presets, name)) throw unknownPreset(cwd, name, catalog);
     return catalog;
   };
-  const livePresets = (ctx: ExtensionContext): { presets: Presets; current?: Record<string, Role>; dropped?: Catalog['dropped'][string]; problem?: string } => {
+  const livePresets = (ctx: ExtensionContext): { presets: Presets; current?: Record<string, Role>; assignments?: SkillAssignments; dropped?: Catalog['dropped'][string]; problem?: string } => {
     let catalog: MainCatalog;
     try { catalog = load(); }
     catch (e) {
@@ -315,12 +315,12 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     if (!preset) return { presets };
     if (!Object.hasOwn(presets, preset)) return { presets, problem: unknownPreset(cwd, preset, catalog).message };
     warnPreset(catalog, preset, ctx);
-    return { presets, current: presets[preset], dropped: catalog.dropped[preset] };
+    return { presets, current: presets[preset], assignments: catalog.repositorySkills?.[preset], dropped: catalog.dropped[preset] };
   };
   function activate(catalog: MainCatalog, name: string, ctx: ExtensionContext, restoring = false, reload?: MainReload) {
     warnPreset(catalog, name, ctx);
     unregister();
-    try { syncRoles(catalog.presets[name], name, true); }
+    try { syncRoles(catalog.presets[name], name, catalog.repositorySkills?.[name], true); }
     catch (e) { unregister(); throw e; }
     try {
       const team = mainRecord(key, ctx.cwd, name, paneLocation?.value);
@@ -444,13 +444,13 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
   });
   pi.on('before_agent_start', (event, ctx) => {
     if (!preset) return;
-    const { current, problem } = livePresets(ctx);
-    syncRoles(current ?? {}, preset);
+    const { current, assignments, problem } = livePresets(ctx);
+    syncRoles(current ?? {}, preset, assignments);
     const available = Object.fromEntries(Object.entries(current ?? {}).filter(([role]) => active.has(role)));
-    if (current && event.systemPromptOptions.skills?.length) {
+    if (assignments && Object.keys(assignments).length && event.systemPromptOptions.skills?.length) {
       const skills = event.systemPromptOptions.skills;
       const repo = { root: cwd, dirs: [], names: skills.filter(s => isRepoSkill(cwd, s.filePath)).map(s => s.name) };
-      const scoped = repoSkillsForRole(repo, current, 'orchestrator');
+      const scoped = repoSkillsForRole(repo, assignments, 'orchestrator');
       if (repo.names.length !== scoped.names.length) event.systemPromptOptions.skills = skills.filter(s => scopedRepoSkill(repo, scoped, s));
     }
     const registered = new Set(pi.getAllTools().map(t => t.name));
@@ -485,8 +485,8 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     const input = event.input as Launch;
     const groups = launchGroups(input);
     const calls = groups.flat();
-    const { presets, current, dropped, problem } = livePresets(ctx);
-    const failures = preset ? syncRoles(current ?? {}, preset) : undefined;
+    const { presets, current, assignments, dropped, problem } = livePresets(ctx);
+    const failures = preset ? syncRoles(current ?? {}, preset, assignments) : undefined;
     const delegation = !input.action || input.action === 'null' || input.action === 'resume';
     const roleOf = (agent?: string) => typeof agent === 'string' && agent.startsWith('pi-team.') ? agent.slice('pi-team.'.length) : '';
     // A standalone script is supported here; do not combine it with an explicit team launch.

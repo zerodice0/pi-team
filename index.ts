@@ -19,7 +19,7 @@ import { decideTool, decisionActions, decisionUsage, registerDecisionSession } f
 import { oneLine } from './frame.ts';
 import { maskSecrets } from './step.ts';
 import { participant, type ParticipantRuntime } from './participant.ts';
-import { authGaps, candidates, childEntry, generateAgents, imageDisabled, presetCatalog, presetView, readPresets, registerModels, roleAgent, type Presets, type Role } from './presets.ts';
+import { authGaps, candidates, childEntry, generateAgents, imageDisabled, presetCatalog, presetView, readPresets, registerModels, repositorySkillAssignments, roleAgent, type Presets, type Role } from './presets.ts';
 import { fallbackOffer, mainMode } from './main.ts';
 import { effectiveModels, readOverrides } from './overrides.ts';
 import { registerLeadRoute } from './lead-route.ts';
@@ -58,10 +58,11 @@ function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
     const repo = repoSkills(team.worktree);
     const catalog = roleSkillCatalog(team.worktree);
     const roles = presets[team.preset];
+    const assignments = repositorySkillAssignments(team.worktree, team.preset);
     try {
       for (const [role, item] of Object.entries(roles)) {
         if (role === 'orchestrator' || (role === 'image' && imageDisabled())) continue;
-        const definition = roleAgent(team.preset, role, item, 'team', repoSkillsForRole(repo, roles, role), catalog);
+        const definition = roleAgent(team.preset, role, item, 'team', repoSkillsForRole(repo, assignments, role), catalog);
         const request: { version: 1; name: string; definition: object; result?: { ok: true; registration: Registration } | { ok: false; error: Error } } = {
           version: 1, name: scopedAgent(team, role), definition,
         };
@@ -76,7 +77,7 @@ function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
   return active;
 }
 // Installed skills only: no network and no installs while a team runs.
-export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>, cwd: string) {
+export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>, cwd: string, preset?: string) {
   pi.registerTool({ name: 'team_skills', label: 'Team skills',
     description: 'Search installed skills to give a member extra ones. Shows each match with its size and how often members of a role read it. Pass role to see that role\'s default skills.',
     parameters: Type.Object({ query: Type.Optional(Type.String()), role: Type.Optional(Type.String()), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40 })) }),
@@ -92,10 +93,11 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
         return `- ${s.name} (${Math.round(skillSize(s) / 1000)}k chars${u ? `; ${p.role} read it in ${u.read} of ${Math.max(u.listed, u.read)} runs` : ''}): ${s.description.replace(/\s+/g, ' ').slice(0, 220)}`;
       });
       const item = p.role ? roles[p.role] : undefined;
-      const core = item?.core ?? [];
-      const repo = p.role && item ? repoSkillsForRole(repoSkills(cwd), roles, p.role) : undefined;
-      const defaults = item ? listedRoleSkills([...(item.skills ?? []), ...(repo?.names ?? [])], item.optionalSkills ?? [], catalog)
-        .filter(name => !core.includes(name)) : undefined;
+      const repo = p.role && item ? repoSkillsForRole(repoSkills(cwd), preset ? repositorySkillAssignments(cwd, preset) : undefined, p.role) : undefined;
+      const allowed = (name: string) => !repo?.excluded?.includes(name);
+      const core = (item?.core ?? []).filter(allowed);
+      const defaults = item ? listedRoleSkills([...(item.skills ?? []), ...(repo?.names ?? []), ...(repo?.hostNames ?? [])], item.optionalSkills ?? [], catalog)
+        .filter(name => allowed(name) && !core.includes(name)) : undefined;
       return text([
         ...(defaults ? [`${p.role} default skills: ${defaults.length ? defaults.join(', ') : 'none'}${core.length ? `; core skills already in its prompt (do not list them): ${core.join(', ')}` : ''}`] : []),
         `${matches.length} installed skills match${matches.length > lines.length ? ` (showing ${lines.length})` : ''}.`, ...lines,
@@ -381,21 +383,27 @@ export function registerTeamReport(pi: ExtensionAPI, team: Team, markDone: () =>
       return text([path, '', saved, close].join('\n'));
     } });
 }
+const oneShotPrint = (argv: string[]) => argv.includes('--no-session') && (argv.includes('-p') || argv.includes('--print'));
 export function standaloneRetro(argv: string[]) {
-  return argv.includes('--no-session') && (argv.includes('-p') || argv.includes('--print')) && /^\/team\s+retro(?:\s|$)/.test(argv.at(-1) ?? '');
+  return oneShotPrint(argv) && /^\/team\s+retro(?:\s|$)/.test(argv.at(-1) ?? '');
+}
+export function standalonePresetShow(argv: string[]) {
+  return oneShotPrint(argv) && /^\/team\s+preset\s+show(?:\s+\S+)?$/.test(argv.at(-1) ?? '');
+}
+const configRoot = (cwd: string) => { try { return git(cwd, ['rev-parse', '--show-toplevel']); } catch { return cwd; } };
+async function printCommandOutput(ctx: Pick<ExtensionContext, 'hasUI' | 'ui'>, text: string) {
+  if (ctx.hasUI) { ctx.ui.notify(text, 'info'); return; }
+  // Pi redirects ordinary extension stdout to stderr in print mode. This is command output,
+  // not an extension diagnostic; write it to the original descriptor and wait for it to flush.
+  const out = createWriteStream('', { fd: 1, autoClose: false });
+  const flushed = finished(out, { cleanup: true });
+  out.end(`${text}\n`);
+  await flushed;
 }
 async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI' | 'ui'>) {
   const now = new Date();
   const options = retroOptions(args, now);
-  const output = async (text: string) => {
-    if (ctx.hasUI) { ctx.ui.notify(text, 'info'); return; }
-    // Pi redirects ordinary extension stdout to stderr in print mode. This is command output,
-    // not an extension diagnostic; write it to the original descriptor and wait for it to flush.
-    const out = createWriteStream('', { fd: 1, autoClose: false });
-    const flushed = finished(out, { cleanup: true });
-    out.end(`${text}\n`);
-    await flushed;
-  };
+  const output = (text: string) => printCommandOutput(ctx, text);
   if (options.mode === 'text') return output(weeklyRetro(args, root, now));
   if (options.mode === 'json') {
     const window = remoteRetroWindow() ?? { since: options.since, now };
@@ -411,7 +419,8 @@ async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI'
 }
 export default async function piTeam(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return; // The required child extension owns member mode.
-  if (standaloneRetro(process.argv.slice(2))) {
+  const argv = process.argv.slice(2);
+  if (standaloneRetro(argv)) {
     // A one-shot read-only export must not create a main team or prune records at startup.
     pi.registerCommand('team', { description: 'Read recorded team activity', handler(input, ctx) {
       const match = /^retro(?:\s+([\s\S]*))?$/.exec(input.trim());
@@ -421,13 +430,22 @@ export default async function piTeam(pi: ExtensionAPI) {
     return;
   }
   const mode = process.env.PI_TEAM_ROLE;
+  if (!mode && standalonePresetShow(argv)) {
+    pi.registerCommand('team', { description: 'Inspect team presets', handler(input, ctx) {
+      const match = /^preset\s+show(?:\s+(\S+))?$/.exec(input.trim());
+      if (!match) throw new Error('Usage: /team preset show [preset]');
+      const catalog = presetCatalog(configRoot(ctx.cwd));
+      return printCommandOutput(ctx, presetView(catalog.presets, ctx, match[1], catalog));
+    } });
+    return;
+  }
   if (mode && mode !== 'lead') throw new Error(`Unsupported PI_TEAM_ROLE: ${mode}`);
   const id = mode ? process.env.PI_TEAM_ID : undefined;
   const team = id ? getTeam(id) : undefined;
   if (team) requireWorktree(team, 'launch a worktree lead for');
   if (mode && !team) throw new Error(`No registered team for PI_TEAM_ID=${id ?? ''}.`);
   const cwd = team?.worktree ?? process.cwd();
-  const configCwd = team ? cwd : (() => { try { return git(cwd, ['rev-parse', '--show-toplevel']); } catch { return cwd; } })();
+  const configCwd = team ? cwd : configRoot(cwd);
   const presets = readPresets(configCwd, team?.id);
   const targets = team ? undefined : readTargets(configCwd, presets);
   let state: ParticipantRuntime | undefined;
@@ -559,7 +577,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     if (orchestrator.readOnly) pi.on('tool_call', e => {
       if (e.toolName === 'write' || e.toolName === 'edit') return { block: true, reason: 'This orchestrator role is read-only.' };
     });
-    registerTeamSkills(pi, presets[team.preset], team.worktree);
+    registerTeamSkills(pi, presets[team.preset], team.worktree, team.preset);
     registerTeamReport(pi, team, () => lead.update('done'));
   }
   const show = (ctx: ExtensionContext, output: string) => { if (ctx.hasUI) ctx.ui.notify(output, 'info'); else process.stdout.write(`${output}\n`); };

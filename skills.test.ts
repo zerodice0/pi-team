@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { getAgentDir, loadSkills } from '@earendil-works/pi-coding-agent';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { routingGuide } from './lifecycle.ts';
 import { presetCatalog, reportFilesRequired, roleAgent, type Role } from './presets.ts';
-import { blenderSkillsDir, coreSkills, inside, leadSkillArgs, repoSkills, repoSkillsForRole, roleSkillsDir, skillCatalog } from './skills.ts';
+import { blenderSkillsDir, coreSkills, inside, isRepoSkill, leadSkillArgs, repoSkills, repoSkillsForRole, roleSkillsDir, skillCatalog } from './skills.ts';
 import defaults from './presets.default.json' with { type: 'json' };
 
 const item: Role = { ...defaults.presets.base.roles.modeler, models: [] };
@@ -136,13 +136,17 @@ test('repository preset restricts explicitly assigned skills and keeps unassigne
   }
   const dir = join(cwd, '.pi', 'teams');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'presets.json'), JSON.stringify({ version: 2, presets: { mix: { roles: {
-    task: { skills: ['task-procedure'] }, reviewer: { optionalSkills: ['review-procedure'], core: ['review-core'] },
-  } } } }));
-  const roles = presetCatalog(cwd).presets.mix;
+  writeFileSync(join(dir, 'presets.json'), JSON.stringify({ version: 2, presets: {
+    base: { roles: { task: { skills: ['task-procedure'] } } },
+    mix: { roles: { reviewer: { optionalSkills: ['review-procedure'], core: ['review-core'] } } },
+  } }));
+  const catalog = presetCatalog(cwd);
+  const roles = catalog.presets.mix;
+  const assignments = catalog.repositorySkills.mix;
+  assert.deepEqual({ ...assignments }, { task: ['task-procedure'], reviewer: ['review-procedure', 'review-core'] });
   const repo = repoSkills(cwd);
   for (const mode of ['main', 'team'] as const) {
-    const agent = (role: string) => roleAgent('mix', role, roles[role], mode, repoSkillsForRole(repo, roles, role));
+    const agent = (role: string) => roleAgent('mix', role, roles[role], mode, repoSkillsForRole(repo, assignments, role));
     const task = agent('task');
     const reviewer = agent('reviewer');
     assert.ok(task.skills.includes('shared-workflow'));
@@ -155,10 +159,34 @@ test('repository preset restricts explicitly assigned skills and keeps unassigne
     assert.match(reviewer.systemPrompt, /Core skill review-core:/);
   }
   for (const wanted of [undefined, ['*']]) {
-    const lead = leadSkillArgs(wanted, cwd, roles);
+    const lead = leadSkillArgs(wanted, cwd, assignments);
     assert.ok(lead.includes(join(cwd, '.pi/skills/shared-workflow')));
     assert.ok(!lead.some(path => /task-procedure|review-procedure|review-core/.test(path)));
   }
+});
+
+test('real host skill directories and their symlink aliases are not repository skills', t => {
+  const home = mkdtempSync(join(tmpdir(), 'pi-team-home-skills-'));
+  const previousHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const agent = join(home, 'agent');
+  for (const [dir, name] of [[join(home, '.agents/skills'), 'user-skill'], [join(agent, 'skills'), 'agent-skill']]) {
+    mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Host skill.\n---\nUse this skill.\n`);
+  }
+  mkdirSync(join(home, '.pi'));
+  symlinkSync(join(agent, 'skills'), join(home, '.pi/skills'), 'dir');
+  const repo = repoSkills(home, agent);
+  assert.deepEqual(repo.dirs, []);
+  assert.deepEqual(repo.names, []);
+  assert.deepEqual(repo.hostNames?.sort(), ['agent-skill', 'user-skill']);
+  assert.ok(!isRepoSkill(home, join(home, '.agents/skills/user-skill/SKILL.md'), agent));
+  assert.ok(!isRepoSkill(home, join(home, '.pi/skills/agent-skill/SKILL.md'), agent));
+  assert.deepEqual(roleAgent('mix', 'reviewer', { models: [] }, 'main', repo).skills.sort(), ['agent-skill', 'user-skill']);
 });
 
 test('catalog resolves configured paths from their settings directories with project, role, then host precedence', t => {

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { cachedUsage, size } from './disk.ts';
 import { dirname, basename, isAbsolute, join, relative, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { generateAgents, imageDisabled, readPresets, unknownPreset, type Presets } from './presets.ts';
+import { generateAgents, imageDisabled, readPresets, repositorySkillAssignments, unknownPreset, type Presets } from './presets.ts';
 import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
 import { appendLedger, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
@@ -210,7 +210,7 @@ export function refreshLeadPrompt(team: Team, presets: Presets) {
 function leadCommand(team: Team, presets: Presets, tail: string[]) {
   const orchestrator = presets[team.preset].orchestrator;
   const extra = orchestrator.extensions?.flatMap(path => ['--extension', path]) ?? [];
-  const skillArgs = leadSkillArgs(orchestrator.skills, team.worktree, presets[team.preset]);
+  const skillArgs = leadSkillArgs(orchestrator.skills, team.worktree, repositorySkillAssignments(team.worktree, team.preset));
   return ['env', `PI_TEAM_ID=${team.id}`, 'PI_TEAM_ROLE=lead', `PI_CACHE_RETENTION=${cacheRetention()}`, `PI_SUBAGENT_CACHE_RETENTION=${memberCacheRetention()}`, 'pi',
     '--append-system-prompt', leadPromptPath(team.id), ...skillArgs, ...extra, ...tail].map(quote).join(' ');
 }

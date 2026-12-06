@@ -1,12 +1,13 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import { realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { reaTools } from './rea-mcp/extension.ts';
 import { ambientScope, effectiveModels, readOverrides } from './overrides.ts';
-import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillCatalog, roleSkillsDir, type RepoSkills } from './skills.ts';
+import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillCatalog, roleSkillsDir, type RepoSkills, type SkillAssignments } from './skills.ts';
 import { gatedTool, skillSkipTool } from './skill-gate.ts';
 import { exists, locked, log, mkdir, namePattern, names, readJson, readText, remove, root, teamDir, writeAtomic, writeJson } from './registry.ts';
 
@@ -70,25 +71,32 @@ function validate(value: Presets | undefined, relativeTo: string): Presets {
 //             "opus:high", and a role's models may name a slot as "@lead". A role set to null is removed.
 // A file without "version" is the older flat form; each preset in it replaces the one of that name.
 const patchedRole = Symbol('patchedRole');
+const repositoryFields = Symbol('repositorySkillFields');
+const skillFields = ['skills', 'optionalSkills', 'core'] as const;
 interface PatchOrigin { path: string; preset: string }
-type RawRole = Omit<Role, 'models'> & { models?: string | string[]; [patchedRole]?: PatchOrigin };
+type RawRole = Omit<Role, 'models'> & { models?: string | string[]; [patchedRole]?: PatchOrigin; [repositoryFields]?: Set<string> };
 interface PresetDef { extends?: string; abstract?: boolean; description?: string; slots?: Record<string, string[]>; roles?: Record<string, RawRole | null>; replace?: boolean }
 interface Layer { models: Record<string, string>; presets: Record<string, PresetDef>; patchPath?: string }
 type DroppedRoles = Record<string, string>;
-export interface Catalog { presets: Presets; descriptions: Record<string, string>; problems: Record<string, string>; warnings: Record<string, string[]>; dropped: Partial<Record<string, DroppedRoles>>; models: Record<string, string> }
+export interface Catalog { presets: Presets; descriptions: Record<string, string>; problems: Record<string, string>; warnings: Record<string, string[]>; dropped: Partial<Record<string, DroppedRoles>>; models: Record<string, string>; repositorySkills: Partial<Record<string, SkillAssignments>> }
 const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 const aliasPattern = /^[a-z][\w.-]*$/;
 const physicalPattern = /^[\w.-]+\/[\w./-]+$/;
-function readLayer(path: string, relativeTo: string, local = false): Layer {
+function readLayer(path: string, relativeTo: string, source?: 'host' | 'repository'): Layer {
   const data = readJson<unknown>(path);
   if (data === undefined) return { models: {}, presets: {} };
   if (!plain(data)) throw new Error(`Presets must be a JSON object: ${path}`);
-  const fixPaths = (role: RawRole) => role.extensions && Array.isArray(role.extensions)
-    ? { ...role, extensions: role.extensions.map(p => typeof p === 'string' && p && !isAbsolute(p) ? resolve(relativeTo, p) : p) } : role;
+  const prepare = (role: RawRole) => {
+    const clean = { ...role };
+    if (Array.isArray(role.extensions)) clean.extensions = role.extensions.map(p => typeof p === 'string' && p && !isAbsolute(p) ? resolve(relativeTo, p) : p);
+    // Keep the provenance of each field through both layer merging and preset inheritance.
+    if (source === 'repository') clean[repositoryFields] = new Set(skillFields.filter(field => Object.hasOwn(role, field)));
+    return clean;
+  };
   if (data.version === undefined) {
     const presets: Record<string, PresetDef> = {};
     for (const [name, roles] of Object.entries(data)) {
-      presets[name] = { replace: true, roles: plain(roles) ? Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, plain(v) ? fixPaths(v as RawRole) : v as null])) : roles as never };
+      presets[name] = { replace: true, roles: plain(roles) ? Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, plain(v) ? prepare(v as RawRole) : v as null])) : roles as never };
     }
     return { models: {}, presets };
   }
@@ -103,17 +111,18 @@ function readLayer(path: string, relativeTo: string, local = false): Layer {
   for (const [name, def] of Object.entries(presets)) {
     if (!plain(def)) { result[name] = { replace: true, roles: 'invalid' as never }; continue; }
     const roles = plain(def.roles) ? Object.fromEntries(Object.entries(def.roles).map(([r, v]) => [r,
-      plain(v) ? fixPaths(v as RawRole) : v as null])) : def.roles;
+      plain(v) ? prepare(v as RawRole) : v as null])) : def.roles;
     result[name] = { ...def, roles } as PresetDef;
   }
-  return { models: models as Record<string, string>, presets: result, patchPath: local ? path : undefined };
+  return { models: models as Record<string, string>, presets: result, patchPath: source ? path : undefined };
 }
 function mergeRoles(roles: Record<string, RawRole | null>, patch: PresetDef['roles'], origin?: PatchOrigin) {
   for (const [role, value] of Object.entries(patch ?? {})) {
     const lower = roles[role];
     if (value && lower) {
       // A patch keeps the lower role's origin. An explicit definition can supersede an inherited patch.
-      roles[role] = { ...lower, ...value, [patchedRole]: (origin || value[patchedRole]) ? lower[patchedRole] : undefined };
+      const fields = new Set(skillFields.filter(field => (Object.hasOwn(value, field) ? value : lower)[repositoryFields]?.has(field)));
+      roles[role] = { ...lower, ...value, [repositoryFields]: fields, [patchedRole]: (origin || value[patchedRole]) ? lower[patchedRole] : undefined };
     } else {
       roles[role] = origin && plain(value) ? { ...value, [patchedRole]: origin } : value;
     }
@@ -134,7 +143,7 @@ function merge(layers: Layer[]) {
   }
   return { models, presets };
 }
-function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Record<string, string>, dropped: DroppedRoles): Record<string, Role> {
+function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Record<string, string>, dropped: DroppedRoles, assignments: SkillAssignments): Record<string, Role> {
   const chain: PresetDef[] = [];
   for (let at: string | undefined = name; at !== undefined;) {
     const def: PresetDef | undefined = defs[at];
@@ -162,7 +171,7 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
   for (const [role, raw] of Object.entries(roles)) {
     if (raw === null) continue;
     if (!plain(raw)) throw new Error(`role ${role} must be an object or null`);
-    const { [patchedRole]: added, ...item } = raw;
+    const { [patchedRole]: added, [repositoryFields]: fields, ...item } = raw;
     if (added && role !== 'orchestrator' && item.description === undefined) {
       const source = added.preset === name ? '' : ` (from ${added.preset})`;
       dropped[role] = `${added.path}: preset ${name} dropped role ${role}${source}; it needs a description because it is not defined by a lower layer or inherited preset. Add a one-line description or remove the role from that file.`;
@@ -176,18 +185,26 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
       return slot.map(physical);
     });
     result[role] = { ...item, models: [...new Set(expanded)] };
+    const names = skillFields.flatMap(field => fields?.has(field) ? item[field] ?? [] : []);
+    if (names.length) assignments[role] = names;
   }
   return result;
 }
 export function presetCatalog(cwd: string): Catalog {
-  const { models, presets: defs } = merge([readLayer(defaultsPath, here), readLayer(join(root, 'presets.json'), root, true), readLayer(join(cwd, '.pi', 'teams', 'presets.json'), cwd, true)]);
-  const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, warnings: Object.create(null), dropped: Object.create(null), models };
+  const hostPath = join(root, 'presets.json'), repoPath = join(cwd, '.pi', 'teams', 'presets.json');
+  const realFile = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+  const layers = [readLayer(defaultsPath, here), readLayer(hostPath, root, 'host')];
+  if (realFile(repoPath) !== realFile(hostPath)) layers.push(readLayer(repoPath, cwd, 'repository'));
+  const { models, presets: defs } = merge(layers);
+  const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, warnings: Object.create(null), dropped: Object.create(null), models, repositorySkills: Object.create(null) };
   // One broken preset must not take the others down: teams started from them keep working.
   for (const [name, def] of Object.entries(defs)) {
     if (def.abstract) continue;
     try {
       const dropped: DroppedRoles = Object.create(null);
-      Object.assign(catalog.presets, validate({ [name]: resolvePreset(name, defs, models, dropped) }, root));
+      const assignments: SkillAssignments = Object.create(null);
+      Object.assign(catalog.presets, validate({ [name]: resolvePreset(name, defs, models, dropped, assignments) }, root));
+      catalog.repositorySkills[name] = assignments;
       const messages = Object.values(dropped);
       if (messages.length) {
         catalog.dropped[name] = dropped;
@@ -204,6 +221,11 @@ export function readPresets(cwd: string, team?: string): Presets {
     if (captured) return validate(captured, cwd);
   }
   return presetCatalog(cwd).presets;
+}
+// A worktree lead can use a captured preset even when the live preset file has since broken.
+// In that case there is no usable repository assignment; leave the skills shared.
+export function repositorySkillAssignments(cwd: string, preset: string) {
+  try { return presetCatalog(cwd).repositorySkills[preset]; } catch { return undefined; }
 }
 export function unknownPreset(cwd: string, preset: string, catalog: Pick<Catalog, 'problems'> = presetCatalog(cwd)) {
   const problem = Object.hasOwn(catalog.problems, preset) ? catalog.problems[preset] : undefined;
@@ -236,10 +258,11 @@ export const reportFilesRequired = (role: string, item?: Role) =>
 // Deliver project rules through context inheritance, core skills in the prompt, and the task as a brief.
 export function roleAgent(preset: string, role: string, item: Role, mode: 'team' | 'main' = 'team', repo?: RepoSkills, catalog = roleSkillCatalog(repo?.root)) {
   const main = mode === 'main';
-  const core = coreSkills(item.core ?? [], repo?.root, catalog);
+  const allowed = (name: string) => !repo?.excluded?.includes(name);
+  const core = coreSkills((item.core ?? []).filter(allowed), repo?.root, catalog);
   const inlined = new Set(core.found.map(s => s.name));
-  const skills = listedRoleSkills([...(item.skills ?? []), ...core.missing, ...(repo?.names ?? [])], item.optionalSkills ?? [], catalog)
-    .filter(name => !inlined.has(name));
+  const skills = listedRoleSkills([...(item.skills ?? []), ...core.missing, ...(repo?.names ?? []), ...(repo?.hostNames ?? [])], item.optionalSkills ?? [], catalog)
+    .filter(name => allowed(name) && !inlined.has(name));
   const { base, excludeTools } = memberTools(role, item);
   const mcp = item.mcp ?? [];
   const filesRequired = reportFilesRequired(role, item);

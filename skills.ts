@@ -1,5 +1,5 @@
 import { getAgentDir, loadSkills, type Skill } from '@earendil-works/pi-coding-agent';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,24 +69,40 @@ export function listedRoleSkills(required: string[], optional: string[], catalog
 // lists only its role's named skills, and .omp/skills (omp's folder, which many repositories keep)
 // pi never loads. They are found through skillPath so a project skill wins over a general skill
 // of the same name.
-export interface RepoSkills { names: string[]; dirs: string[]; root?: string }
-export function repoSkills(root: string): RepoSkills {
-  const dirs = repoSkillFolders.map(folder => join(root, folder)).filter(exists);
-  if (!dirs.length) return { names: [], dirs, root };
+export interface RepoSkills { names: string[]; dirs: string[]; root?: string; hostNames?: string[]; excluded?: string[] }
+const real = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
+const hostSkillDirs = (agentDir: string) => [join(homedir(), '.agents', 'skills'), join(agentDir, 'skills')].map(real);
+const withinHost = (host: string[], path: string) => host.some(dir => inside(dir, path) || dir === path);
+export function repoSkills(root: string, agentDir = getAgentDir()): RepoSkills {
+  const candidates = repoSkillFolders.map(folder => join(root, folder)).filter(exists);
+  if (!candidates.length) return { names: [], dirs: [], root };
+  const host = hostSkillDirs(agentDir);
+  const dirs = candidates.filter(dir => !withinHost(host, real(dir)));
   try {
-    const skills = loadSkills({ cwd: root, agentDir: getAgentDir(), skillPaths: dirs, includeDefaults: false }).skills
-      .filter(s => !s.disableModelInvocation && dirs.some(dir => inside(dir, s.filePath)));
-    return { names: [...new Set(skills.map(s => s.name))], dirs, root };
+    const skills = loadSkills({ cwd: root, agentDir, skillPaths: candidates, includeDefaults: false }).skills.filter(s => !s.disableModelInvocation);
+    const names: string[] = [], hostNames: string[] = [];
+    for (const skill of skills) {
+      if (withinHost(host, real(skill.filePath))) hostNames.push(skill.name);
+      else if (dirs.some(dir => inside(dir, skill.filePath))) names.push(skill.name);
+    }
+    // Preserve the names that members at $HOME already received, but never scope them as project skills.
+    return { names, dirs, root, hostNames };
   } catch { return { names: [], dirs, root }; }
 }
-type SkillRole = { skills?: string[]; optionalSkills?: string[]; core?: string[] };
-export function repoSkillsForRole(repo: RepoSkills, roles: Record<string, SkillRole>, role: string): RepoSkills {
-  const assignments = (item?: SkillRole) => [...(item?.skills ?? []), ...(item?.optionalSkills ?? []), ...(item?.core ?? [])];
-  const assigned = new Set(Object.values(roles).flatMap(assignments));
-  const mine = new Set(assignments(roles[role]));
-  return { ...repo, names: repo.names.filter(name => mine.has(name) || !assigned.has(name)) };
+export type SkillAssignments = Record<string, string[]>;
+export function repoSkillsForRole(repo: RepoSkills, assignments: SkillAssignments | undefined, role: string): RepoSkills {
+  if (!assignments) return repo;
+  const assigned = new Set(Object.values(assignments).flat());
+  const mine = new Set(Object.hasOwn(assignments, role) ? assignments[role] : []);
+  const excluded = repo.names.filter(name => assigned.has(name) && !mine.has(name));
+  return excluded.length ? { ...repo, names: repo.names.filter(name => !excluded.includes(name)), excluded } : repo;
 }
-export const isRepoSkill = (checkout: string, path: string) => repoSkillFolders.some(folder => inside(join(checkout, folder), path));
+export function isRepoSkill(checkout: string, path: string, agentDir = getAgentDir()) {
+  const folders = repoSkillFolders.map(folder => join(checkout, folder)).filter(dir => inside(dir, path));
+  if (!folders.length) return false;
+  const host = hostSkillDirs(agentDir);
+  return folders.some(dir => !withinHost(host, real(dir))) && !withinHost(host, real(path));
+}
 export function scopedRepoSkill(repo: RepoSkills, allowed: RepoSkills, skill: Skill) {
   return !repo.root || !isRepoSkill(repo.root, skill.filePath) || !repo.names.includes(skill.name) || allowed.names.includes(skill.name);
 }
@@ -113,11 +129,11 @@ export const inside = (root: string, path: string) => { const rel = relative(roo
 // about 45k characters of system prompt on each turn). Give it these skills, or the orchestrator's
 // own `skills` list, plus any skills the repository itself ships. `skills: ["*"]` keeps them all.
 export const leadSkills = ['fluent-korean', 'herdr-agent-messenger', 'pi-subagents'];
-export function leadSkillArgs(wanted: string[] | undefined, worktree: string, roles?: Record<string, SkillRole>) {
+export function leadSkillArgs(wanted: string[] | undefined, worktree: string, assignments?: SkillAssignments) {
   const names = wanted ?? leadSkills;
   const all = names.includes('*');
-  const repo = roles && repoSkills(worktree);
-  const scoped = repo && repoSkillsForRole(repo, roles, 'orchestrator');
+  const repo = assignments && repoSkills(worktree);
+  const scoped = repo && repoSkillsForRole(repo, assignments, 'orchestrator');
   if (all && (!repo || !scoped || repo.names.length === scoped.names.length)) return [];
   const chosen = skillCatalog(worktree, false).filter(s =>
     (!repo || !scoped || scopedRepoSkill(repo, scoped, s)) && (all || names.includes(s.name) || inside(worktree, s.filePath)));

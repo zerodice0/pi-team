@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -22,7 +22,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
   rmSync(temp, { recursive: true, force: true });
 });
-const { displayTeams, getTeam, locked, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
+const { displayTeams, getTeam, ledger, locked, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
 const { headline, row } = await import('./frame.ts');
 const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
@@ -197,7 +197,7 @@ function session(cwd: string, key: string, installMain = true,
   const handlers = new Map<string, ((event: any, context: ExtensionContext) => unknown)[]>();
   const listeners = new Map<string, (event: unknown) => void>();
   const blocked: unknown[] = [];
-  const agents = new Map<string, { tools: string[]; excludeTools: string[]; systemPrompt: string }>();
+  const agents = new Map<string, { tools: string[]; excludeTools: string[]; systemPrompt: string; skills: string[] }>();
   const notices: [string, string][] = [];
   const tools = new Map<string, { name: string; execute(id: string, args: object): Promise<{ content: { text: string }[] }> }>();
   let active: string[] = [];
@@ -343,6 +343,52 @@ test('main mode refuses a formerly registered role when a live preset edit drops
   assert.ok(!agents.has('pi-team.retired'));
   assert.ok(agents.has('pi-team.scout'));
   assert.deepEqual(notices, [[`Warning: ${reason}`, 'warning']]);
+});
+
+test('main mode keeps unassigned repo overrides and never applies repository scoping to host skills', async t => {
+  const name = 'team-retro-review'; // The shipped preset assigns this name to task, not reviewer.
+  const hostName = 'host-assigned-fixture';
+  const hostPresetFile = join(root, 'presets.json');
+  writeJson(hostPresetFile, { version: 2, presets: { mix: { roles: { task: { optionalSkills: [hostName] } } } } });
+  t.after(() => rmSync(hostPresetFile, { force: true }));
+  const previousHome = process.env.HOME;
+  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
+  const home = checkout('skill-home');
+  process.env.HOME = home;
+  for (const cwd of [checkout('skill-project'), home]) {
+    const isHome = cwd === home;
+    const files = [name, hostName].map(skill => {
+      const dir = join(cwd, isHome ? '.agents/skills' : '.pi/skills', skill);
+      mkdirSync(dir, { recursive: true });
+      const filePath = join(dir, 'SKILL.md');
+      writeFileSync(filePath, `---\nname: ${skill}\ndescription: A fixture skill.\n---\nContent.\n`);
+      return { name: skill, filePath };
+    });
+    const { agents, emit } = session(cwd, isHome ? 'skills-home-owner' : 'skills-project-owner', true, () => presetCatalog(cwd), 'mix');
+    t.after(() => emit('session_shutdown', { reason: 'quit' }));
+    const promptSkills = async () => {
+      const options = { sections: {}, skills: files };
+      await emit('before_agent_start', { systemPromptOptions: options });
+      return options.skills.map(s => s.name);
+    };
+    await emit('session_start', { reason: 'startup' });
+    assert.deepEqual(await promptSkills(), [name, hostName]);
+    assert.ok(agents.get('pi-team.reviewer')?.skills.includes(name));
+    assert.ok(agents.get('pi-team.reviewer')?.skills.includes(hostName));
+    const localPresetFile = join(cwd, '.pi/teams/presets.json');
+    if (!isHome) {
+      mkdirSync(dirname(localPresetFile), { recursive: true });
+      symlinkSync(hostPresetFile, localPresetFile);
+      assert.deepEqual(await promptSkills(), [name, hostName]);
+      assert.ok(agents.get('pi-team.reviewer')?.skills.includes(hostName));
+      rmSync(localPresetFile);
+    }
+    writeJson(localPresetFile, { version: 2, presets: { mix: { roles: { task: { skills: [name] } } } } });
+    assert.deepEqual(await promptSkills(), isHome ? [name, hostName] : [hostName]);
+    assert.equal(agents.get('pi-team.reviewer')?.skills.includes(name), isHome);
+    assert.ok(agents.get('pi-team.reviewer')?.skills.includes(hostName));
+    assert.ok(agents.get('pi-team.task')?.skills.includes(name));
+  }
 });
 
 test('restored main mode keeps mix members and does not repeat a dropped-role warning after reload', async t => {
@@ -676,6 +722,54 @@ test('live member turns and compactions send mail and save checkpoints for eithe
     await turn(8);
     assert.equal(loadStats().find(r => r.team === team.id)?.checkpoints?.length, 2);
   }
+});
+
+test('checkpoints resume from stats after reload and from the original mail after a failed stats save', async t => {
+  writeJson(mainConfigPath, { checkpoint: { cost: 2 } });
+  t.after(() => rmSync(mainConfigPath, { force: true }));
+  const cwd = checkout('checkpoint-resume');
+  const sessionId = 'checkpoint-resume-session';
+  const teamA = fixture('checkpoint-resume-a', cwd), teamB = fixture('checkpoint-resume-b', cwd);
+  const notices = (team: Team) => ledger(team.id).filter(entry => entry.event === 'sent' && entry.subject === 'Member checkpoint');
+  const begin = async (team: Team, reason: string) => {
+    const { emit, api } = session(cwd, sessionId, false);
+    const p: Participant = { key: 'task-1', role: 'task', state: 'working', pid: process.pid, at: Date.now(), sessionId, sideEffects: false, tokens: 0 };
+    trackRun(api, team, () => p, undefined, { checkpoints: true });
+    await emit('session_start', { reason });
+    return (total: number) => emit('turn_end', { message: { role: 'assistant', provider: 'test', model: 'test', usage: { cost: { total } } } });
+  };
+  const initial = await begin(teamA, 'startup');
+  // A directory at the stats filename makes the atomic write fail, even under a privileged test user.
+  const blockedPath = join(statsDir, `${teamA.id}-task-1-${sessionId.slice(0, 13)}.json`);
+  mkdirSync(blockedPath, { recursive: true });
+  await initial(2);
+  assert.equal(notices(teamA).length, 1);
+  const firstId = notices(teamA)[0].id;
+  assert.equal(loadStats().some(r => r.team === teamA.id), false);
+  rmSync(blockedPath, { recursive: true });
+
+  const resumed = await begin(teamA, 'resume');
+  await resumed(3);
+  assert.deepEqual(loadStats().find(r => r.team === teamA.id)?.checkpoints?.map(n => [n.level, n.cost, n.mailId]), [[1, 2, firstId]]);
+  assert.equal(notices(teamA).length, 1);
+  const reloaded = await begin(teamA, 'reload');
+  await reloaded(0.5);
+  assert.equal(notices(teamA).length, 1);
+  await reloaded(0.5);
+  assert.deepEqual(notices(teamA).map(n => n.checkpoint?.level), [1, 2]);
+
+  // If stats later become unreadable, rebuilding the cost counter must not regress to level one.
+  rmSync(blockedPath);
+  mkdirSync(blockedPath);
+  const unreadable = await begin(teamA, 'reload');
+  rmSync(blockedPath, { recursive: true });
+  await unreadable(2);
+  assert.deepEqual(loadStats().find(r => r.team === teamA.id)?.checkpoints?.map(n => [n.level, n.mailId]), [[2, notices(teamA)[1].id]]);
+
+  const other = await begin(teamB, 'startup'); // Same member key and session ID, different team.
+  await other(2);
+  assert.deepEqual(notices(teamB).map(n => [n.to, n.checkpoint?.level]), [[`lead@${teamB.id}`, 1]]);
+  assert.equal(notices(teamA).length, 2);
 });
 
 test('main mode persists waiting and done, delivers questions even with a busy registry, and releases blocked on off', async t => {

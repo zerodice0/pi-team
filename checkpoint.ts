@@ -35,14 +35,21 @@ export function checkpointLevel(progress: CheckpointProgress, limits: Checkpoint
 }
 
 export function notifyCheckpoint(sender: Address, role: string, progress: CheckpointProgress, limits: CheckpointLimits | false,
-  previous = 0, now = Date.now(), deliver = send): CheckpointNotice | undefined {
+  previous = 0, now = Date.now(), deliver = send, sessionId?: string): CheckpointNotice | undefined {
   if (!limits) return;
   const level = checkpointLevel(progress, limits);
   if (level <= previous) return;
   const age = progress.lastOutputAt === undefined ? undefined : Math.max(0, now - progress.lastOutputAt);
   const body = `Member ${sender.key} (${role}) reached checkpoint ${level}: $${progress.cost.toFixed(2)}, ${progress.turns} turns, ${progress.compactions} compactions.${
     age === undefined ? '' : ` Last known artifact or report: ${age < 60_000 ? `${Math.floor(age / 1000)}s` : ago(age)} ago.`} Ask the member for intermediate output by team mail (or steer if supported), then decide the next step. The member is still running.`;
-  const [sent] = deliver(sender, { to: 'lead', subject: 'Member checkpoint', body });
-  if (sent?.state === 'sent' && sent.id) return { ...progress, at: now, level, mailId: sent.id };
+  const [sent] = deliver(sender, { to: 'lead', subject: 'Member checkpoint', body,
+    ...(sessionId === undefined ? {} : { checkpoint: { ...progress, level, sessionId } }) });
+  if (sent?.state === 'sent' && sent.id) {
+    if (sent.existingCheckpoint) {
+      const { at, progress: { cost, turns, compactions, lastOutputAt, level } } = sent.existingCheckpoint;
+      return { cost, turns, compactions, lastOutputAt, level, at, mailId: sent.id };
+    }
+    return { ...progress, at: now, level, mailId: sent.id };
+  }
   throw new Error('Member checkpoint mail was not sent.');
 }

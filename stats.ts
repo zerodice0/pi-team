@@ -501,7 +501,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     try {
       const notice = notifyCheckpoint({ team: team.id, key: p.key }, p.role,
         { cost: stat.cost, turns: stat.turns, compactions: stat.compactions ?? 0, lastOutputAt: stat.lastOutputAt },
-        limits, stat.checkpoints?.at(-1)?.level, now);
+        limits, stat.checkpoints?.at(-1)?.level, now, undefined, stat.sessionId);
       if (!notice) return;
       (stat.checkpoints ??= []).push(notice);
       save();
@@ -516,8 +516,10 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
       tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, cost: 0, maxContext: 0, skills: { listed: [], listedChars: 0, read: [] } };
     stat = blank;
     // A resumed member reopens its session: keep counting on the same record.
-    const previous = readJson<RunStat>(file()!);
-    stat = previous ? { ...previous, teamKind: blank.teamKind, resumed: true } : blank;
+    try {
+      const previous = readJson<RunStat>(file()!);
+      if (previous?.sessionId === sessionId) stat = { ...previous, teamKind: blank.teamKind, resumed: true };
+    } catch { /* Mail can still recover sent checkpoints when the stats record is unreadable. */ }
     stat.compactions = ctx.sessionManager.getEntries().filter(e => e.type === 'compaction').length;
     if (isRevivalNotice(stat.task)) { delete stat.brief; delete stat.task; }
     limits = false;

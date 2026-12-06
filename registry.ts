@@ -135,10 +135,11 @@ export function stepSeconds(p: Pick<Participant, 'step' | 'stepSince' | 'progres
 }
 export interface FleetEntry { key: string; agent: string; model?: string; startedAt?: number; tokens?: { total?: number } }
 export interface Snapshot { at: number; members: Participant[]; fleet: FleetEntry[] }
+export interface CheckpointMail { sessionId: string; level: number; cost: number; turns: number; compactions: number; lastOutputAt?: number }
 export interface LedgerEntry {
   event: 'sent' | 'delivered' | 'replied' | 'closed' | 'undelivered' | 'fallback' | 'route';
   at: number; id?: string; from?: string; to?: string; replyTo?: string; subject?: string; body?: string;
-  model?: string; reason?: string; sideEffects?: boolean; until?: number; mainLeads?: string[]; passive?: true;
+  model?: string; reason?: string; sideEffects?: boolean; until?: number; mainLeads?: string[]; passive?: true; checkpoint?: CheckpointMail;
 }
 export function mkdir(path: string) { mkdirSync(path, { recursive: true, mode: 0o700 }); }
 export function errorCode(e: unknown) { return (e as NodeJS.ErrnoException)?.code; }

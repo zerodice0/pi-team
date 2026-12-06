@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { mainLeadLive } from './main-team.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 import { formatProgress } from './progress.ts';
-import { addressPattern, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, participantProgress, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type ToolReply } from './registry.ts';
+import { addressPattern, exists, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, participantProgress, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type CheckpointMail, type ToolReply } from './registry.ts';
 
 export type Address = { team: string; key: string };
 interface Message {
   v: 1; id: string; team: string; from: string; to: string; replyTo?: string; subject?: string;
-  body: string; refs?: string[]; hops: number; sentAt: number; mainLeads?: string[]; listener?: string; passive?: true;
+  body: string; refs?: string[]; hops: number; sentAt: number; mainLeads?: string[]; listener?: string; passive?: true; checkpoint?: CheckpointMail;
 }
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 function ulid(at: number) {
@@ -34,7 +34,7 @@ export function fromMainSession(mail: { from?: string; mainLeads?: readonly stri
 }
 function transition(m: Message, event: LedgerEntry['event'], reason?: string) {
   const { id, from, to, replyTo, subject, body, passive } = m;
-  const entry = { event, at: Date.now(), id, from, to, replyTo, subject, body: event === 'sent' ? body : undefined, reason, mainLeads: m.mainLeads, passive };
+  const entry = { event, at: Date.now(), id, from, to, replyTo, subject, body: event === 'sent' ? body : undefined, reason, mainLeads: m.mainLeads, passive, checkpoint: event === 'sent' ? m.checkpoint : undefined };
   log(m.team, entry);
   const src = senderTeam(m);
   if (src && src !== m.team && getTeam(src)) log(src, entry);
@@ -61,7 +61,8 @@ export function recipients(sender: Address | undefined, to: string, registry = {
 }
 export const sendParams = Type.Object({ to: Type.String(), body: Type.String(), subject: Type.Optional(Type.String({ maxLength: 256 })),
   replyTo: Type.Optional(Type.String()), refs: Type.Optional(Type.Array(Type.String({ maxLength: 1024 }), { maxItems: 16 })) });
-interface Send { to: string; body: string; subject?: string; replyTo?: string; refs?: string[] }
+interface Send { to: string; body: string; subject?: string; replyTo?: string; refs?: string[]; checkpoint?: CheckpointMail }
+interface SendResult { id?: string; to: string; state: string; reason?: string; existingCheckpoint?: { at: number; progress: CheckpointMail } }
 function storedMessages(owner: Address) {
   const dir = mailbox(owner.team, owner.key);
   return names(dir).sort().filter(n => n.endsWith('.json') && idPattern.test(n.slice(0, -5)))
@@ -98,7 +99,7 @@ function listenerFor(team: string, session?: string) {
 export function sendProgressUpdate(sender: Address, body: string) {
   return send(sender, { to: 'lead', subject: 'Progress update', body: maskSecrets(body) }, true);
 }
-export function send(sender: Address | undefined, p: Send, passive?: true) {
+export function send(sender: Address | undefined, p: Send, passive?: true): SendResult[] {
   const bytes = Buffer.byteLength(p.body, 'utf8');
   if (bytes > 4096) throw new Error(`Message body is ${bytes} UTF-8 bytes; the limit is 4096. Put the long content in a file and send its path in the body or refs.`);
   if (!p.body.trim()) throw new Error(`Message body is blank (${bytes} UTF-8 bytes); provide 1–4096 UTF-8 bytes of text.`);
@@ -113,7 +114,7 @@ export function send(sender: Address | undefined, p: Send, passive?: true) {
     const offline = (d: Address) => listeners.has(d) && !listeners.get(d);
     const unavailable = (d: Address) => `Main lead ${address(d)} is not listening; mail was not delivered.`;
     const dest = targets.filter(d => !offline(d));
-    if (!dest.length) throw new Error(unavailable(targets[0]));
+    if (!dest.length && !p.checkpoint) throw new Error(unavailable(targets[0]));
     const src = sender?.team;
     const parent = p.replyTo && sender ? storedMessages(sender).find(m => m.id === p.replyTo) : undefined;
     if (p.replyTo && (!parent || dest.length !== 1 || address(dest[0]) !== parent.from)) throw new Error('Use team_inbox to copy a received message ID for replyTo and send the reply to its original sender.');
@@ -122,6 +123,25 @@ export function send(sender: Address | undefined, p: Send, passive?: true) {
     const now = Date.now();
     const scope = new Map([...new Set([...dest.map(d => d.team), ...(src ? [src] : [])])].map(team => [team, history(team)]));
     const from = address(sender);
+    if (p.checkpoint && src && targets.length === 1 && targets[0].key === 'lead' && targets[0].team === src) {
+      const to = address(targets[0]);
+      const { events, states, delivered } = scope.get(src)!;
+      const { sessionId, level } = p.checkpoint;
+      // Mail is the durable record when saving run stats fails. Recover the highest
+      // qualifying notice under the send lock, so a restored session cannot regress.
+      let prior: (LedgerEntry & { id: string; checkpoint: CheckpointMail }) | undefined;
+      for (const event of events) {
+        const { id, checkpoint } = event;
+        if (event.event !== 'sent' || !id || event.from !== from || event.to !== to || checkpoint?.sessionId !== sessionId ||
+            checkpoint.level < level || (prior && checkpoint.level <= prior.checkpoint.level)) continue;
+        // The sent entry is appended before the inbox write; verify the delivery or mailbox entry.
+        if (delivered.has(id) || (states.get(id)?.event !== 'undelivered' && idPattern.test(id) && exists(join(mailbox(src, 'lead'), `${id}.json`)))) {
+          prior = { ...event, id, checkpoint };
+        }
+      }
+      if (prior) return [{ id: prior.id, to, state: 'sent', existingCheckpoint: { at: prior.at, progress: prior.checkpoint } }];
+    }
+    if (!dest.length) throw new Error(unavailable(targets[0]));
     if (parent && src) {
       const state = scope.get(src)!.states.get(parent.id)?.event;
       if (state === 'closed' || state === 'undelivered') throw new Error('Cannot reply to a closed or undelivered message. Use team_inbox to find an open message ID, or send without replyTo.');
@@ -142,7 +162,7 @@ export function send(sender: Address | undefined, p: Send, passive?: true) {
       if (offline(d)) return { to: address(d), state: 'undelivered', reason: unavailable(d) };
       const mainLeads = [sender, d].flatMap(a => a?.key === 'lead' && getTeam(a.team)?.kind === 'main' ? [a.team] : []);
       const message: Message = { v: 1, id: ulid(now), team: d.team, from, to: address(d), replyTo: p.replyTo, subject: p.subject, body: p.body,
-        refs: p.refs, hops, sentAt: now, listener: listeners.get(d)?.token, passive, ...(mainLeads.length ? { mainLeads } : {}) };
+        refs: p.refs, hops, sentAt: now, checkpoint: p.checkpoint, listener: listeners.get(d)?.token, passive, ...(mainLeads.length ? { mainLeads } : {}) };
       transition(message, 'sent');
       if (d.key !== 'lead' && !members(d.team).some(m => m.key === d.key && isLive(m))) {
         transition(message, 'undelivered', 'Member is not live.');
