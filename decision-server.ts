@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { assetTypes, escapeHtml, formLimit, labelsFor, parseSubmission } from './decision-page.ts';
-import { type BuiltInConfig, decisionLockPort, expireDecision, formName, mkdir, pageSlugs, pruneDecisions, publicDir, readOutcome, readPage, saveOutcome, serverBase } from './decision-store.ts';
+import { type BuiltInConfig, decisionLockPort, decisionNamespace, expireDecision, formName, mkdir, pageSlugs, pruneDecisions, publicDir, readOutcome, readPage, saveOutcome, serverBase } from './decision-store.ts';
 
 const mediaName = /^media-[1-9]\d*\.[a-z0-9]+$/;
 const security = {
@@ -140,7 +140,7 @@ export function decisionServer(root: string, config: BuiltInConfig, idleMs = 30_
   return server;
 }
 
-const identity = (root: string, config: BuiltInConfig) => createHash('sha256').update(JSON.stringify(['pi-team-decision-v2', root, config.bind, config.port])).digest('hex');
+const identity = (root: string, config: BuiltInConfig) => createHash('sha256').update(JSON.stringify([`${decisionNamespace}-v2`, root, config.bind, config.port])).digest('hex');
 const health = () => new Promise<string>(resolve => {
   const socket = createConnection({ host: '127.0.0.1', port: decisionLockPort });
   let value = '';

@@ -75,6 +75,7 @@ export PI_CACHE_RETENTION=long
 | `/team model <role\|all> <provider/model[:level] 또는 별칭[:level]\|reset> [--team <id>]` | 역할이 가장 먼저 시도할 모델을 임시로 지정합니다(예: `opus:high`). 원래 후보는 그 뒤의 예비로 남습니다. 메인 모드와 팀장 세션의 `orchestrator`는 그 세션의 모델을 바로 바꿉니다(`/model`과 같습니다). 메인 세션에서 `--team`으로 팀장 모델을 바꿀 수는 없습니다. |
 | `/team preset use <preset>\|reset [--team <id>]` | 팀의 모든 역할을 다른 preset의 같은 역할 후보 모델로 보냅니다(예: advanced 팀을 mix 모델로). 팀의 preset, 구성원 이름, 역할의 도구·스킬·프롬프트는 그대로 두고, 역할별 모델·effort 임시 조정은 지웁니다. 새 preset에 없는 역할은 원래 모델을 씁니다. 실행 중인 구성원은 다음 요청부터 옮깁니다. `reset`은 팀 preset의 모델로 되돌립니다. 메인 모드에서는 `/team main <preset>`을 씁니다. |
 | `/team preset show [preset]` · `/team alias show` | preset(설명, 후보별 로그인·cooldown 상태, 잘못된 preset의 이유)과 별칭을 보여 줍니다. |
+| `/team decision <show\|cancel\|republish\|setup>` | 메인 모드 세션이나 팀장이 현재 결정 페이지를 확인·취소·재게시하거나 앞으로 게시할 페이지의 접근 방식을 설정합니다. 하위 명령은 Tab으로 자동완성됩니다. |
 
 ### 테스트 진행 상황
 
@@ -90,7 +91,7 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 
 메인 모드 세션이나 팀장에게 스크린샷이나 영상과 함께 선택지를 보여 달라고 하면, `team_decide`가 결정 페이지를 게시합니다. 각 카드에는 해당 결정의 설명과 자료, 선택지가 차례로 나옵니다. 모든 답변을 한 번에 제출하면 기다리던 세션이 선택한 값과 메모를 받아 자동으로 이어갑니다. 제출할 때 세션이 닫혀 있으면 같은 메인 세션이나 팀장을 다시 열었을 때 답변을 전달합니다.
 
-기다리는 동안 상태 줄, 팀 패널과 보드에 `? needs you`와 페이지 URL이 표시되고, Herdr는 pane을 차단 상태로 표시합니다. `/team-decision`은 현재 URL을 보여 줍니다. `/team-decision cancel`은 아직 제출되지 않은 결정을 취소하고, `/team-decision republish`는 같은 링크의 서버를 다시 띄우거나 같은 slug로 외부 게시 명령을 다시 실행합니다. 한 세션에서 동시에 기다릴 수 있는 결정 페이지는 하나입니다. 사용자가 채팅으로 답했거나 페이지를 바꿔야 할 때는 모델도 `team_decide`에 `action: "cancel"`을 넘겨 자기 세션의 미응답 페이지를 취소할 수 있습니다. 취소한 뒤 새 페이지를 게시할 수 있습니다.
+기다리는 동안 상태 줄, 팀 패널과 보드에 `? needs you`와 페이지 URL이 표시되고, Herdr는 pane을 차단 상태로 표시합니다. `/team decision show`는 현재 URL을 보여 줍니다. `/team decision cancel`은 아직 제출되지 않은 결정을 취소하고, `/team decision republish`는 같은 링크의 서버를 다시 띄우거나 같은 slug로 외부 게시 명령을 다시 실행합니다. 한 세션에서 동시에 기다릴 수 있는 결정 페이지는 하나입니다. 사용자가 채팅으로 답했거나 페이지를 바꿔야 할 때는 모델도 `team_decide`에 `action: "cancel"`을 넘겨 자기 세션의 미응답 페이지를 취소할 수 있습니다. 취소한 뒤 새 페이지를 게시할 수 있습니다.
 
 pi-team에 답변이 저장되지 않은 페이지는 게시 후 7일이 지나면 만료됩니다. 만료된 내장 페이지는 답변을 받지 않으며, pi-team은 만료된 외부 페이지의 답변을 더 이상 확인하지 않습니다. 외부 게시물은 게시 서비스에서 직접 삭제해야 합니다.
 
@@ -102,9 +103,9 @@ pi-team에 답변이 저장되지 않은 페이지는 게시 후 7일이 지나�
 
 제어 포트 `127.0.0.1:47832`는 컴퓨터당 하나입니다. 다른 OS 계정이나 데이터 디렉터리는 같은 컴퓨터에서 내장 서버를 동시에 실행할 수 없습니다. Pi가 단일 실행 파일로 배포됐고 호환되는 `node`를 찾지 못하면, 서버는 Pi 프로세스 안에서 실행되며 그 Pi가 종료되면 함께 종료됩니다.
 
-원격 설정 없이 대화형 세션에서 처음 게시할 때, Tailscale에 로그인되어 있으면 다른 기기에서 페이지를 열지 묻습니다. 사용자가 동의하면 내장 서버의 `127.0.0.1` 주소로 연결하는 **tailnet 전용** Tailscale Serve 규칙을 추가하고, 확인한 HTTPS 주소를 `~/.pi/agent/teams/main.json`의 `decisionPages.publicUrl`에 저장합니다. Funnel을 켜거나 인터넷에 공개하지 않습니다. Serve 명령이 실패하면 로컬 링크를 사용하고 직접 실행할 명령과 설정값을 안내합니다. Tailscale을 사용할 수 없으면 아래의 수동 설정 방법을 한 번 안내합니다. 대화형 UI가 없거나 이미 원격 설정이 있으면 묻지 않습니다.
+원격 설정 없이 대화형 세션에서 처음 게시할 때, Tailscale에 로그인되어 있으면 다른 기기에서 페이지를 열지 묻습니다. 사용자가 동의하면 내장 서버의 `127.0.0.1` 주소로 연결하는 **tailnet 전용** Tailscale Serve 규칙을 추가하고, 확인한 HTTPS 주소를 `~/.pi/agent/teams/main.json`의 `decisionPages.publicUrl`에 저장합니다. Funnel을 켜거나 인터넷에 공개하지 않습니다. Serve 설정이 실패하면 로컬 링크를 사용하고 재시도 방법과 수동 설정 명령을 안내합니다. Tailscale을 사용할 수 없으면 프로그램을 실행하고 로그인한 뒤 `/team decision setup`으로 다시 시도할 수 있습니다. 대화형 UI가 없거나 이미 원격 설정(`publicUrl`, 루프백이 아닌 `bind` 또는 외부 게시 서비스)이 있으면 묻지 않습니다.
 
-같은 컴퓨터에서 로컬 사용을 선택한 결과와 수동 설정 안내 여부는 `~/.pi/agent/teams/decision-access.json`에 저장합니다. 나중에 묻기를 선택하면 다음 게시 때 다시 묻습니다. `/team-decision setup`으로 다시 설정하거나 이후 링크를 로컬로 바꿀 수 있습니다. pi-team이 추가한 Serve 규칙이 있으면 삭제할지 별도로 확인합니다. 규칙을 남기면 링크가 로컬로 바뀌어도 Tailscale의 포워딩은 유지됩니다.
+첫 질문에서 이 컴퓨터에서만 열기를 선택해도 `main.json`은 바뀌지 않습니다. 선택한 결과와 수동 설정 안내 여부는 `~/.pi/agent/teams/decision-access.json`에 저장합니다. 나중에 묻기를 선택하면 다음 게시 때 다시 묻습니다. `/team decision setup`으로 다시 설정하거나 이후 링크를 로컬로 바꿀 수 있습니다. 이미 외부 게시 서비스를 사용하고 있다면 로컬 전환을 명시적으로 확인한 뒤 `decisionPages`에서 `publishCommand`와 `answersUrl`을 삭제합니다. pi-team이 추가한 Serve 규칙이 있으면 삭제할지 별도로 확인합니다. 규칙을 남기면 링크가 로컬로 바뀌어도 Tailscale의 포워딩은 유지됩니다.
 
 직접 마련한 프록시나 터널을 쓰려면 `~/.pi/agent/teams/main.json`에 다음처럼 `decisionPages`를 추가하세요. pi-team은 링크를 만들 때 `publicUrl`을 사용합니다. `bind`는 IP 주소입니다. 프록시는 뒤에 붙는 `/<slug>/` 경로와 GET·POST 요청을 내장 서버에 전달해야 합니다. 링크를 아는 사람은 자료를 보거나 답변을 제출할 수 있으므로, 외부에 공개할 때는 프록시에서 접근을 제한하세요.
 

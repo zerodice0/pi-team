@@ -15,7 +15,7 @@ const keep = 'Keep current access';
 const loopback = '127.0.0.1';
 const loopbackBind = (bind: string) => bind === loopback || bind === '::1';
 const remoteAccess = (config: DecisionConfig) => external(config) || !!config.publicUrl || !loopbackBind(config.bind);
-const setupCommand = '/team-decision setup';
+const setupCommand = '/team decision setup';
 const appCli = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
 const probe = ['status', '--json', '--peers=false'];
 const serveStatus = ['serve', 'status', '--json'];

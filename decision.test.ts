@@ -10,12 +10,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { decideTool, decisionMessage, registerDecisionSession, type DecisionLink } from './decision.ts';
 import { checkedAnswers, preparePage, renderDecisionPage } from './decision-page.ts';
 import { decisionServer } from './decision-server.ts';
 import { createTailscaleRunner, type TailscaleRunner } from './decision-setup.ts';
 import { mainHerdrState } from './herdr-status.ts';
+import { teamCompletions } from './index.ts';
 import { decisionConfig, decisionLifetime, decisionLockPort, defaultDecisionPort, formName, makeSlug, mkdir, pageDir, pageSlugs, publicDir, readOutcome, readPage, retired, saveOutcome, savePage, type Owner, type Pending } from './decision-store.ts';
 
 const run = promisify(execFile);
@@ -34,7 +35,7 @@ const delay = async (ok: () => boolean | Promise<boolean>, timeout = 1500) => {
   assert.fail('Timed out waiting for the expected state');
 };
 function temporary(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'pi-team-decision-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'pi-decision-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -70,14 +71,16 @@ test('renders numbered cards with their own images and video above the answer, a
   writeFileSync(join(dir, 'frame.png'), png);
   writeFileSync(join(dir, 'video.mp4'), 'sample');
   const { page, assets } = preparePage(sample([{ path: 'frame.png', caption: '확인 <장면>' }, { path: 'video.mp4', caption: '동영상' }]), dir);
-  const html = renderDecisionPage(page, formName(makeSlug()));
+  const slug = makeSlug();
+  const html = renderDecisionPage(page, formName(slug));
   const cards = html.match(/<fieldset>[\s\S]*?<\/fieldset>/g)!;
   assert.equal(cards.length, 2);
   assert.match(cards[0], /<legend>1\. 배치<\/legend>[\s\S]*?<img src="media-1.png"[\s\S]*?<video src="media-2.mp4" controls[\s\S]*?name="q1" value="A" required checked/);
   assert.match(cards[0], /확인 &lt;장면&gt;/);
   assert.doesNotMatch(cards[1], /media-1|media-2/);
   assert.match(cards[1], /<legend>2\. 문구<\/legend>[\s\S]*?name="q2"[\s\S]*?name="q2_note"/);
-  assert.match(html, /<html lang="ko"[\s\S]*?name="referrer" content="same-origin"[\s\S]*?이미지 비교 &lt;안전&gt;[\s\S]*?<form method="post" action="answers">[\s\S]*?name="_form" value="pi-team-decision-v1-[a-f0-9]{32}"/);
+  assert.match(html, /<html lang="ko"[\s\S]*?name="referrer" content="same-origin"[\s\S]*?이미지 비교 &lt;안전&gt;[\s\S]*?<form method="post" action="answers">/);
+  assert.ok(html.includes(`name="_form" value="${['pi-team', 'decision', 'v1', slug].join('-')}"`));
   assert.match(html, /name="note"[\s\S]*?답변 제출/);
   assert.equal(html.match(/type="submit"/g)?.length, 1);
   assert.match(html, /min-height:44px/);
@@ -267,7 +270,6 @@ function session(dir: string, owner: Owner, config: () => unknown, ensureServer?
   type Message = { customType: string; content: string; details: { slug: string } };
   type Tool = { execute(id: string, input: unknown, signal: undefined, update: undefined, context: unknown): Promise<{ details: { slug: string; url: string }; content: { text: string }[] }> };
   let tool: Tool | undefined;
-  let runCommand: ((input: string, context: unknown) => Promise<void>) | undefined;
   const hooks = new Map<string, (_event: unknown, ctx: unknown) => void>();
   const sent: Message[] = [];
   const entries: (Message & { type: 'custom_message' })[] = [];
@@ -284,7 +286,7 @@ function session(dir: string, owner: Owner, config: () => unknown, ensureServer?
     events: { emit: (name: string, value: (typeof blocked)[number]) => { if (name === 'herdr:blocked') blocked.push(value); } },
     on: (name: string, callback: (_event: unknown, ctx: unknown) => void) => hooks.set(name, callback),
     registerTool: (value: Tool & { name: string }) => { assert.equal(value.name, decideTool); tool = value; },
-    registerCommand: (name: string, value: { handler: typeof runCommand }) => { assert.equal(name, 'team-decision'); runCommand = value.handler; },
+    registerCommand: () => assert.fail('Decision sessions must not register their own slash command'),
     sendMessage: (value: Message, options: object) => {
       assert.deepEqual(options, { deliverAs: 'followUp', triggerTurn: true });
       sent.push(value);
@@ -300,8 +302,31 @@ function session(dir: string, owner: Owner, config: () => unknown, ensureServer?
       herdr(link && { phase: 'needs-you', question: { summary: link.title, options: [], url: link.url } });
     } });
   return { start: () => hooks.get('session_start')?.({}, ctx), stop: () => hooks.get('session_shutdown')?.({}, ctx), sent, transitions, blocked, notices, refresh: runtime.refresh,
-    idle: (v: boolean) => { idle = v; }, publish: (input: unknown) => tool!.execute('call', input, undefined, undefined, ctx), command: (text: string) => runCommand!(text, ctx) };
+    idle: (v: boolean) => { idle = v; }, publish: (input: unknown) => tool!.execute('call', input, undefined, undefined, ctx), command: (text: string) => runtime.command(text, ctx as unknown as ExtensionContext) };
 }
+
+test('/team decision completes the verb and actions in main and lead sessions', () => {
+  for (const lead of [false, true]) {
+    assert.deepEqual(teamCompletions('dec', lead, repo), [{ value: 'decision', label: 'decision' }]);
+    assert.deepEqual(teamCompletions('decision ', lead, repo), ['show', 'cancel', 'republish', 'setup'].map(label => ({ value: `decision ${label}`, label })));
+    assert.deepEqual(teamCompletions('decision se', lead, repo), [{ value: 'decision setup', label: 'setup' }]);
+    assert.equal(teamCompletions('decision show ', lead, repo), null);
+  }
+});
+
+test('decision show presents the pending URL and invalid actions show the command syntax', async t => {
+  const dir = temporary(t);
+  const waiting = session(dir, 'main:show', () => undefined, async () => {});
+  waiting.start();
+  t.after(() => waiting.stop());
+  await waiting.command('show');
+  assert.equal(waiting.notices.at(-1), 'No pending decision page.');
+  await waiting.command('');
+  assert.equal(waiting.notices.at(-1), 'Use /team decision <show|cancel|republish|setup>.');
+  const { details } = await waiting.publish(sample());
+  await waiting.command('show');
+  assert.equal(waiting.notices.at(-1), `${sample().title}: ${details.url}`);
+});
 
 const accessHost = 'device.example.ts.net';
 const accessPort = 8443;
@@ -410,7 +435,7 @@ for (const absent of ['missing', 'loggedOut'] as const) test(`Tailscale ${absent
   const fake = fakeTailscale(settings);
   const first = accessSession(t, dir, { run: fake.run });
   assert.match((await first.publish(sample())).details.url, /^http:\/\/127\.0\.0\.1:/);
-  assert.match(first.notices.join('\n'), /sign in, then run \/team-decision setup.*proxy or tunnel.*decisionPages\.publicUrl/);
+  assert.match(first.notices.join('\n'), /sign in, then run \/team decision setup.*proxy or tunnel.*decisionPages\.publicUrl/);
   first.stop();
   const next = accessSession(t, dir, { run: fake.run, select: async () => local }, 'lead:access');
   await next.publish(sample());
@@ -456,7 +481,7 @@ for (const failure of ['statusFailure', 'failure', 'unconfirmed', 'partial'] as 
   assert.deepEqual(savedJson(configFile(dir)), { decisionPages: { port: accessPort } });
   assert.ok(waiting.notices.some(note => note.includes(`tailscale ${addRule.join(' ')}`) && note.includes(`"publicUrl": "${accessOrigin}"`)));
   const reason = { statusFailure: 'Serve status permission denied', failure: 'operator permission denied', unconfirmed: 'did not confirm', partial: 'CLI timed out' }[failure];
-  assert.ok(waiting.notices.some(note => note.includes(reason) && note.includes('/team-decision setup')));
+  assert.ok(waiting.notices.some(note => note.includes(reason) && note.includes('/team decision setup')));
   if (failure === 'statusFailure') assert.deepEqual(fake.calls, [detector, detector, inspect]);
   assert.equal(fake.calls.some(call => call.includes('off')), failure === 'partial');
   await waiting.command('cancel');
@@ -761,7 +786,7 @@ test('real shared daemon, browser-like curl submission and Pi extension delivery
     process.env[key] = value;
     t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
   }
-  const dir = mkdtempSync(join(tmpdir(), 'pi-team-decision-e2e-'));
+  const dir = mkdtempSync(join(tmpdir(), 'pi-decision-e2e-'));
   const reserve = createServer();
   const port = await listen(reserve);
   const closed = once(reserve, 'close'); reserve.close(); await closed;

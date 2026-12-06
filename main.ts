@@ -464,7 +464,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single command.',
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
         '- When the goal is unclear, ask the user before delegating.',
-        '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session. For a short decision in chat, use team_ask.',
+        '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session. The user can look up the URL with /team decision show. For a short decision in chat, use team_ask.',
         attentionGuide,
       ].join('\n'),
       addedConditions,
@@ -563,6 +563,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     owner,
     state: () => state,
     progress: lead.progress,
+    decisionCommand: decision.command,
     target(cwd: string): RouteTarget | undefined {
       if (!preset) return undefined;
       const { presets } = load();

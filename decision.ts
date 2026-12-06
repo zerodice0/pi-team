@@ -8,11 +8,13 @@ import { Type } from 'typebox';
 import { checkedAnswers, preparePage, renderDecisionPage, type Answers } from './decision-page.ts';
 import { ensureDecisionServer } from './decision-server.ts';
 import { createDecisionSetup, type TailscaleRunner } from './decision-setup.ts';
-import { expireDecision, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
+import { decisionNamespace, expireDecision, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
 import { locked, root } from './registry.ts';
 
 export const decideTool = 'team_decide';
-export const decisionMessage = 'pi-team-decision-answers';
+export const decisionMessage = `${decisionNamespace}-answers`;
+export const decisionActions = ['show', 'cancel', 'republish', 'setup'];
+export const decisionUsage = `decision <${decisionActions.join('|')}>`;
 const decisionParameters = Type.Object({
   action: Type.Optional(Type.Union([Type.Literal('publish'), Type.Literal('cancel')], { description: 'Defaults to publish. Cancel only this session’s unanswered page.' })),
   title: Type.Optional(Type.String({ description: 'Page title. Required when publishing.' })),
@@ -187,7 +189,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
   });
 
   pi.registerTool({ name: decideTool, label: 'Publish decision page', defaultActive: options.defaultActive ?? false,
-    description: 'Publish a visual decision page with title and decisions. Use the user’s language and set language to its tag (for example ko or en). Give the user the URL and end your turn; their form answers will resume this session. If they answer in chat or no longer need this page, call with action: cancel. Cancel before publishing a replacement.',
+    description: 'Publish a visual decision page with title and decisions. Use the user’s language and set language to its tag (for example ko or en). Give the user the URL and end your turn; their form answers will resume this session. The user can find the current URL with /team decision show. If they answer in chat or no longer need this page, call with action: cancel. Cancel before publishing a replacement.',
     parameters: decisionParameters,
     async execute(_id, input, _signal, _update, ctx) {
       const owner = options.owner(ctx), run = active;
@@ -247,10 +249,11 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
       } finally { publishing = false; }
     },
   });
-  pi.registerCommand('team-decision', { description: 'Show, cancel, re-publish, or configure access to decision pages', async handler(input, ctx) {
+  async function handleCommand(input: string, ctx: ExtensionContext) {
     try {
-      const owner = options.owner(ctx), run = active;
       const action = input.trim();
+      if (!decisionActions.includes(action)) return notify(ctx, `Use /team ${decisionUsage}.`, 'warning');
+      const owner = options.owner(ctx), run = active;
       if (action === 'setup') {
         if (!run || !owner) return notify(ctx, 'Decision page setup requires an active main session or team lead.', 'warning');
         if (!ctx.hasUI) return notify(ctx, 'Decision page setup requires an interactive UI.', 'warning');
@@ -260,7 +263,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
       const pg = owner && pendingFor(owner, dir);
       if (!pg || !run || !owner) return notify(ctx, 'No pending decision page.');
       switch (action) {
-        case '': case 'status': return notify(ctx, `${pg.page.title}: ${pg.url}`);
+        case 'show': return notify(ctx, `${pg.page.title}: ${pg.url}`);
         case 'cancel':
           if (publishing) return notify(ctx, 'The decision page is being published. Try again when it finishes.', 'warning');
           if (!cancel(pg)) return notify(ctx, 'The decision page is already finished.', 'warning');
@@ -282,9 +285,8 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
             return notify(ctx, `Decision page: ${pg.url}`);
           } finally { publishing = false; }
         }
-        default: return notify(ctx, 'Use /team-decision [status|cancel|republish|setup].', 'warning');
       }
     } catch (e) { notify(ctx, `pi-team decision page: ${String(e)}`, 'warning'); }
-  } });
-  return { refresh: (restoring = true) => void poll(restoring) };
+  }
+  return { command: handleCommand, refresh: (restoring = true) => void poll(restoring) };
 }

@@ -47,7 +47,9 @@ export function decisionConfig(value: unknown): DecisionConfig {
 export const serverBase = (c: BuiltInConfig) => c.publicUrl ?? `http://${isIP(c.bind) === 6 ? `[${c.bind}]` : c.bind}:${c.port}`;
 export const slugPattern = /^[a-f0-9]{32}$/;
 export const makeSlug = () => randomBytes(16).toString('hex');
-export const formName = (slug: string) => `pi-team-decision-v1-${slug}`;
+// Keep the on-disk and wire identifiers stable independently of the slash command.
+export const decisionNamespace = ['pi-team', 'decision'].join('-');
+export const formName = (slug: string) => `${decisionNamespace}-v1-${slug}`;
 export const pageDir = (root: string, slug: string) => {
   if (!slugPattern.test(slug)) throw new Error('Invalid decision slug.');
   return join(root, 'pages', slug);

@@ -112,7 +112,7 @@ const balance = [
   '- Call team_peers only when you need addresses, states or current steps.',
   '- Before telling the user what a member is doing, call team_peers and read its step: a long-running bash call may be a wait loop rather than a build or test.',
   attentionGuide,
-  '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session.',
+  '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session. The user can look up the URL with /team decision show.',
   '- When you finish with team_report status done, you get a retrospective draft built from the run records; follow its instructions briefly.',
   '- When a task needs knowledge a role does not carry, search installed skills with team_skills and give that one member the extra skills through the subagent skill option. New skills are not installed during a team run; mention the gap in your report instead.',
 ].join('\n');
