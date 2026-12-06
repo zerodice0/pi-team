@@ -1,7 +1,7 @@
 # pi-team 설계안 v2: 서브에이전트 팀, 역할별 모델 preset, 팀 worktree, HAM식 상태판
 
 - 상태: v2 설계 초안입니다(2026-11-25). 구현 전 사용자 확인을 기다리고 있습니다. v1(pi-mesh)을 대체합니다.
-- 대상: Mac Studio의 pi 1.6.0과 pi-subagents 0.90.0(설치함). 로그인된 provider는 anthropic과 openai-codex(OAuth)입니다.
+- 대상: macOS의 pi 1.6.0과 pi-subagents 0.90.0(설치함). 로그인된 provider는 anthropic과 openai-codex(OAuth)입니다.
 
 ## 0. v1에서 바뀐 점
 
@@ -14,7 +14,7 @@
 | 실패 후 대체 | 부작용이 생긴 뒤에는 다른 모델로 resume | resume으로는 모델을 바꿀 수 없음을 확인해(P0) 이 방식을 삭제했습니다. 이제 보존한 뒤 보고만 합니다. |
 | 상태판 | mesh 단위 | 팀, 역할, 실제 모델, 현재 활동, 메시지를 한 화면에서 봅니다. |
 
-## 1. P0 검증 결과 (2026-11-25, Mac Studio, 실제 실행)
+## 1. P0 검증 결과 (2026-11-25, macOS, 실제 실행)
 
 | # | 질문 | 결과 | 근거 |
 |---|---|---|---|

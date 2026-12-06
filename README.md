@@ -65,7 +65,7 @@ export PI_CACHE_RETENTION=long
 | `/team panel [on\|off\|reset]` · `ctrl+shift+t` · `alt+t` | 팀 패널을 켜거나 끕니다. 패널이 떠 있어도 입력은 그대로 할 수 있습니다. `reset`은 패널을 원래 위치로 되돌립니다. |
 | `/team send <주소> <내용>` | `lead@<team>`으로 다른 팀의 팀장에게 메시지를 보냅니다. 메인 모드를 켰거나 worktree 팀장이라면 구성원 키(예: `task-1`)로 자기 팀의 구성원에게도 보낼 수 있습니다. |
 | `/team collect <team>` | 팀 요약을 메인 세션으로 가져옵니다. 모델은 실행하지 않습니다. |
-| `/team close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]` | worktree 팀을 메인 세션에서 닫습니다. 메인 팀에는 사용할 수 없습니다. 팀장 pane에서 입력하면 메인 세션에서 실행하라는 안내가 나옵니다. worktree를 정리합니다. 병합되지 않은 branch는 지우지 않습니다. worktree의 `artifacts/`는 팀 archive(`teams/archive/<team>/artifacts/`)로 옮겨 남기고, 그 밖의 커밋하지 않은 변경이 있으면 닫지 않습니다. `--confirm-lead`는 팀장이 아직 떠 있을 때, `--keep-worktree`는 저장소 자체 절차로 worktree와 branch를 지우는 경우에 팀 기록과 `artifacts/`만 archive로 옮기고 worktree·branch·변경을 그대로 둡니다. 사용자가 요청하면 메인 모델도 `team_close` 도구로 닫을 수 있으며, 이때는 무엇이 지워지는지 보여 주는 확인 창에서 사용자가 승인해야 합니다. 확인 창 제목은 요청한 세션으로 시작합니다(예: `[main session red-camel · kidori-incense-alchemist] Close team …`; 이름은 Herdr pane 별칭이고, Herdr 밖에서는 역할과 저장소만 나옵니다). 확인 창이 떠 있는 동안 세션이 끝나면(재시작, 업그레이드, 강제 종료) 닫기는 실행되지 않으며, 그 세션을 다시 열었을 때 「끝나지 않은 닫기 요청」을 팀 이름·시각과 함께 사용자와 메인 모델에게 알립니다. `/team` 하위 명령, 팀 ID, preset 이름과 close 옵션은 Tab으로 자동완성됩니다. |
+| `/team close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]` | worktree 팀을 메인 세션에서 닫습니다. 메인 팀에는 사용할 수 없습니다. 팀장 pane에서 입력하면 메인 세션에서 실행하라는 안내가 나옵니다. worktree를 정리합니다. 병합되지 않은 branch는 지우지 않습니다. worktree의 `artifacts/`는 팀 archive(`teams/archive/<team>/artifacts/`)로 옮겨 남기고, 그 밖의 커밋하지 않은 변경이 있으면 닫지 않습니다. `--confirm-lead`는 팀장이 아직 떠 있을 때, `--keep-worktree`는 저장소 자체 절차로 worktree와 branch를 지우는 경우에 팀 기록과 `artifacts/`만 archive로 옮기고 worktree·branch·변경을 그대로 둡니다. 사용자가 요청하면 메인 모델도 `team_close` 도구로 닫을 수 있으며, 이때는 무엇이 지워지는지 보여 주는 확인 창에서 사용자가 승인해야 합니다. 확인 창 제목은 요청한 세션으로 시작합니다(예: `[main session sample-pane · example-project] Close team …`; 이름은 Herdr pane 별칭이고, Herdr 밖에서는 역할과 저장소만 나옵니다). 확인 창이 떠 있는 동안 세션이 끝나면(재시작, 업그레이드, 강제 종료) 닫기는 실행되지 않으며, 그 세션을 다시 열었을 때 「끝나지 않은 닫기 요청」을 팀 이름·시각과 함께 사용자와 메인 모델에게 알립니다. `/team` 하위 명령, 팀 ID, preset 이름과 close 옵션은 Tab으로 자동완성됩니다. |
 | `/team resume <team>` | 프로세스가 끝난 팀장(잠자기, 충돌, 닫힌 pane)을 마지막 세션으로 다시 띄웁니다. 팀 pane이 셸 프롬프트에 있으면 그 pane에서 실행하고, 다른 프로세스가 돌고 있으면 실행할 명령만 보여 줍니다. 팀장은 `PI_TEAM_ROLE=lead`와 `PI_TEAM_ID`가 있어야 팀장으로 뜨므로, 팀 pane에서 그냥 `pi`로 세션을 재개하면 팀장이 아니라 일반 메인 세션이 됩니다. 이렇게 시작한 세션에는 경고가 뜹니다. |
 | `/team cache` | 캐시 보존 설정과 최근 턴의 1시간 캐시 사용을 보여 줍니다(아래 「설치」의 캐시 설정 참고). |
 | `/team clean [team] [--yes]` | worktree 팀을 연 채로 다시 만들 수 있는 빌드 산출물만 지웁니다. 메인 팀에는 사용할 수 없습니다. 대상은 Git이 무시하고 추적 파일이 없는 `build`, `.build`, `.dart_tool`, `DerivedData`, `Pods`, `node_modules`, `.gradle`, `.cxx`, `target`, `dist`, `.next`, `.turbo`, `.expo`, `.svelte-kit` 폴더입니다(깊이 4까지, `artifacts/` 제외). 목록과 크기를 보여 주고 확인을 받은 뒤 지웁니다. `config/app.env`처럼 무시되는 설정 파일은 건드리지 않습니다. 작업 중인 구성원이 있으면 거절합니다. 팀장 세션에서는 팀을 생략할 수 있습니다. |
@@ -86,6 +86,45 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 
 `--file-reporter`, JSON 콘솔 리포터(`--reporter json` 또는 `-r json`), `--machine`, 도움말 옵션이 있거나 여러 테스트 호출과 변수 치환 때문에 옵션을 넣을 위치를 확신할 수 없으면 명령을 바꾸지 않습니다. 추가한 옵션을 실행기가 거부하면 해당 실행을 실패로 표시하고, 같은 세션에서는 그 SDK나 프로젝트에 옵션을 다시 넣지 않습니다. 파일 리포터를 쓸 때 이전 테스트 건수가 없으면 불러온 파일 수를 표시합니다. 리포터는 기존 콘솔 출력과 종료 코드를 바꾸지 않으며 임시 파일은 도구가 끝날 때 지웁니다.
 
+## 결정 페이지
+
+메인 모드 세션이나 팀장에게 스크린샷이나 영상과 함께 선택지를 보여 달라고 하면, `team_decide`가 결정 페이지를 게시합니다. 각 카드에는 해당 결정의 설명과 자료, 선택지가 차례로 나옵니다. 모든 답변을 한 번에 제출하면 기다리던 세션이 선택한 값과 메모를 받아 자동으로 이어갑니다. 제출할 때 세션이 닫혀 있으면 같은 메인 세션이나 팀장을 다시 열었을 때 답변을 전달합니다.
+
+기다리는 동안 상태 줄, 팀 패널과 보드에 `? needs you`와 페이지 URL이 표시되고, Herdr는 pane을 차단 상태로 표시합니다. `/team-decision`은 현재 URL을 보여 줍니다. `/team-decision cancel`은 아직 제출되지 않은 결정을 취소하고, `/team-decision republish`는 같은 링크의 서버를 다시 띄우거나 같은 slug로 외부 게시 명령을 다시 실행합니다. 외부 게시물 삭제는 게시 서비스에서 직접 해야 합니다. 한 세션에서 동시에 기다릴 수 있는 결정 페이지는 하나입니다.
+
+도구에는 `title`, 선택 사항인 `intro`와 `language`(예: `ko`), `decisions` 배열을 넘깁니다. 각 결정에는 `id`, `title`, `context`를 적고, 필요하면 `visuals`(`path`, `caption`)와 `note`(메모 칸 표시 여부)를 지정합니다. 결정마다 `options`(`value`, `label`, 선택 사항인 `detail`, `recommended`)를 주거나, 대신 `freeText: true`를 줍니다. 자료 경로는 작업 디렉터리 기준 상대 경로나 절대 경로를 쓸 수 있습니다. 게시하기 전에 사용자에게 보여 줘도 되는 파일인지 확인하세요.
+
+### 내장 서버
+
+설정이 없어도 `http://127.0.0.1:47831`에서 동작합니다. 이 주소는 pi-team을 실행 중인 컴퓨터에서만 열 수 있습니다. 서버는 첫 결정 페이지를 게시할 때 시작하며, 같은 컴퓨터의 여러 세션이 공유합니다. 제출을 기다리는 페이지가 없으면 약 30초 뒤 종료합니다. 설정을 바꾸려면 기존 페이지를 모두 끝내고 서버가 종료된 뒤 새 페이지를 게시하세요.
+
+다른 기기에서 열려면 직접 마련한 프록시나 터널을 사용하세요. `~/.pi/agent/teams/main.json`에 다음처럼 `decisionPages`를 추가하면, pi-team은 링크를 만들 때 `publicUrl`을 사용합니다. pi-team은 프록시나 터널을 만들지 않습니다. `bind`는 IP 주소이며, 포트 `47832`는 서버를 하나만 띄우기 위해 예약되어 있습니다. 프록시는 뒤에 붙는 `/<slug>/` 경로와 GET·POST 요청을 내장 서버에 전달해야 합니다. 링크를 아는 사람은 자료를 보거나 답변을 제출할 수 있으므로, 외부에 공개할 때는 프록시에서 접근을 제한하세요.
+
+```json
+{
+  "decisionPages": {
+    "bind": "127.0.0.1",
+    "port": 47831,
+    "publicUrl": "https://decisions.example.com/review"
+  }
+}
+```
+
+### 외부 게시 서비스
+
+내장 서버 대신 외부 게시 서비스를 쓰려면 같은 `decisionPages`에 다음 두 키만 지정합니다. `publishCommand`는 실행 파일과 인자를 담은 배열입니다. pi-team은 셸을 거치지 않고 `{dir}`과 `{slug}`를 치환한 뒤 실행합니다. 명령은 디렉터리의 `index.html`과 자료를 게시하고, 끝에 `/`가 붙은 페이지 URL만 표준 출력으로 써야 합니다.
+
+```json
+{
+  "decisionPages": {
+    "publishCommand": ["publish-review", "--directory", "{dir}", "--slug", "{slug}"],
+    "answersUrl": "https://decisions.example.com/review/{slug}/answers.json"
+  }
+}
+```
+
+외부 서비스는 폼의 `POST answers`를 받아 `answersUrl`에 JSON으로 제공해야 합니다. JSON에는 폼의 `_form` 값인 `page`, ISO 8601 시각 `saved_at`, 문자열 필드를 담은 `answers` 객체가 들어갑니다. 예를 들어 `answers`는 `{"q1":"A","q2":"직접 입력한 답변","q2_note":"선택 사항","note":"추가 의견"}`입니다. pi-team은 답변을 기다리는 동안에만 이 URL을 확인합니다.
+
 ## 설정 파일
 
 - preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 「preset 구조」).
@@ -105,7 +144,7 @@ Flutter 3.10.0 이상 또는 `package:test` 1.11.0 이상을 쓰는 Dart 프로�
 |---|---|---|---|
 | `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna → haiku), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
 | `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
-| `claude` | opus:high | task와 구현 역할 sonnet:high → opus:high, 설계·검토 opus:high, scout haiku, image 역할 없음 | Claude 계정만 쓸 때(macbook 등) |
+| `claude` | opus:high | task와 구현 역할 sonnet:high → opus:high, 설계·검토 opus:high, scout haiku, image 역할 없음 | Claude 계정만 쓸 때 |
 | `claude-advanced` | fable:xhigh → opus:xhigh | opus·sonnet, image 역할 없음 | Claude만 쓰면서 더 강한 팀이 필요할 때 |
 | `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), luna 정찰 | Codex 계정만 쓸 때 |
 | `codex-advanced` | astra:xhigh → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
@@ -221,7 +260,7 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 
 팀은 같은 문맥을 턴마다 다시 읽기 때문에, 사용량은 대부분 캐시 읽기와 캐시 재작성에서 나옵니다. pi-team은 다음을 기본으로 적용합니다.
 
-- **프롬프트 캐시 보존:** 팀장은 `PI_CACHE_RETENTION=long`(1시간)으로 실행됩니다. Anthropic의 기본 캐시는 5분이라, 구성원을 기다리느라 5분 넘게 쉰 팀장은 깨어날 때마다 문맥 전체를 다시 썼습니다. 팀장은 실제 모델로 돌므로 pi의 유휴 캐시 데우기도 동작하며, 데우기는 캐시 수명에 맞춰 1시간 가까이 되었을 때 일어납니다. 구성원은 `PI_SUBAGENT_CACHE_RETENTION=short`(5분)로 실행됩니다. 구성원은 5분 넘게 쉬는 일이 드물어, 1시간 캐시의 쓰기 할증(입력 단가의 2배, 5분은 1.25배)이 아끼는 재기록보다 컸습니다(macbook 구성원 세션 105개 기준 할증 약 5.2M, 절약 약 2.2M 입력 토큰 상당). 기기 시험이나 긴 빌드처럼 오래 기다리는 구성원이 많으면 `PI_SUBAGENT_CACHE_RETENTION=long`을 지정합니다. 두 값 모두 이미 지정되어 있으면 그 값을 씁니다.
+- **프롬프트 캐시 보존:** 팀장은 `PI_CACHE_RETENTION=long`(1시간)으로 실행됩니다. Anthropic의 기본 캐시는 5분이라, 구성원을 기다리느라 5분 넘게 쉰 팀장은 깨어날 때마다 문맥 전체를 다시 썼습니다. 팀장은 실제 모델로 돌므로 pi의 유휴 캐시 데우기도 동작하며, 데우기는 캐시 수명에 맞춰 1시간 가까이 되었을 때 일어납니다. 구성원은 `PI_SUBAGENT_CACHE_RETENTION=short`(5분)로 실행됩니다. 구성원은 5분 넘게 쉬는 일이 드물어, 1시간 캐시의 쓰기 할증(입력 단가의 2배, 5분은 1.25배)이 아끼는 재기록보다 컸습니다(구성원 세션 105개 기준 할증 약 5.2M, 절약 약 2.2M 입력 토큰 상당). 기기 시험이나 긴 빌드처럼 오래 기다리는 구성원이 많으면 `PI_SUBAGENT_CACHE_RETENTION=long`을 지정합니다. 두 값 모두 이미 지정되어 있으면 그 값을 씁니다.
 - **Herdr 복원 세션:** 재부팅이나 Herdr 서버 재시작 뒤 Herdr는 pane을 `pi --session <file>`로만 복원합니다. 그래서 팀장 세션이 팀 설정 없이 일반 세션으로 뜹니다(팀 우편, 팀장 프롬프트, 팀장 압축, 1시간 캐시가 모두 빠짐). pi-team은 이런 세션이 시작되면 그 프로세스의 캐시 보존을 팀장과 같게 맞추고, 팀장으로 다시 시작할지 묻습니다. 승인하면 pi가 종료된 뒤 같은 pane에서 팀 설정으로 같은 세션을 다시 엽니다.
 - **구성원이 받는 것(세 층):** 구성원은 다음을 받습니다.
   - **프로젝트 규칙:** 저장소의 `AGENTS.md`와 사용자 전역 `~/.pi/agent/AGENTS.md`를 항상 전체로 받습니다(pi-subagents의 `inheritProjectContext`·`inheritGlobalContext`). pi-subagents의 직접 정의 agent는 기본으로 이 파일들을 받지 않아서, 예전 구성원은 저장소 규칙을 하나도 모른 채 코드를 고쳤습니다. 크기가 커도 빼지 않으므로, AGENTS.md가 크면 구성원의 매 턴에 그만큼 실립니다(캐시 읽기). 사용자 승인이나 위임이 필요한 규칙은 구성원이 직접 하지 않고 보고합니다.
@@ -232,7 +271,7 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 - **팀장 모델:** 팀장은 메인 모드처럼 실제 모델로 실행됩니다. 처음 시작할 때 orchestrator 후보 가운데 로그인되어 있고 cooldown 중이 아닌 첫 모델과 그 사고 수준을 골라 세션 기록(`pi-team-lead-model`)에 남깁니다. 재개한 세션은 마지막으로 쓰던 모델(사용자가 `/model`로 바꾼 모델 포함)을 그대로 씁니다. 요청이 재시도 뒤에도 실패하면 자동으로 바꾸지 않고, 다음 후보로 바꿀지 사용자에게 묻습니다. 바꾸면 prompt cache를 잃기 때문입니다. 예전 코드로 만든 팀(가상 모델 `team/<preset>.orchestrator`로 돌던 팀장)은 재개할 때 같은 방식으로 실제 모델을 고릅니다. 구성원은 지금처럼 역할별 가상 모델로 fallback 체인을 따릅니다.
 - **팀장 문맥 관리:** 팀장은 메인 모드처럼 작은 일은 직접 하고 나머지는 맡깁니다. 이미 아는 파일 한두 개를 읽거나 몇 줄을 고치는 일은 직접 합니다. 구성원의 설명이나 스킬이 다루는 분야(Blender, Flutter, Android·Kotlin, iOS·Swift, 웹 UI, 브라우저 검증, 이미지, 보안, 역공학 등)의 일은 그 구성원에게 맡깁니다. 빌드, 테스트, 기기·시뮬레이터 실행, 브라우저 캡처, 긴 로그는 명령 하나라도 항상 맡깁니다. 직접 하던 일이 파일 서너 개를 넘게 읽게 되거나 같은 문제를 세 번째 고치게 되면, 알아낸 내용을 지시문에 담아 구성원에게 넘깁니다. 같은 파일을 이어서 다루는 후속 작업은 새 구성원 대신 이전 구성원을 재개(`subagent` action `resume`)하게 합니다. 재개는 `async`로 띄운 구성원에서 동작하며, 실행 ID는 `status`나 `children.list`로 확인합니다.
 - **오래 걸리는 작업의 알림:** 팀장과 메인 세션은 도구가 오래 실행 중이거나 새 출력이 없다는 `needs attention` 알림만 받으면, 상태가 불확실할 때 한 번 확인합니다. 실행이 실제로 멈췄거나 실패한 경우에만 개입하거나 사용자에게 알립니다.
-- **팀장 자동 압축:** 팀장 문맥이 40만 토큰을 넘으면 압축합니다. 작업 도중에도 도구 결과가 나온 턴이 끝날 때마다 판단하고, 다음 요청 전에 요약을 써서 진행 중인 작업을 끊지 않습니다. 응답을 마치고 쉴 때도 한 번 더 판단합니다. pi 자체 압축은 컨텍스트 창 끝(1M 모델이면 약 98만 토큰)에서야 동작하고, 예전 pi-team은 쉴 때만 판단해서 팀장 문맥이 45만 토큰까지 커졌습니다. 압축한 뒤에도 문맥이 임계값을 넘으면 임계값의 4분의 1만큼 더 쌓일 때까지 다시 압축하지 않습니다. 임계값은 `PI_TEAM_LEAD_COMPACT_TOKENS`로 바꾸고, `0`이면 끕니다. 컨텍스트 창이 이보다 작으면 창의 80%가 임계값입니다. TUI 세션의 자동 handoff 확장(예: 창의 40%에서 새 세션)을 함께 쓰면, 팀장에서는 pi-team 압축이 먼저 돌도록 handoff 임계값을 팀장 압축 임계값보다 높게 둡니다. 1M 창 팀장의 압축(40만)은 40% handoff(40만)와 같은 지점이므로 handoff를 그보다 높게 두어야 하고, 27.2만 창(Codex 등)에서는 압축이 창의 80%(약 21.7만)에서 돌아 40% handoff(약 10.9만)가 먼저 걸립니다. 기본값을 40만으로 둔 근거는 1시간 캐시입니다. 팀장은 큰 문맥을 매 턴 다시 읽어도 턴당 비용이 작고(20만에서 약 $0.036, 10만 늘 때마다 약 $0.018), 압축은 한 번에 요약과 캐시 재기록으로 $3~5가 들며 세부를 잃습니다. 20만에서는 30~60분마다 압축했고 요약이 앞 요약을 이어받아 계속 커졌습니다(2026-11-27 macbook 실측). 구성원은 5분 캐시라 비율 0.2(1M 창에서 20만)를 그대로 씁니다.
+- **팀장 자동 압축:** 팀장 문맥이 40만 토큰을 넘으면 압축합니다. 작업 도중에도 도구 결과가 나온 턴이 끝날 때마다 판단하고, 다음 요청 전에 요약을 써서 진행 중인 작업을 끊지 않습니다. 응답을 마치고 쉴 때도 한 번 더 판단합니다. pi 자체 압축은 컨텍스트 창 끝(1M 모델이면 약 98만 토큰)에서야 동작하고, 예전 pi-team은 쉴 때만 판단해서 팀장 문맥이 45만 토큰까지 커졌습니다. 압축한 뒤에도 문맥이 임계값을 넘으면 임계값의 4분의 1만큼 더 쌓일 때까지 다시 압축하지 않습니다. 임계값은 `PI_TEAM_LEAD_COMPACT_TOKENS`로 바꾸고, `0`이면 끕니다. 컨텍스트 창이 이보다 작으면 창의 80%가 임계값입니다. TUI 세션의 자동 handoff 확장(예: 창의 40%에서 새 세션)을 함께 쓰면, 팀장에서는 pi-team 압축이 먼저 돌도록 handoff 임계값을 팀장 압축 임계값보다 높게 둡니다. 1M 창 팀장의 압축(40만)은 40% handoff(40만)와 같은 지점이므로 handoff를 그보다 높게 두어야 하고, 27.2만 창(Codex 등)에서는 압축이 창의 80%(약 21.7만)에서 돌아 40% handoff(약 10.9만)가 먼저 걸립니다. 기본값을 40만으로 둔 근거는 1시간 캐시입니다. 팀장은 큰 문맥을 매 턴 다시 읽어도 턴당 비용이 작고(20만에서 약 $0.036, 10만 늘 때마다 약 $0.018), 압축은 한 번에 요약과 캐시 재기록으로 $3~5가 들며 세부를 잃습니다. 20만에서는 30~60분마다 압축했고 요약이 앞 요약을 이어받아 계속 커졌습니다(2026-11-27 실측). 구성원은 5분 캐시라 비율 0.2(1M 창에서 20만)를 그대로 씁니다.
 - **구성원 자동 압축:** 구성원도 도구 결과가 나온 턴이 끝날 때 문맥이 실행 중인 모델 컨텍스트 창의 20%를 넘으면 압축합니다. 1M 모델이면 팀장과 같은 20만이고, 27.2만 모델은 약 5.4만, 50만 모델은 10만입니다. 비율은 `PI_TEAM_MEMBER_COMPACT_RATIO`로 바꾸고, `0`이면 끕니다. 구성원은 run이 끝나면 종료하므로 쉴 때 압축은 하지 않습니다.
 - **압축 실패에 대한 안전장치:** 턴 사이 압축은 run을 잠시 붙잡으므로, 요약 요청이 실패하거나 사용자가 중단하거나 제한 시간(`PI_TEAM_COMPACT_TIMEOUT_MS`, 기본 3분)을 넘기면 압축을 건너뛰고 전체 문맥으로 그대로 이어 갑니다. 두 번 연속 실패하면 그 세션에서는 턴 사이 압축을 끕니다.
 - **팀장 직접 작업 경고:** 팀장이 10분 안에 `bash`, `read`, `edit`, `write`, `grep`, `find`, `ls`를 10번 이상 직접 실행하면, 작은 일을 넘어섰으니 구성원에게 넘기라는 메시지를 팀장에게 끼워 넣습니다(steer). 같은 메시지가 화면에도 보입니다. 경고는 30분에 한 번까지입니다. `team_*`, `subagent`, `lesson_*` 같은 조율 도구와 SKILL.md 읽기는 세지 않습니다. 구성원 보고 파일을 읽거나, HAM을 실행하거나, `git commit`·`git merge` 같은 Git 조율 작업을 하는 것도 제외합니다. 횟수는 `PI_TEAM_LEAD_DIRECT_WARN`으로 바꾸고, `0`이면 끕니다. 팀장이 직접 실행한 도구 호출은 그때마다 팀장 문맥 전체를 다시 읽습니다. 예를 들어 25만 토큰 문맥으로 bash를 247번 실행한 팀장은 이 비용이 팀장 비용의 78%였습니다.

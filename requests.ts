@@ -8,7 +8,7 @@ import type { MainPane } from './main-team.ts';
 // Confirmation dialogs name the session that asks. With several panes open, a dialog in the main
 // session was taken for a request from the lead, whose pane had just said "close the team from the
 // main session" (2026-11-30).
-// The name is the pane's Herdr alias ("red-camel"), which the user sees on the pane and in HAM
+// The name is the pane's Herdr alias ("sample-pane"), which the user sees on the pane and in HAM
 // addresses; outside Herdr only the role and the repository are shown.
 function paneCommand() {
   const pane = process.env.HERDR_PANE_ID;

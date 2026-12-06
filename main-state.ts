@@ -1,4 +1,4 @@
-export interface MainQuestion { summary: string; options: string[] }
+export interface MainQuestion { summary: string; options: string[]; url?: string }
 export type MainState = { phase: 'working' | 'done' } | { phase: 'waiting'; count: number } |
   { phase: 'needs-you'; question: MainQuestion };
 

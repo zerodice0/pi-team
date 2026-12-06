@@ -5,7 +5,7 @@ import { status, teamLabel } from './board.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
-import { activity, clip, divider, edge, fg, glyph, headline, live, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, roleSkillsLine, row, routesLine, spin, SPIN_MS, teamDetails, teamHeadingRight, type Info, type Line, type Segment } from './frame.ts';
+import { activity, clip, decisionLines, divider, edge, fg, glyph, headline, live, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, roleSkillsLine, row, routesLine, spin, SPIN_MS, teamDetails, teamHeadingRight, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
 import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
@@ -67,9 +67,9 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished`;
   const lines: Line[] = [{
     left: [[state === 'working' ? spin(0, now) : mark, tone], [' '], [teamLabel(d.team), 'name', true]],
-    right: teamHeadingRight(own, mode === 'summary' && d.team.kind !== 'main' ? counts : summary, summaryTone),
-    keepRight: d.team.kind === 'main',
-  }, ...(own && state === 'needs-you' ? mainQuestionLine(d.team, inner) : [])];
+    right: teamHeadingRight(own, mode === 'summary' && d.team.kind !== 'main' && !d.decision ? counts : summary, summaryTone),
+    keepRight: d.team.kind === 'main' || !!d.decision,
+  }, ...(d.decision ? decisionLines(d.decision, inner) : own && state === 'needs-you' ? mainQuestionLine(d.team, inner) : [])];
   const details = teamDetails(d.team, inner - 2, d.state === 'done' ? 1 : 2);
   lines.push(...details.map(text => ({ left: [['  '], [text, 'name']] as Segment[] })));
   const routes = routesLine(routeSummary, inner);

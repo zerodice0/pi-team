@@ -25,6 +25,7 @@ export function nowToken(d: ReturnType<typeof status> | undefined, testsOnly = f
     return parts.length ? clip(parts.join(' · '), 120) : null;
   }
   if (!d) return null;
+  if (d.decision) return '? needs you';
   if (d.state === 'done' && !parts.length) return ['✓ done', diffShort(d.diff)].filter(Boolean).join(' · ');
   if (d.lead?.tool && !tests.some(p => p.key === 'lead')) parts.push(`lead ${activity(d.lead, d.state)}`);
   for (const p of d.rows.filter(p => live.has(p.state) && !tests.includes(p))) parts.push(`${p.key} ${activity(p, p.state)}`);

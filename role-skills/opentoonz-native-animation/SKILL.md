@@ -9,8 +9,8 @@ description: OpenToonz 1.8로 2D 애니메이션 장면(.tnz)을 코드로 작�
 
 ## 시작하기 전에
 
-1. **실행기를 찾습니다.** 시스템 패키지가 아니라 사용자 전용 설치일 수 있습니다. 이 호스트(winmini)의 실행기는 `~/.local/opt/opentoonz-1.8.0/bin/opentoonz-local`이며, 첫 인자로 `tcomposer`·`tconverter`를 받습니다. 실행기가 설정하는 라이브러리·Qt 플러그인 경로를 우회해 `root/usr/bin`의 실행 파일을 직접 부르지 않습니다.
-2. **공용 HOME을 확인합니다.** 이 실행기는 `HOME`을 설치본의 `home/`으로 고정하고 `TOONZROOT` 등을 그 아래로 지정합니다. 그래서 같은 설치본의 GUI·tcomposer를 다른 세션과 동시에 돌리면 설정과 캐시가 섞입니다. 시작 전에 `pgrep -a -x 'opentoonz|tcomposer'`가 비어 있는지 보고, 있으면 멈추고 조율합니다.
+1. **실행기를 찾습니다.** 설치 방식에 맞는 GUI 실행 파일과 `tcomposer`·`tconverter` 명령을 확인합니다. 설치본이 환경 설정을 담당하는 실행기를 제공한다면 그 실행기를 사용합니다.
+2. **공용 HOME을 확인합니다.** GUI와 tcomposer가 같은 `HOME`이나 `TOONZROOT`를 사용하면, 여러 세션에서 동시에 실행할 때 설정과 캐시가 섞일 수 있습니다. 시작 전에 `pgrep -a -x 'opentoonz|tcomposer'`가 비어 있는지 보고, 있으면 멈추고 조율합니다.
 3. **GUI는 자기 가상 세션에서 띄웁니다.** 사용자 화면의 `DISPLAY`는 기본으로 쓰지 않습니다. 화면이 꺼져 있으면(DPMS off) KWin이 새 X11 창을 숨긴 채 두어 창을 찾지도 캡처하지도 못하고, 화면이 켜져 있으면 앱이 사용자 화면을 차지합니다. 대신 GUI 조작 전체를 스크립트 하나로 만들어 KWin 가상 세션 안에서 실행합니다.
 
    ```sh
@@ -63,10 +63,10 @@ description: OpenToonz 1.8로 2D 애니메이션 장면(.tnz)을 코드로 작�
 ### 5. tcomposer로 렌더하고 검사합니다
 
 ```sh
-opentoonz-local tcomposer <scene.tnz> -o <out-dir>/<name>.png -range 1 <N> -nthreads 1
+tcomposer <scene.tnz> -o <out-dir>/<name>.png -range 1 <N> -nthreads 1
 ```
 
-- tcomposer는 표시 화면이 필요 없습니다. GUI 스크립트와 같은 가상 세션 안에서 돌려도 되고, 세션 밖에서 `env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY QT_QPA_PLATFORM=offscreen`으로 돌려도 됩니다. 두 방식과 사용자 화면에서 돌린 결과가 픽셀 단위로 같았습니다(2026-12 rogallyx·winmini). 사용자 화면의 `DISPLAY`를 빌리지 않습니다.
+- tcomposer는 표시 화면이 필요 없습니다. GUI 스크립트와 같은 가상 세션 안에서 돌려도 되고, 세션 밖에서 `env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY QT_QPA_PLATFORM=offscreen`으로 돌려도 됩니다. 두 방식과 사용자 화면에서 돌린 결과가 픽셀 단위로 같았습니다(2026-12 검증). 사용자 화면의 `DISPLAY`를 빌리지 않습니다.
 - 출력은 `<name>.0001.png`부터 번호가 붙습니다. 기대한 파일 목록과 정확히 같은지, 모든 프레임의 크기·모드·알파 범위가 맞는지 확인합니다.
 - 이전 회차에서 채택한 구간이 있으면 새 렌더의 그 구간을 이전 렌더와 RGBA 전체 픽셀로 비교해 차이가 0인지 확인합니다. 바꾸려던 구간만 달라졌는지도 기록합니다.
 - 렌더는 무거운 작업입니다. 다른 세션의 렌더·빌드와 겹치지 않게 하고 `-nthreads 1`로 돌립니다.

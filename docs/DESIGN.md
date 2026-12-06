@@ -1,7 +1,7 @@
 # pi-team 설계 v3 (확정)
 
 - 확정일: 2026-11-25. 사용자 결정 D1~D8과 E1~E4, 추가 요청(overlay TUI)을 반영했습니다. v2 원문은 `DESIGN-v2.md`에 있습니다.
-- 대상: pi 1.6.0과 pi-subagents 0.90.x. Mac Studio에서 anthropic과 openai-codex OAuth로 로그인되어 있습니다.
+- 대상: pi 1.6.0과 pi-subagents 0.90.x. 검증 환경에서는 anthropic과 openai-codex OAuth로 로그인되어 있습니다.
 
 ## 1. 확정 결정
 
@@ -14,7 +14,7 @@
 | D5 | 팀 사이 메시지는 **팀장끼리만** 주고받습니다. 팀원은 자기 팀 안에서만 보냅니다. |
 | D6 | 메인의 pi-subagents(`subagents_enable`)는 그대로 둡니다. |
 | D7 | image 역할에만 `pi-codex-image-gen@0.3.2`를 로드합니다. 메인에는 설치하지 않습니다. 검증에 실패하면 image 역할을 비활성화합니다. |
-| D8 | 코드는 `~/workspace/development/pi-team`의 로컬 git 저장소에 둡니다. Mac Studio에서 `pi install <path>`로 연결합니다. |
+| D8 | 코드는 로컬 Git 저장소에 둡니다. 로컬에서 `pi install <path>`로 연결합니다. |
 | E2 | idle 상태의 팀장이 다른 팀장의 메시지를 받으면 바로 턴을 시작합니다. 작업 중이면 steer로 넣습니다. |
 | E3 | 메인 모델도 팀장에게 메시지를 보낼 수 있습니다(`team_send`). 사용자는 `/team send`로 보냅니다. |
 | E4 | Herdr 밖에서는 git worktree만 만들고 팀장 실행 명령을 안내합니다. 어느 pi 세션에서든 `/team board` overlay로 모든 팀, worktree, 팀 안의 동작을 볼 수 있습니다. |
@@ -157,7 +157,7 @@ flowchart TB
 4. `team.json`을 기록합니다.
 5. 팀장을 실행합니다.
    - Herdr: `herdr pane run <pane> env PI_TEAM_ID=<team> PI_TEAM_ROLE=lead PI_CACHE_RETENTION=long pi --model team/<preset>.orchestrator --append-system-prompt <teamdir>/lead-prompt.md --no-skills --skill <dir>... "<목표>"`
-   - 사용량 관리: 1시간 캐시(가상 모델은 pi의 유휴 캐시 데우기 대상이 아님), 팀장 스킬 제한(`leadSkills` 또는 orchestrator `skills`), 문맥 절약 지시와 구성원 재개, 40만 토큰을 넘으면 자동 압축(`PI_TEAM_LEAD_COMPACT_TOKENS`, 2026-11-27 실측으로 20만에서 올림), 직접 작업 경고(`PI_TEAM_LEAD_DIRECT_WARN`). 근거는 craft-light 팀 분석(팀장 비용 69%, 캐시 재작성이 팀 비용의 45%)과 2026-11-26 macbook advanced 팀 분석(팀장의 직접 bash가 팀장 비용의 78%, 압축이 45만 토큰에서야 일어남)이다.
+   - 사용량 관리: 1시간 캐시(가상 모델은 pi의 유휴 캐시 데우기 대상이 아님), 팀장 스킬 제한(`leadSkills` 또는 orchestrator `skills`), 문맥 절약 지시와 구성원 재개, 40만 토큰을 넘으면 자동 압축(`PI_TEAM_LEAD_COMPACT_TOKENS`, 2026-11-27 실측으로 20만에서 올림), 직접 작업 경고(`PI_TEAM_LEAD_DIRECT_WARN`). 근거는 craft-light 팀 분석(팀장 비용 69%, 캐시 재작성이 팀 비용의 45%)과 2026-11-26 advanced 팀 분석(팀장의 직접 bash가 팀장 비용의 78%, 압축이 45만 토큰에서야 일어남)이다.
    - **팀장 프롬프트(`lifecycle.ts` `leadPrompt`, `refreshLeadPrompt`):** 팀을 만들 때 쓰고, 팀장 확장이 로드될 때마다 지금 코드로 다시 씁니다. pi의 resource loader는 확장을 불러온 뒤 `--append-system-prompt` 파일을 읽으므로(`resource-loader.js` `reload()`), 다시 쓴 내용이 그 실행에 바로 적용됩니다. `before_agent_start` 주입은 예전 파일 내용과 겹치므로 쓰지 않습니다.
    - **팀장 압축(`compact.ts`):** `ctx.compact()`는 먼저 실행 중인 run을 abort하고, pi 자체 임계 압축은 라우팅된 실제 모델의 `contextWindow - reserveTokens`로 판단합니다. 가상 모델 라우터가 돌려준 모델은 레지스트리의 실제 모델로 바뀌므로(`model-runtime.js` `resolveModel`) 창 크기를 줄여 보고하는 방법은 통하지 않고, 설정 파일의 모델별 override는 확장에서 주입할 수 없습니다. 그래서 도구 결과가 있어 다음 요청이 이어지는 `turn_end`에서 임계값을 넘으면, pi의 `prepareCompaction`(공개되지 않아 `getPackageDir()`의 dist에서 불러옴)과 공개 `compact()`로 요약을 만들고 `compaction` 항목 초안을 돌려줍니다. 요약 요청은 `ctx.modelRegistry.streamSimple`로 보냅니다. run이 끝난 뒤(`agent_settled`)에는 예전처럼 `ctx.compact()`를 씁니다. 구성원(`child.ts` `memberCompaction`)은 같은 방식으로 실행 모델 컨텍스트 창의 20%(`PI_TEAM_MEMBER_COMPACT_RATIO`, 1M 모델에서 팀장의 20만과 같음)에서 압축하고, run이 끝나면 종료하므로 settled 압축은 하지 않습니다. 요약이 실패·중단·시간 초과(`PI_TEAM_COMPACT_TIMEOUT_MS`, 기본 3분, 신호를 무시해도 기다림을 끝냄)하면 항목 없이 돌아가 run이 전체 문맥으로 계속되고, 두 번 연속 실패하면 그 세션의 턴 사이 압축을 끕니다. 초안의 `firstKeptEntryId`가 브랜치에 있는지도 확인합니다.
    - **직접 작업 경고(`index.ts` `watchDirectWork`, `stats.ts` `directWork`):** 팀장의 작업 도구 호출을 10분 단위로 세고, `PI_TEAM_LEAD_DIRECT_WARN`에 지정된 횟수(기본 10회)에 이르면 steer 메시지를 보냅니다(30분에 한 번). 회고에서 따로 집계하는 조회 호출도 이 경고에는 포함합니다. 실행 기록의 `tools`에 도구별 호출 수를 남기고, 회고 Signals는 팀장의 직접 작업이 20번 이상이면 알립니다.

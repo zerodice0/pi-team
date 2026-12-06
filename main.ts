@@ -3,7 +3,7 @@ import { Type } from 'typebox';
 import { join } from 'node:path';
 import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Catalog, type Presets, type Role } from './presets.ts';
-import { clipText, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamTitle, type Participant } from './registry.ts';
+import { clipText, getLead, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamTitle, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
 import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
 import { mainState, optionLetter, type MainQuestion, type MainState } from './main-state.ts';
@@ -19,6 +19,7 @@ import { addedConditions, attentionGuide, routingGuide } from './lifecycle.ts';
 import { repoSkills, roleSkillCatalog } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { launchGroups, resolveLaunchOutput, runHasSession, type Launch } from './subagents.ts';
+import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
 
 // Main mode: the main session runs on a preset's orchestrator as a fixed physical model (so the
 // thinking level, cache warming and cache stay as usual) and can delegate to that preset's roles
@@ -145,6 +146,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
   let state: MainState | undefined;
   let published: string | undefined;
   let question: MainQuestion | undefined;
+  let decisionLink: DecisionLink | undefined;
   let working = false;
   let usedMembers = false;
   let count = 0;
@@ -189,7 +191,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     try { count = memberCount(id); }
     catch { /* Keep the last count instead of declaring completion on a read failure. */ }
     usedMembers ||= count > 0;
-    const next = mainState(working, count, question);
+    const next = mainState(working, count, decisionLink ? { summary: clipText(oneLine(maskSecrets(decisionLink.title)), 160), options: [], url: decisionLink.url } : question);
     const serialized = JSON.stringify(next);
     if (serialized !== JSON.stringify(state)) {
       const entering = state?.phase !== next.phase;
@@ -231,6 +233,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         }),
         async execute(_id, { question: text, options = [] }) {
           if (!preset) throw new Error('team_ask is only available in main mode.');
+          if (decisionLink) throw new Error('There is already a pending visual decision page.');
           const summary = clipText(oneLine(maskSecrets(text)), 160);
           if (!summary) throw new Error('Provide a non-empty question.');
           question = { summary, options: options.map(text => clipText(oneLine(maskSecrets(text)), 80)) };
@@ -241,15 +244,17 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       });
       askRegistered = true;
     }
-    if (!pi.getActiveTools().includes(askTool)) pi.setActiveTools([...pi.getActiveTools(), askTool]);
+    const tools = pi.getActiveTools();
+    const missing = [askTool, decideTool].filter(name => !tools.includes(name));
+    if (missing.length) pi.setActiveTools([...tools, ...missing]);
   };
   const stopState = () => {
     clearInterval(timer); timer = undefined;
     clearImmediate(initialHerdr); initialHerdr = undefined; deferredSound = false;
     herdr();
-    state = undefined; published = undefined; question = undefined;
+    state = undefined; published = undefined; question = undefined; decisionLink = undefined;
     working = false; usedMembers = false; count = 0;
-    if (askRegistered || roleSkills) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool && name !== roleSkillsTool));
+    if (askRegistered || roleSkills) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool && name !== decideTool && name !== roleSkillsTool));
   };
   const active = new Map<string, { registration: Registration; serialized: string }>();
   const dropRole = (role: string) => {
@@ -330,7 +335,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         ({ question, usedMembers, count } = reload);
       } else if (restoring && !state) {
         const saved = getTeam(team.id);
-        question = saved?.mainState?.phase === 'needs-you' ? saved.mainState.question : saved?.mainResumeQuestion;
+        question = saved?.mainState?.phase === 'needs-you' && !saved.mainState.question.url ? saved.mainState.question : saved?.mainResumeQuestion;
       }
       working = !ctx.isIdle();
       if (restoring) {
@@ -343,6 +348,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         tick(!question); // Restore the blocked dot without replaying the request sound.
       } else tick(false);
       timer ??= setInterval(() => tick(), 1000).unref();
+      if (!restoring) decision.refresh();
     } catch (e) { inbox.stop(); unregister(); stopState(); setPreset(); mailMode(false); throw e; }
     try { inbox.start(ctx); }
     catch (e) {
@@ -442,7 +448,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     syncRoles(current ?? {}, preset);
     const available = Object.fromEntries(Object.entries(current ?? {}).filter(([role]) => active.has(role)));
     const registered = new Set(pi.getAllTools().map(t => t.name));
-    const missing = [...(active.size ? delegationTools : []), askTool, roleSkillsTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
+    const missing = [...(active.size ? delegationTools : []), askTool, decideTool, roleSkillsTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
     if (missing.length) {
       pi.setActiveTools([...pi.getActiveTools(), ...missing]);
       const selected = event.systemPromptOptions.selectedTools;
@@ -458,7 +464,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single command.',
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
         '- When the goal is unclear, ask the user before delegating.',
-        '- When you need the user’s decision before continuing, call team_ask and end your turn.',
+        '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session. For a short decision in chat, use team_ask.',
         attentionGuide,
       ].join('\n'),
       addedConditions,
@@ -539,6 +545,19 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     if (id && background.delete(id)) tick();
   });
 
+  const decision = registerDecisionSession(pi, {
+    owner(ctx) {
+      const team = owner(), claim = lead.row();
+      if (!team || !claim || ctx.sessionManager.getSessionId() !== key) return;
+      const registered = getLead(team.team);
+      if (registered?.pid === claim.pid && registered?.startedAt === claim.startedAt) return `main:${key}`;
+    },
+    changed(link, restoring) {
+      if (link) question = undefined;
+      decisionLink = link;
+      tick(!restoring);
+    },
+  });
   return {
     preset: () => preset,
     owner,

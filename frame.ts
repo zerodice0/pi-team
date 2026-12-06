@@ -6,6 +6,8 @@ import { formatProgress, visibleProgress, type TestProgress } from './progress.t
 import { goalDetail, teamFolder, type Team } from './registry.ts';
 import type { TeamRoutes } from './overrides.ts';
 import { mainState, mainStateLabel, optionLetter, type MainState } from './main-state.ts';
+import type { DecisionLink } from './decision.ts';
+import { maskSecrets } from './step.ts';
 
 // Shared drawing for the side panel and the board: one titanium surface, a quiet border, gold for
 // the product's name and the current choice, and color only where a state means something.
@@ -83,13 +85,20 @@ export const teamHeadingRight = (own: boolean, summary: string, tone: Tone): Seg
 
 export function mainQuestionLine(team: Team, width: number, indent = '  '): Line[] {
   const state = team.kind === 'main' && team.mainState;
-  if (!state || state.phase !== 'needs-you') return [];
+  if (!state || state.phase !== 'needs-you' || state.question.url) return [];
   const { summary, options } = state.question;
   const suffix = options.length ? ` (${options.map((_, i) => optionLetter(i)).join('/')})` : '';
   const prefix = `${indent}? `;
   const available = width - prefix.length;
   const text = available > suffix.length ? clip(summary, available - suffix.length) + suffix : clip(summary + suffix, available);
   return [{ left: [[prefix + text, 'warn']] }];
+}
+
+export function decisionLines(decision: DecisionLink | undefined, width: number): Line[] {
+  if (!decision || width < 4) return [];
+  const summary = clip(`? ${oneLine(maskSecrets(decision.title))}`, width - 2);
+  const url = decision.url.match(new RegExp(`.{1,${width - 2}}`, 'g')) ?? [];
+  return [summary, ...url].map(text => ({ left: [['  '], [text, 'warn']] }));
 }
 
 export function routesLine(routes: TeamRoutes | undefined, width: number): Line | undefined {
@@ -141,6 +150,7 @@ const mainGlyph: Record<MainState['phase'], [string, Tone]> = {
 export function headline(d: Info) {
   const working = d.rows.filter(p => live.has(p.state)).length + d.pending.length;
   const finished = d.rows.length - (working - d.pending.length);
+  if (d.decision) return { state: 'needs-you', mark: '?', tone: 'warn' as const, summary: '? needs you', summaryTone: 'warn' as const, working, finished };
   if (d.team.kind === 'main') {
     // An offline lead cannot update its last phase as outstanding members finish.
     const main = (d.mainOnline ? d.team.mainState : undefined) ?? mainState(d.mainOnline && d.state === 'working', working);

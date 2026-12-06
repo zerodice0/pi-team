@@ -13,7 +13,10 @@ import { applyMainCache, cacheNotice, cacheReport, shellCache } from './cache.ts
 import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTeams, usageLine } from './disk.ts';
 import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
 import { teamPanel } from './panel.ts';
-import { herdrStatus } from './herdr-status.ts';
+import { herdrStatus, mainHerdrState } from './herdr-status.ts';
+import { decideTool, registerDecisionSession } from './decision.ts';
+import { oneLine } from './frame.ts';
+import { maskSecrets } from './step.ts';
 import { participant, type ParticipantRuntime } from './participant.ts';
 import { authGaps, candidates, childEntry, generateAgents, imageDisabled, presetCatalog, presetView, readPresets, registerModels, roleAgent, type Presets, type Role } from './presets.ts';
 import { fallbackOffer, mainMode } from './main.ts';
@@ -30,7 +33,7 @@ import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './rol
 import { resolveLaunchOutput, type Launch } from './subagents.ts';
 import { weeklyRetro } from './weekly-retro.ts';
 import { backfillStats, directWork, loadStats, retroAsk, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
-import { errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
+import { clipText, errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
 interface Registration { dispose(): void }
 interface RequiredExtensionAPI {
@@ -124,7 +127,7 @@ function teamStatus(ctx: ExtensionContext, select?: string) {
     const scope = scopedTeams(ctx.cwd, { session: ctx.sessionManager.getSessionId() });
     return [...scope.here, ...scope.elsewhere].map(t => {
       const info = status(t);
-      return { id: t.id, preset: t.preset, state: info.state, worktree: t.worktree, branch: info.team.branch, workspace: t.workspace,
+      return { id: t.id, preset: t.preset, state: info.decision ? 'needs-you' : info.state, decision: info.decision, worktree: t.worktree, branch: info.team.branch, workspace: t.workspace,
         diff: t.kind === 'main' ? undefined : info.diff, members: info.rows.length, messages: info.sent.length };
     });
   }
@@ -133,7 +136,7 @@ function teamStatus(ctx: ExtensionContext, select?: string) {
   if (!team && !summary) throw new Error(`No team or summary found for ${select}.`);
   if (!team) return { summary };
   const info = status(team);
-  return { team: info.team, state: info.state, lead: info.lead, members: info.rows, diff: team.kind === 'main' ? undefined : info.diff, messages: info.sent.length, summary };
+  return { team: info.team, state: info.decision ? 'needs-you' : info.state, decision: info.decision, lead: info.lead, members: info.rows, diff: team.kind === 'main' ? undefined : info.diff, messages: info.sent.length, summary };
 }
 function presetNotes(ctx: ExtensionContext, targets: TeamTargets, cwd: string, input?: string) {
   try {
@@ -460,10 +463,22 @@ export default async function piTeam(pi: ExtensionAPI) {
     registerMailbox(pi, lead.owner, lead.update);
     snapshots(pi, team);
     herdrStatus(pi, team);
+    const decisionHerdr = mainHerdrState(pi);
+    registerDecisionSession(pi, {
+      defaultActive: true,
+      owner() {
+        const claim = lead.row(), registered = getLead(team.id);
+        if (claim && registered?.pid === claim.pid && registered?.startedAt === claim.startedAt) return `lead:${team.id}`;
+      },
+      changed(link, restoring) {
+        decisionHerdr(link && { phase: 'needs-you', question: { summary: clipText(oneLine(maskSecrets(link.title)), 160), options: [], url: link.url } }, !!link && !restoring);
+        refresh();
+      },
+    });
     pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
     guardDelegation(pi, team, presets, registerRoleAgents(pi, team, presets), lead.reopened);
     if (orchestrator.tools || orchestrator.readOnly) pi.on('session_start', () => {
-      const allowed = orchestrator.tools && new Set([...orchestrator.tools, 'subagents_enable', 'subagent', 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', roleSkillsTool, 'team_route']);
+      const allowed = orchestrator.tools && new Set([...orchestrator.tools, 'subagents_enable', 'subagent', 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', roleSkillsTool, 'team_route', decideTool]);
       const available = allowed ? pi.getAllTools().map(t => t.name).filter(t => allowed.has(t)) : pi.getActiveTools();
       pi.setActiveTools(available.filter(t => !orchestrator.readOnly || (t !== 'write' && t !== 'edit')));
     });

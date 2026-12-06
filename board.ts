@@ -3,7 +3,7 @@ import { Editor, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent }
 import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
-import { activity, BG, BG_OFF, clip, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, teamDetails, teamHeadingRight, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
+import { activity, BG, BG_OFF, clip, decisionLines, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, teamDetails, teamHeadingRight, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { formatProgress, type TestProgress } from './progress.ts';
@@ -13,6 +13,7 @@ import { mainLeadLive } from './main-team.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { subagentFeed } from './subagents.ts';
 import { displayedTask, maskSecrets } from './step.ts';
+import { pendingDecisionLink } from './decision.ts';
 
 // The board shows stable IDs for addressing; main teams show the preset with the checkout details.
 export const teamLabel = (t: Team) => `${teamIcon(t)} ${teamTitle(t)}`;
@@ -55,7 +56,8 @@ export function status(t: Team) {
   const state = lead?.state === 'done' && isLive(lead) && (pending.length || rows.some(p => live.has(p.state))) ? 'working' : leadPhase;
   // A stopped lead may miss its last write under contention although its Pi process stays open.
   const mainOnline = t.kind === 'main' && leadPhase !== 'stale' && mainLeadLive(lead, t.session);
-  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending };
+  const decision = t.kind === 'main' ? t.session && pendingDecisionLink(`main:${t.session}`) || undefined : pendingDecisionLink(`lead:${t.id}`);
+  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, decision };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;
 const home = process.env.HOME ?? '';
@@ -96,7 +98,8 @@ function card(d: Info, selected: boolean, inner: number, thisSession: boolean): 
   const main = t.kind === 'main';
   const diff = main ? '' : diffShort(d.diff) || (d.diff === 'not yet recorded' ? '' : oneLine(d.diff));
   return [
-    { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: teamHeadingRight(thisSession, summary, summaryTone), keepRight: main },
+    { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: teamHeadingRight(thisSession, summary, summaryTone), keepRight: main || !!d.decision },
+    ...decisionLines(d.decision, inner - 2).map(line => ({ left: [rail, ...line.left] })),
     ...details.map(text => ({ left: [rail, ['  '], [text, selected ? 'name' : 'label']] as Segment[] })),
     { left: [rail, ['  '], [teamIds(t), 'label']] },
     { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), count(d.sent.length, 'message'), diff].filter(Boolean).join(' · '), 'label']] },
@@ -291,7 +294,8 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
           const routes = view === 1 && own ? routesLine(ownRoutes, inner) : undefined;
           const leadOnline = d.team.kind === 'main' ? d.mainOnline : isLive(d.lead) && leadState(d.lead, d.team.createdAt) !== 'stale';
           const skills = view === 1 && leadOnline ? roleSkillsLine(d.team.loadedRoleSkills, inner) : undefined;
-          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: teamHeadingRight(own, state, summaryTone), keepRight: d.team.kind === 'main' },
+          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: teamHeadingRight(own, state, summaryTone), keepRight: d.team.kind === 'main' || !!d.decision },
+            ...(view === 1 ? decisionLines(d.decision, inner) : []),
             ...(view === 1 ? teamDetails(d.team, inner - 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []),
             ...(routes ? [routes] : []), ...(skills ? [skills] : []), blank];
         })() : [];
@@ -430,17 +434,21 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       const main = t.kind === 'main';
       const label = main && (mainTitles.get(title) ?? 0) > 1 ? `${clipText(title, 39)} (${t.id.slice(-6)})` : title;
       const preset = main && ownTeam(t, viewer) ? ` · ${oneLine(t.preset)}` : '';
-      if (main) return `${teamIcon(t)} ${label}${preset} ${summary}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
+      if (main || d.decision) return `${teamIcon(t)} ${label}${preset} ${summary}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
       return `${teamIcon(t)} ${label}${preset} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length} ✉${d.sent.length}`}`;
     }).join(' · ');
     // Keep test counts on the left so a long list of teams does not clip them first.
-    const next = [ownTest && `test: ${formatProgress(ownTest)}`, ...teamTests, teamText && `teams: ${teamText}`].filter(Boolean).join(' · ');
+    const ownDecision = active.find(d => ownTeam(d.team, viewer))?.decision;
+    const next = [
+      [ownTest && `test: ${formatProgress(ownTest)}`, ...teamTests, teamText && `teams: ${teamText}`].filter(Boolean).join(' · '),
+      ownDecision && `? needs you: ${ownDecision.url}`,
+    ].filter(Boolean).join('\n');
     if (next !== before) {
       if (!next) { ctx.ui.setWidget('pi-team', undefined); rerender = undefined; }
       else if (!before || !rerender) ctx.ui.setWidget('pi-team', tui => {
         rerender = () => tui.requestRender();
         return {
-          render: (width: number) => before ? [truncateToWidth(before, Math.max(0, width - 1))] : [],
+          render: (width: number) => before ? before.split('\n').map(line => truncateToWidth(line, Math.max(0, width - 1))) : [],
           invalidate() {},
           handleMouse(event: TuiMouseEvent) {
             if (event.type !== 'press' || event.button !== 'left' || !ctx || !options.onClick) return undefined;
@@ -454,7 +462,7 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
     before = next;
     // A foreground member may register before pi-subagents emits anything the widget can refresh on.
     const polling = !!mainPreset || teamTests.length > 0 ||
-      active.some(d => d.rows.some(isLive) || (d.team.kind !== 'main' && isLive(d.lead) && d.state !== 'done'));
+      active.some(d => d.decision || d.rows.some(isLive) || (d.team.kind !== 'main' && isLive(d.lead) && d.state !== 'done'));
     if (polling && !timer) timer = setInterval(safeRefresh, 2000).unref();
     if (!polling && timer) { clearInterval(timer); timer = undefined; }
   };

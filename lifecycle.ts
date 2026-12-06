@@ -91,7 +91,7 @@ export function dirtyState(repo: string) {
 const shellLead = process.env.PI_CACHE_RETENTION;
 const shellMember = process.env.PI_SUBAGENT_CACHE_RETENTION;
 export const cacheRetention = () => shellLead || 'long';
-// Members get the 5-minute cache unless the user set PI_SUBAGENT_CACHE_RETENTION. On macbook's 105
+// Members get the 5-minute cache unless the user set PI_SUBAGENT_CACHE_RETENTION. In a sample of 105
 // member sessions (11-27) the 1-hour premium (about 5.2M input-token equivalents) cost more than the
 // rewrites it saved (about 2.2M): members rarely pause past five minutes. Teams whose members wait
 // long (device runs, long builds) can set long.
@@ -112,6 +112,7 @@ const balance = [
   '- Call team_peers only when you need addresses, states or current steps.',
   '- Before telling the user what a member is doing, call team_peers and read its step: a long-running bash call may be a wait loop rather than a build or test.',
   attentionGuide,
+  '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session.',
   '- When you finish with team_report status done, you get a retrospective draft built from the run records; follow its instructions briefly.',
   '- When a task needs knowledge a role does not carry, search installed skills with team_skills and give that one member the extra skills through the subagent skill option. New skills are not installed during a team run; mention the gap in your report instead.',
 ].join('\n');
