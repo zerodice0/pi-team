@@ -138,8 +138,11 @@ export const addedConditions = [
   '- For each one: leave it out, or ask the user (lettered options, your recommended default), or, only when the work is cheap to redo, tell the user the assumption before you launch. Do not carry a limit over from an earlier or different task.',
   '- When comparable earlier work exists (a previous version, an approved asset, an earlier run), find the conditions it was made under first and match them unless the user says otherwise.',
   '- When a result is poor, check these conditions before you conclude that the member, its skills or its model cannot do the work.',
+  '- Do not introduce conditions the user did not give when editing a brief or report.',
 ].join('\n');
 export const briefForm = [
+  'In briefs and reports, state the user\'s decisions and done criteria before supporting detail. Give concrete results instead of general praise: "120 tests passed; no live session was checked."',
+  'Before revising, note which passages need a change and why. Edit only those, or leave the text as it is. Check the old and new versions for numbers, paths, scope, conditions, negations, uncertainty and verification status, including checks not run. Keep required headings and structured acceptance-report blocks.',
   'Every member task uses these headings, in this order, kept short and concrete:',
   '## Goal - one sentence.',
   '## Background - why, plus the user\'s words quoted verbatim when they matter; a fresh member cannot see this conversation. Do not copy project rules here: every member has the repository\'s AGENTS.md and the user\'s global rules in its own prompt. Add only what this task changes or decides.',

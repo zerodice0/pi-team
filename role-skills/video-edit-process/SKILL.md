@@ -85,6 +85,8 @@ ffmpeg -n -i levelled.mp4 -vf 'crop=18*trunc(ih/32):32*trunc(ih/32),scale=1080:1
   while watching and listening. Verify duration, resolution, and codecs with `ffprobe`.
 - Measure integrated loudness and true peak on each delivered file with the `loudnorm` print above
   or `ffmpeg -i delivery.mp4 -af 'ebur128=peak=true' -f null -`. Report the measured values.
+- In newly written titles and descriptions only, flag vague promotional wording and say why it needs work. Replace only those phrases with concrete details from the video, or leave the copy alone.
+  Compare both versions for numbers, paths, scope, conditions, negations, uncertainty, verification status, and required headings. Never use this check to rewrite transcripts, quotes, dialogue, captions, or timing.
 
 ## 9. Check licences and media rights
 - Before using a tool, check the licence for the build or package you run, including any GPL or

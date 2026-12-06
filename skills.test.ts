@@ -61,15 +61,30 @@ test('member report instructions follow their actual tool capabilities', () => {
     const item = { ...base[role], models: [] };
     assert.equal(reportFilesRequired(role, item), false);
     const prompt = roleAgent('mix', role, item).systemPrompt;
-    assert.match(prompt, /Open with a Summary[^\n]+Result \(1–2 sentences\) and Open issues/);
-    assert.match(prompt, /Then use Result; Checks[^\n]+Open issues\. Add details/);
+    assert.match(prompt, /Open with a Summary[^\n]+Result \(1–2 sentences\) and Open issues\. Give the verdict and remaining risks here\./);
+    assert.match(prompt, /Then use Result; Checks \(outcomes and not run\); Open issues\. Show how you checked the result in the body; do not repeat the Summary at the end\./);
     assert.doesNotMatch(prompt, /Changed files|Artifacts/);
   }
   assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'grep'] }), false);
   assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'bash'], readOnly: true }), false);
   assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'bash'] }), true);
-  assert.match(roleAgent('mix', 'task', { ...base.task, models: [] }).systemPrompt,
-    /Open with a Summary[^\n]+Changed files and Artifacts \(paths\)[^\n]*\n\nThen use Result; Checks.*Open issues; Changed files; Artifacts\. Add details/);
+  const prompt = roleAgent('mix', 'task', { ...base.task, models: [] }).systemPrompt;
+  assert.match(prompt,
+    /Open with a Summary[^\n]+Changed files and Artifacts \(paths\)[^\n]*\n\nThen use Result; Checks.*Open issues; Changed files; Artifacts\. Show how you checked/);
+  assert.match(prompt, /Keep required headings and structured acceptance-report blocks intact\./);
+});
+
+test('default writing and review prompts limit prose changes to their role', () => {
+  const base = defaults.presets.base.roles;
+  for (const mode of ['team', 'main'] as const) {
+    const prompt = (role: 'tech-writer' | 'reviewer' | 'ui-designer' | 'flutter-designer') =>
+      roleAgent('mix', role, { ...base[role], models: [] }, mode).systemPrompt;
+    assert.match(prompt('tech-writer'), /mark the passages that need work and note why\. Revise only those passages; if none need work, leave the text alone\./);
+    assert.match(prompt('reviewer'), /Lead with the verdict and the evidence for it[^\n]+static read with no tests run\./);
+    for (const role of ['ui-designer', 'flutter-designer'] as const) {
+      assert.match(prompt(role), /review only the strings you add or change\. Then check that they still describe the screen's actual state, available actions, and conditions\. Do not change approved copy, accessible names, or string keys\./);
+    }
+  }
 });
 
 test('default Flutter roles keep their skills and describe the design-to-implementation handoff', () => {

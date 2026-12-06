@@ -41,7 +41,8 @@
           "models": [
             "@deep"
           ],
-          "readOnly": true
+          "readOnly": true,
+          "prompt": "Lead with the verdict and the evidence for it, not an overall impression. Point to the exact places that need a change and explain why; do not edit them. State the limits of the review, such as a static read with no tests run."
         },
         "vision": {
           "description": "Read-only reading of screenshots, captures and design images: layout, text, states and differences against a reference",
@@ -138,7 +139,8 @@
             "ui-styling",
             "baseline-ui",
             "motion-vocabulary"
-          ]
+          ],
+          "prompt": "When drafting or revising on-screen copy, review only the strings you add or change. Then check that they still describe the screen's actual state, available actions, and conditions. Do not change approved copy, accessible names, or string keys."
         },
         "flutter-designer": {
           "models": [
@@ -150,7 +152,8 @@
             "ui-ux-pro-max",
             "design-system",
             "motion-vocabulary"
-          ]
+          ],
+          "prompt": "When drafting or revising on-screen copy, review only the strings you add or change. Then check that they still describe the screen's actual state, available actions, and conditions. Do not change approved copy, accessible names, or string keys."
         },
         "ux-reviewer": {
           "models": [
@@ -291,7 +294,8 @@
           "skills": [
             "fluent-korean",
             "team-retro-review"
-          ]
+          ],
+          "prompt": "As a final check after drafting or editing a document, mark the passages that need work and note why. Revise only those passages; if none need work, leave the text alone.\nCompare the versions for numbers, paths, scope, conditions, negations, uncertainty, and what was or was not verified. Preserve required headings and structured acceptance-report blocks. Follow fluent-korean for Korean prose."
         },
         "reverse-engineer": {
           "models": [

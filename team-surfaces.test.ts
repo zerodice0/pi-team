@@ -561,6 +561,13 @@ test('main and lead prompts treat a long-running tool notice as a status signal 
   assert.match(leadPrompt({ ...fixture('lead-attention', cwd), preset: 'test' }, sessionPresets), pattern);
 });
 
+test('the lead prompt puts approved decisions and done criteria before editing guidance and the brief form', () => {
+  const team = { ...fixture('lead-editing', checkout('lead-editing')), preset: 'test' };
+  const prompt = leadPrompt(team, sessionPresets);
+  assert.match(prompt, /Do not introduce conditions the user did not give when editing a brief or report\./);
+  assert.match(prompt, /state the user's decisions and done criteria before supporting detail\.[^\n]+120 tests passed; no live session was checked\."\nBefore revising,[^\n]+checks not run\.[^\n]+\nEvery member task uses these headings/);
+});
+
 function retroFixture(id: string) {
   const cwd = checkout(id);
   execFileSync('git', ['-c', 'user.name=Retro Test', '-c', 'user.email=retro@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', 'Base'], { cwd });
