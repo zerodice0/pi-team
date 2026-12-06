@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { fromMainSession, mainMailTools, recipients, teamMailCount } from './mailbox.ts';
+import { fromMainSession, mainMailTools, recipients, send, teamMailCount } from './mailbox.ts';
 import { mailLabeler, type Team } from './registry.ts';
 import { approvedBy } from './lead-route.ts';
 
@@ -21,6 +21,12 @@ test('explicit main addresses work, while worktree broadcasts exclude main teams
   assert.deepEqual(recipients({ team: a, key: 'task-1' }, 'lead', registry), [lead(a)]);
   assert.throws(() => recipients(undefined, 'task-1', registry), /only send to lead/);
   assert.throws(() => recipients(lead(a), 'lead@*', registry), /exact/);
+});
+
+test('mail validation reports UTF-8 bytes, the limit and where to get reply IDs', () => {
+  assert.throws(() => send(undefined, { to: 'lead', body: '가'.repeat(1366) }), /4098 UTF-8 bytes.*4096.*file.*path/);
+  assert.throws(() => send(undefined, { to: 'lead', body: '😀'.repeat(1024), replyTo: 'not-an-id' }), /team_inbox.*received message ID/);
+  assert.throws(() => send(undefined, { to: 'lead', body: '　' }), /blank \(3 UTF-8 bytes\)/);
 });
 
 test('main mail labels use the team title without losing origin after pruning', () => {

@@ -99,8 +99,10 @@ export function sendProgressUpdate(sender: Address, body: string) {
   return send(sender, { to: 'lead', subject: 'Progress update', body: maskSecrets(body) }, true);
 }
 export function send(sender: Address | undefined, p: Send, passive?: true) {
-  if (!p.body.trim() || Buffer.byteLength(p.body) > 4096) throw new Error('Message body must be 1–4096 UTF-8 bytes.');
-  if (p.replyTo && !idPattern.test(p.replyTo)) throw new Error('Invalid replyTo ID.');
+  const bytes = Buffer.byteLength(p.body, 'utf8');
+  if (bytes > 4096) throw new Error(`Message body is ${bytes} UTF-8 bytes; the limit is 4096. Put the long content in a file and send its path in the body or refs.`);
+  if (!p.body.trim()) throw new Error(`Message body is blank (${bytes} UTF-8 bytes); provide 1–4096 UTF-8 bytes of text.`);
+  if (p.replyTo && !idPattern.test(p.replyTo)) throw new Error('Invalid replyTo ID. Use team_inbox to copy a received message ID.');
   return locked(mailLock, () => {
     if (sender && !getTeam(sender.team)) throw new Error('Your team is closed.');
     const targets = recipients(sender, p.to);
@@ -114,7 +116,7 @@ export function send(sender: Address | undefined, p: Send, passive?: true) {
     if (!dest.length) throw new Error(unavailable(targets[0]));
     const src = sender?.team;
     const parent = p.replyTo && sender ? storedMessages(sender).find(m => m.id === p.replyTo) : undefined;
-    if (p.replyTo && (!parent || dest.length !== 1 || address(dest[0]) !== parent.from)) throw new Error('Replies must target the original sender of a message in your inbox.');
+    if (p.replyTo && (!parent || dest.length !== 1 || address(dest[0]) !== parent.from)) throw new Error('Use team_inbox to copy a received message ID for replyTo and send the reply to its original sender.');
     const hops = parent ? parent.hops + 1 : 1;
     if (hops > 5) throw new Error('Message hop limit is 5.');
     const now = Date.now();
@@ -122,7 +124,7 @@ export function send(sender: Address | undefined, p: Send, passive?: true) {
     const from = address(sender);
     if (parent && src) {
       const state = scope.get(src)!.states.get(parent.id)?.event;
-      if (state === 'closed' || state === 'undelivered') throw new Error('Cannot reply to a closed or undelivered message.');
+      if (state === 'closed' || state === 'undelivered') throw new Error('Cannot reply to a closed or undelivered message. Use team_inbox to find an open message ID, or send without replyTo.');
     }
     const mainRate = join(root, 'main-rate.json');
     const recent = passive ? [] : sender

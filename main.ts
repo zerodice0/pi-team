@@ -18,7 +18,7 @@ import type { RouteTarget } from './routing.ts';
 import { addedConditions, attentionGuide, routingGuide } from './lifecycle.ts';
 import { repoSkills, roleSkillCatalog } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { launchGroups, resolveLaunchOutput, runHasSession, type Launch } from './subagents.ts';
+import { directMemberCall, hasWorkflow, launchGroups, resolveLaunchOutput, runHasSession, teamRunHint, type Launch } from './subagents.ts';
 import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
 
 // Main mode: the main session runs on a preset's orchestrator as a fixed physical model (so the
@@ -482,6 +482,11 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     const failures = preset ? syncRoles(current ?? {}, preset) : undefined;
     const delegation = !input.action || input.action === 'null' || input.action === 'resume';
     const roleOf = (agent?: string) => typeof agent === 'string' && agent.startsWith('pi-team.') ? agent.slice('pi-team.'.length) : '';
+    // A standalone script is supported here; do not combine it with an explicit team launch.
+    if (preset && calls.some(call => roleOf(call.agent) && (hasWorkflow(input) || hasWorkflow(call)))) {
+      const example = [...active.keys()][0];
+      return { block: true, reason: directMemberCall(example ? mainAgentName(example) : 'pi-team.<role>') };
+    }
     if (delegation && dropped) {
       for (const call of calls) {
         const reason = dropped[roleOf(call?.agent)];
@@ -532,13 +537,15 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     if (event.toolName !== 'subagent') return;
     const launch = launching.get(event.toolCallId);
     launching.delete(event.toolCallId);
-    if (!preset || event.isError) return;
+    if (!preset) return;
+    if (event.isError) return teamRunHint(pi, event);
     if (launch) usedMembers = true;
     const receipt = event.details as { asyncId?: string; asyncDir?: string } | undefined;
     if (receipt?.asyncId && (launch || event.input.action === 'resume')) {
       background.set(receipt.asyncId, { counts: launch?.counts ?? new Map(), runId: receipt.asyncId, dir: receipt.asyncDir });
       tick();
     }
+    return teamRunHint(pi, event);
   });
   pi.events.on('subagent:async-complete', raw => {
     const id = (raw as { runId?: string }).runId;

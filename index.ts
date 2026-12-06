@@ -30,9 +30,9 @@ import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { listedRoleSkills, repoSkills, roleSkillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { resolveLaunchOutput, type Launch } from './subagents.ts';
+import { directMemberCall, hasWorkflow, resolveLaunchOutput, teamRunHint, type Launch } from './subagents.ts';
 import { weeklyRetro } from './weekly-retro.ts';
-import { backfillStats, directWork, loadStats, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
+import { backfillStats, directWork, leadCheckMayRunLong, loadStats, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
 import { clipText, errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
 interface Registration { dispose(): void }
@@ -108,18 +108,26 @@ function watchDirectWork(pi: ExtensionAPI) {
   const quiet = 30 * 60_000;
   let calls: { at: number; tool: string }[] = [];
   let warnedAt = 0;
-  pi.on('tool_execution_start', (e, ctx) => {
-    if (!directWork(e.toolName, e.args)) return;
+  const timed = new Map<string, unknown>();
+  const count = (tool: string, ctx: ExtensionContext) => {
     const now = Date.now();
-    calls = [...calls.filter(c => now - c.at < window), { at: now, tool: e.toolName }];
+    calls = [...calls.filter(c => now - c.at < window), { at: now, tool }];
     if (calls.length < limit || now - warnedAt < quiet) return;
     warnedAt = now;
     const counts = calls.reduce<Record<string, number>>((m, c) => (m[c.tool] = (m[c.tool] ?? 0) + 1, m), {});
     const tokens = ctx.getContextUsage()?.tokens;
     pi.sendMessage({ customType: 'pi-team-lean', display: true, details: { counts },
-      content: `pi-team: you ran ${calls.length} tool calls yourself in the last 10 minutes (${Object.entries(counts).map(([t, n]) => `${t} ${n}`).join(', ')})${tokens ? ` with a ${Math.round(tokens / 1000)}k-token context that every call re-reads` : ''}. That is past small work: brief the member whose field fits with what you found so far (paths, findings, what failed), or resume the member that did the last round, and work from its summary. Builds, tests, device runs and long logs always go to a member.` },
+      content: `pi-team: you ran ${calls.length} tool calls yourself in the last 10 minutes (${Object.entries(counts).map(([t, n]) => `${t} ${n}`).join(', ')})${tokens ? ` with a ${Math.round(tokens / 1000)}k-token context that every call re-reads` : ''}. That is past small work: brief the member whose field fits with what you found so far (paths, findings, what failed), or resume the member that did the last round, and work from its summary. Builds, long-running tests, device runs and long logs always go to a member.` },
     { deliverAs: 'steer' });
     calls = [];
+  };
+  pi.on('tool_execution_start', (e, ctx) => {
+    if (directWork(e.toolName, e.args)) count(e.toolName, ctx);
+    else if (leadCheckMayRunLong(e.toolName, e.args)) timed.set(e.toolCallId, e.args);
+  });
+  pi.on('tool_execution_end', (e, ctx) => {
+    if (timed.has(e.toolCallId) && e.durationMs !== undefined && directWork(e.toolName, timed.get(e.toolCallId), e.durationMs)) count(e.toolName, ctx);
+    timed.delete(e.toolCallId);
   });
 }
 function teamStatus(ctx: ExtensionContext, select?: string) {
@@ -259,6 +267,11 @@ export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, 
     const input = e.input as Launch & Record<string, unknown>;
     const block = (reason: string) => ({ block: true, reason });
     const options = input.options && typeof input.options === 'object' ? input.options : {};
+    if (hasWorkflow(input)) {
+      const role = roleOf(input.agent);
+      const example = active.has(role) ? role : [...active.keys()][0];
+      return block(directMemberCall(`${prefix}${example ?? '<role>'}`));
+    }
     if (Object.hasOwn(input, 'model') || Object.hasOwn(options, 'model')) return block('Let the team role virtual model choose the physical model; do not pass model.');
     if (typeof input.action === 'string' && input.agent === undefined && ['guide', 'status', 'children.list', 'steer', 'interrupt', 'stop'].includes(input.action)) return;
     // A resumed child keeps its team agent, model, tools and worktree; the member extension checks them again.
@@ -270,7 +283,7 @@ export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, 
     const role = roleOf(input.agent);
     if (!role || role === 'orchestrator' || !Object.hasOwn(presets[team.preset], role)) return block(`Unknown team agent ${String(input.agent)}. Use one of: ${roleList(presets, team.preset).join(', ')}.`);
     if (role === 'image' && imageDisabled()) return block(`Image role disabled: ${imageDisabled()}`);
-    if (input.action || ['workflow', 'args', 'cwd', 'worktree', 'runner', 'profile', 'machine', 'gate', 'tasks', 'chain', 'script', 'isolation', 'agentScope', 'extensions', 'subagentOnlyExtensions'].some(k => Object.hasOwn(input, k) || Object.hasOwn(options, k))) {
+    if (input.action || ['args', 'cwd', 'worktree', 'runner', 'profile', 'machine', 'gate', 'tasks', 'chain', 'script', 'isolation', 'agentScope', 'extensions', 'subagentOnlyExtensions'].some(k => Object.hasOwn(input, k) || Object.hasOwn(options, k))) {
       return block('Run a direct team role in this worktree without alternate launch options.');
     }
     if (!active.has(role)) return block(`Team role ${role} is not registered in this session.`);
@@ -282,6 +295,7 @@ export function guardDelegation(pi: ExtensionAPI, team: Team, presets: Presets, 
   });
   pi.on('tool_result', e => {
     if (e.toolName === 'subagent' && pending.delete(e.toolCallId) && !e.isError) reopened();
+    return teamRunHint(pi, e);
   });
   pi.on('agent_settled', () => pending.clear());
 }

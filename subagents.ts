@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from '@earendil-works/pi-coding-agent';
 import { readFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -8,9 +8,13 @@ import { ago } from './disk.ts';
 import { clip, glyph, modelName, oneLine, spin, type Line } from './frame.ts';
 
 export type Launch = {
-  agent?: string; action?: string; model?: unknown; output?: unknown; options?: Launch;
+  agent?: string; action?: string; model?: unknown; output?: unknown; workflow?: unknown; options?: Launch;
   tasks?: Launch[]; chain?: (Launch & { parallel?: Launch[] })[];
 };
+export const hasWorkflow = (input: Launch) => Object.hasOwn(input, 'workflow') || !!input.options && Object.hasOwn(input.options, 'workflow');
+export const directMemberCall = (agent: string) =>
+  `Do not pass workflow to launch a team member directly. Use subagent(${JSON.stringify({ agent, task: '<your brief>' })}).`;
+
 // Groups of children that can launch together. Scripted workflows resolve their children inside
 // pi-subagents, after this tool-call boundary; only structured children are visible here.
 export function launchGroups(input: Launch) {
@@ -56,6 +60,72 @@ const REQUEST = 'subagents:rpc:v1:request';
 const REPLY = 'subagents:rpc:v1:reply:';
 const CHANGES = ['subagents:rpc:v1:ready', 'subagent:jobs-changed', 'subagent:async-started', 'subagent:child-status', 'subagent:async-complete', 'subagent:process-terminal'];
 const COALESCE_MS = 250;
+
+function exactRunStatus(pi: ExtensionAPI, id: string) {
+  return new Promise<string>(resolve => {
+    const requestId = randomUUID();
+    const finish = (text = '') => { clearTimeout(timer); off(); resolve(text); };
+    const off = pi.events.on(`${REPLY}${requestId}`, raw => {
+      const reply = raw as { success?: boolean; data?: { text?: string }; error?: { code?: string; message?: string } };
+      finish(reply.success ? reply.data?.text : reply.error?.code === 'not_found' ? 'Run not found.' : reply.error?.message);
+    });
+    // A hint must not prevent the original result from returning if no RPC responder is loaded.
+    const timer = setTimeout(finish, 500);
+    pi.events.emit(REQUEST, { version: 1, requestId, method: 'status', params: { id } });
+  });
+}
+
+const readRunState = (text: string) => {
+  const header = /^Run: ([\w.-]+)[ \t]*\r?\n(?:[^\r\n]+\r?\n){0,4}?State: (running|live foreground|remembered foreground|queued|complete|completed|done|failed|paused|stopped)[ \t]*\r?$/im.exec(text);
+  if (header) {
+    let state = header[2].toLowerCase();
+    if (state === 'live foreground') state = 'running';
+    if (state === 'remembered foreground') {
+      if (!/^Revive(?: child)?:/m.test(text)) return;
+      state = 'finished';
+    }
+    return { id: header[1], state };
+  }
+  if (/\b(?:not found|no (?:such|async) run|unknown (?:async )?run)\b/i.test(text)) return { state: 'unknown' };
+  if (/\bwas stopped and cannot be resumed\b/i.test(text)) return { state: 'stopped' };
+  if (/\b(?:is still running|is already running|is running and cannot be resumed|not (?:yet )?(?:finished|completed))\b/i.test(text)) return { state: 'running' };
+  const terminal = /\bis (complete|completed|finished|done|failed|paused|stopped) and cannot be steered\b/i.exec(text);
+  if (terminal) return { state: terminal[1].toLowerCase() };
+};
+
+// Let pi-subagents validate ownership and eligibility. Supplement its result, never substitute a
+// guess from a directory name or block a valid foreground action.
+export async function teamRunHint(pi: ExtensionAPI, e: ToolResultEvent) {
+  if (e.toolName !== 'subagent') return;
+  const { action, id, runId, view, options } = e.input;
+  const target = action === 'steer' ? runId ?? id : id ?? runId;
+  const index = (options as { index?: unknown } | undefined)?.index ?? e.input.index;
+  if (!['resume', 'steer', 'status'].includes(String(action)) || typeof target !== 'string' || !target ||
+      !e.isError && (action !== 'status' || view || (options as { view?: unknown } | undefined)?.view)) return;
+  const original = e.content.find(c => c.type === 'text')?.text ?? '';
+  let statusText = original;
+  let status = readRunState(statusText);
+  if (!status && e.isError && /\b(?:no (?:active |running |live )?foreground|not a live workflow-owned child|is not running or queued and cannot be steered)\b/i.test(original)) {
+    statusText = await exactRunStatus(pi, target);
+    status = readRunState(statusText);
+  }
+  if (!status) return;
+  const run = status.id ?? target;
+  const label = `Run ${JSON.stringify(run)}`;
+  const revive = /^Revive(?: child)?: (subagent\([^\r\n]+)$/m.exec(statusText)?.[1] ??
+    `subagent(${JSON.stringify({ action: 'resume', id: run, message: '<follow-up>',
+      ...(typeof index === 'number' && Number.isInteger(index) && index >= 0 ? { options: { index } } : {}) })})`;
+  const hint = status.state === 'unknown'
+    ? `${label} is not in the current run list. List this session's team runs with subagent({"action":"status"}) and copy the exact run id.`
+    : ['running', 'queued'].includes(status.state)
+      ? `${label} is ${status.state}. For a team member, use team_peers to find its member key and team_send to send mail.`
+      : status.state === 'stopped' || /^Resume: (?:unavailable|not available)/im.test(statusText)
+        ? `${label} cannot be resumed. Read its saved result or start a new run if needed.`
+        : /^Resume: use the external-job follow-up hint/im.test(statusText)
+          ? `${label} is ${status.state}. Use the external-job follow-up shown in its status.`
+          : `${label} is ${status.state}. To continue it, use ${revive}.`;
+  return { content: [...e.content, { type: 'text' as const, text: hint }] };
+}
 const TIMEOUT_MS = 5000;
 
 const stateOf = (s: string): SubRow['state'] =>

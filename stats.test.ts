@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { directCount, directWork, listedSkills, reportCheck, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
+import { briefCheck, directCount, directWork, leadCheckMayRunLong, listedSkills, reportCheck, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
 import { blenderSkillsDir } from './skills.ts';
 import { classifyLeadBash } from './lead-bash.ts';
 import { join } from 'node:path';
@@ -87,12 +87,12 @@ test('lead direct work excludes Git history/index actions, HAM coordination and 
     'GIT_EDITOR=true /usr/bin/git --git-dir=.git rebase --continue',
     'python3 "$HOME/.agents/skills/herdr-agent-messenger/scripts/herdr_agent_messenger.py" status',
     'herdr_agent_messenger.py state', 'env -u PANE python3 -m ham status',
-    'cat ~/.agents/skills/fluent-korean/SKILL.md',
+    'cat ~/.agents/skills/fluent-korean/SKILL.md', 'git status --short', 'git diff --cached', 'git log -1 --format=%B',
     'head -n 60 "/sessions/x/subagent-artifacts/123_pi-team.task_output.md"',
     'sed -n "35,60p" .pi/subagents/artifacts/123_task_output.md',
   ]) assert.equal(bash(command), false, command);
   for (const command of [
-    'git status --short', 'git diff --cached', 'git apply fix.patch', 'git apply --cached --check fix.patch',
+    'git apply fix.patch', 'git apply --cached --check fix.patch',
     'git add --dry-run .', 'git push -n', 'git tag', 'git tag --list', 'git stash list', 'git worktree list',
     'git add a; npm test', 'echo "git add a"', 'git add "$(make)"', 'git commit -m ok >file',
     'python3 -m hamster status', 'python3 -c "print(1)" herdr_agent_messenger.py', 'make -n',
@@ -122,26 +122,26 @@ test('coordination supports a cwd prefix, literal HAM bodies, script bindings an
     ['cd /repo; pgrep -fl "emulator|xcodebuild"; date +%H:%M:%S; ps -axo pid,etime,command | grep -E build; tail -30 artifacts/notes.md', 'watch'],
     ['ls artifacts 2>/dev/null; sed -n "2,5p" notes.md | cut -c1-40; cat notes.md | wc -l; sleep 3', 'watch'],
     ['cat /sessions/x/subagent-artifacts/123_task_output.md src/index.ts', undefined],
-    [`sleep 60; H="${script}"; python3 "$H" status`, undefined],
-    ['cd /repo; git push | grep done status.log', undefined],
-    ['cd /repo; git push | tee push.log', undefined],
-    ['cd /repo; git push; date', undefined],
+    [`sleep 60; H="${script}"; python3 "$H" status`, 'mixed-activity'],
+    ['cd /repo; git push | grep done status.log', 'mixed-activity'],
+    ['cd /repo; git push | tee push.log', 'mixed-work'],
+    ['cd /repo; git push; date', 'mixed-activity'],
     [`H="${script}"; git push`, undefined],
     [`H="${script}"; python3 '$H' status`, undefined],
     ['git commit -m "$(cat file)"', undefined],
     ['git commit -m "$(cat <<TAG\n$(date)\nTAG\n)"', undefined],
     ['git commit -m "$(cat <<\'TAG\'\nTAG\nmake\nTAG\n)"', undefined],
     ['git commit -m "${BODY:-$(date)}"', undefined],
-    ['git commit -m "$(cat <<\'TAG\'\nmessage\nTAG\n)"; make', undefined],
+    ['git commit -m "$(cat <<\'TAG\'\nmessage\nTAG\n)"; make', 'mixed-work'],
     ['date +%H:%M; tail log > output.txt', undefined],
-    ['date -s now; ps', undefined],
+    ['date -s now; ps', 'mixed-work'],
     ['sed -n "1p" -e "w out" log', undefined],
     ['ps | grep "$(date)"', undefined],
     ['ps & pgrep something', undefined],
   ];
   for (const [command, bucket] of cases) {
     assert.equal(classifyLeadBash(command), bucket, command);
-    assert.equal(directWork('bash', { command }), bucket === undefined || bucket === 'watch', command);
+    assert.equal(directWork('bash', { command }), bucket === undefined || bucket === 'watch' || bucket === 'mixed-work', command);
   }
 });
 
@@ -161,12 +161,36 @@ test('watch calls inspect only processes, time, or member notes, logs and artifa
     'cat src/index.ts', 'grep -rn foo src/', 'ls -l src/', 'ls -lt', 'head -n3 notes.md script.py',
     'grep -e failed notes.md src/index.ts', 'grep -f src/patterns notes.md', 'ls artifacts src',
     'cat artifacts/../src/file.ts', 'cat "artifacts/$PATH_TO_FILE"',
-    'date +%H:%M; grep -n foo src/index.ts; tail -3 notes.md', 'ps | grep foo src/index.ts',
-    'ps | grep -r foo', 'ps | cut -f1 src/data.tsv', 'ps -M src/core', 'pgrep -F src/pids worker',
+    'ps -M src/core', 'pgrep -F src/pids worker',
   ]) {
     assert.equal(classifyLeadBash(command), undefined, command);
     assert.equal(directWork('bash', { command }), true, command);
   }
+});
+
+test('mixed commands are separate and a measured long test stays direct work', () => {
+  const tests = [
+    ['cat ~/.agents/skills/example/SKILL.md && npm test', 'mixed-work'],
+    ['cat ~/.pi/agent/teams/example/lead.json', 'team'],
+    ['git status --short && git diff --check && git log -1 --format=%B', 'acceptance'],
+    ['npx tsc --noEmit -p .', 'build'], ['npm test', 'test'],
+    ['node --test one.test.ts two.test.ts', 'test'],
+    ['git status --short && cat source.ts', 'mixed-work'],
+    ['date +%H:%M; grep -n foo src/index.ts; tail -3 notes.md', 'mixed-work'],
+    ['ps | grep foo src/index.ts', 'mixed-work'], ['ps | grep -r foo', 'mixed-work'], ['ps | cut -f1 src/data.tsv', 'mixed-work'],
+  ];
+  for (const [command, category] of tests) assert.equal(classifyLeadBash(command), category, command);
+  const check = { command: 'node --test one.test.ts' };
+  assert.equal(leadCheckMayRunLong('bash', check), true);
+  assert.equal(classifyLeadBash(check.command, 1200), 'acceptance');
+  assert.equal(directWork('bash', check, 1200), false);
+  assert.equal(classifyLeadBash(check.command, 30_001), 'test');
+  assert.equal(directWork('bash', check, 30_001), true);
+  const run = recordedRun('lead', 'orchestrator', { tools: { bash: 24 },
+    leadBash: { build: 1, test: 1, acceptance: 2, 'mixed-work': 20 } });
+  const result = retroReport(run.team, [run]);
+  assert.match(result, /builds 1, tests 1.*acceptance checks 2.*mixed shell calls 20 with work/);
+  assert.match(result, /20 mixed calls containing work.*long-running tests/);
 });
 
 test('ANSI-C quotes are not classified, including after a line continuation', () => {
@@ -251,6 +275,42 @@ test('Korean report headings accept qualified checks and findings without requir
     }
   }
   assert.deepEqual(reportCheck('## 판정: 통과\n## 확인한 항목: 코드\n## 확인하지 못한 항목: 실기기', [], false).missing, ['Open issues']);
+});
+
+test('Korean briefs and file-only references are measured separately without opening the file', () => {
+  const inline = 'Task: ## 목표\n**배경:** 예시\n## 먼저 읽을 것\n## 할 일\n## 하지 말 것\n## 완료 조건\n## 제한 사항\n## 보고 형식';
+  assert.deepEqual(briefCheck(inline).missing, []);
+  const ref = 'Task: Read `/never/exists/brief.md` in full and do the work it describes. It is the complete scope.';
+  assert.deepEqual(briefCheck(ref), { chars: ref.length, missing: [], unchecked: 'file reference' });
+  assert.equal(briefCheck('Read /never/exists/brief.md').unchecked, 'file reference');
+  assert.equal(briefCheck('Read /never/exists/brief.md and change the workflow.').unchecked, undefined);
+  const run = recordedRun('task-1', 'task', { brief: briefCheck(ref) });
+  const retro = retroReport(run.team, [run]);
+  assert.match(retro, /brief unchecked \(file reference\)/);
+  assert.doesNotMatch(retro, /not in the standard form/);
+});
+
+test('valid structured report evidence fills sections without concealing failed or unrun checks', () => {
+  const body = { criteriaSatisfied: [{ id: 'criterion-1', status: 'not-satisfied', evidence: 'Fixture mismatch' }],
+    changedFiles: [], residualRisks: [], commandsRun: [
+      { command: 'node --test', result: 'failed', summary: 'Fixture mismatch' },
+      { command: 'npx tsc', result: 'not-run', summary: 'Dependency missing' },
+    ] };
+  const block = (value: object) => `\n\`\`\`acceptance-report\n${JSON.stringify(value)}\n\`\`\``;
+  const report = reportCheck(`## 산출물: 없음${block(body)}`);
+  assert.deepEqual(report.missing, []);
+  assert.deepEqual(report.structured, { failed: 1, notRun: 1, unmet: 1 });
+  for (const invalid of [{ ...body, changedFiles: 'none' }, { ...body, commandsRun: [{ command: 'tsc', result: 'done', summary: 'fake' }] }]) {
+    assert.equal(reportCheck(block(invalid)).structured, undefined);
+    assert.ok(reportCheck(block(invalid)).missing.includes('Checks'));
+  }
+  for (const alias of ['검사', '확인 결과']) {
+    assert.deepEqual(reportCheck(`결과: 완료\n## ${alias}\n코드를 읽었습니다.\n## 미해결 문제\n없음`, [], false).missing, []);
+  }
+  const run = recordedRun('task-1', 'task', { report });
+  const retro = retroReport(run.team, [run]);
+  assert.match(retro, /Failed checks in structured reports: task-1 \(1\)/);
+  assert.match(retro, /Checks not run in structured reports: task-1 \(1\)/);
 });
 
 test('legacy main-team reports use a captured preset or the recorded repository, never the current directory', t => {

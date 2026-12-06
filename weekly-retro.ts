@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { namePattern, root } from './registry.ts';
+import { namePattern, readJson, root, type Team } from './registry.ts';
+import { loadStats } from './stats.ts';
 
 const localDate = (date: Date) => [String(date.getFullYear()).padStart(4, '0'), date.getMonth() + 1, date.getDate()]
   .map(part => String(part).padStart(2, '0')).join('-');
@@ -28,11 +29,11 @@ function options(args: string, now: Date) {
 }
 
 interface Draft { team: string; written: number; runs: number; cents: number; header: string; signals: string }
-function readingDraft(team: string, dir: string, since: number): Draft | undefined {
+function readingDraft(team: string, dir: string, since: number, until: number): Draft | undefined {
   const path = join(dir, team, 'retro.md');
   try {
     const stat = lstatSync(path);
-    if (!stat.isFile() || stat.mtimeMs < since) return;
+    if (!stat.isFile() || stat.mtimeMs < since || stat.mtimeMs > until) return;
     const lines = readFileSync(path, 'utf8').split(/\r?\n/);
     const header = lines.find(line => line.trim() && !line.startsWith('#'));
     if (!header) return;
@@ -46,16 +47,52 @@ function readingDraft(team: string, dir: string, since: number): Draft | undefin
   } catch { /* a draft can disappear as a team is archived */ }
 }
 
-// Saved drafts are the source of truth here, not regenerated reports or current run stats.
+type Totals = { runs: number; cost: number; turns: number };
+const totals = (): Totals => ({ runs: 0, cost: 0, turns: 0 });
+const addRun = (total: Totals, run: { cost: number; turns: number }) => {
+  total.runs++; total.cost += run.cost; total.turns += run.turns;
+};
+const format = (total: Totals) => `${total.runs} runs · $${total.cost.toFixed(2)} · ${total.turns} turns`;
+
+function mainActivity(dir: string, since: number, until: number, kinds: Map<string, 'main' | 'worktree'>) {
+  const teams = new Map<string, { total: Totals; roles: Map<string, Totals> }>();
+  const total = totals();
+  let unfinished = 0;
+  for (const run of loadStats(join(dir, 'stats'))) {
+    if (run.role === 'orchestrator' || !namePattern.test(run.team) || !Number.isFinite(run.startedAt) ||
+        run.startedAt < since || run.startedAt > until || !Number.isFinite(run.cost) || !Number.isFinite(run.turns) ||
+        (run.teamKind ?? kinds.get(run.team)) !== 'main') continue;
+    const team = teams.get(run.team) ?? { total: totals(), roles: new Map<string, Totals>() };
+    const role = team.roles.get(run.role) ?? totals();
+    team.roles.set(run.role, role);
+    teams.set(run.team, team);
+    addRun(role, run); addRun(team.total, run); addRun(total, run);
+    if (!['done', 'failed', 'stopped'].includes(run.state)) unfinished++;
+  }
+  return ['## Main-mode activity',
+    `Member run records only (no lead cost), started from local midnight on the since date through ${new Date(until).toISOString()}. Includes saved in-progress snapshots (${unfinished}); resumed runs keep their original start and cumulative totals. Cost and turns are whole recorded runs, not sliced by turn time.`,
+    ...[...teams].sort(([a], [b]) => a.localeCompare(b)).map(([id, team]) =>
+      [`### ${id}`, format(team.total), ...[...team.roles].sort(([a], [b]) => a.localeCompare(b)).map(([role, counts]) => `- ${role}: ${format(counts)}`)].join('\n')),
+    `Main-mode total: ${teams.size} teams · ${format(total)}`];
+}
+
 export function weeklyRetro(args: string, dir = root, now = new Date()): string {
   const { since, all } = options(args, now);
   const drafts = new Map<string, Draft>();
+  const kinds = new Map<string, 'main' | 'worktree'>();
+  const until = now.getTime();
   // Visit current teams first so an archive move during the scan does not omit the draft.
   for (const parent of [dir, join(dir, 'archive')]) {
     try {
       for (const entry of readdirSync(parent, { withFileTypes: true })) {
         if (!entry.isDirectory() || !namePattern.test(entry.name) || ['archive', 'vendor', 'stats'].includes(entry.name)) continue;
-        const draft = readingDraft(entry.name, parent, since.getTime());
+        // Older run records lack a mode; use the current or archived team record, not the ID shape.
+        try {
+          const team = readJson<Team>(join(parent, entry.name, 'team.json'));
+          if (team?.id === entry.name && !kinds.has(entry.name)) kinds.set(entry.name, team.kind ?? 'worktree');
+          if (team?.kind === 'main' || kinds.get(entry.name) === 'main') continue;
+        } catch { /* the draft is still readable without a registry record */ }
+        const draft = readingDraft(entry.name, parent, since.getTime(), until);
         if (draft && (drafts.get(entry.name)?.written ?? -Infinity) < draft.written) drafts.set(entry.name, draft);
       }
     } catch { /* the team or archive directory may not exist yet */ }
@@ -65,8 +102,9 @@ export function weeklyRetro(args: string, dir = root, now = new Date()): string 
   const cost = newest.reduce((sum, draft) => sum + draft.cents, 0) / 100;
   const shown = all ? newest : newest.slice(0, defaultLimit);
   const omitted = newest.length - shown.length;
-  return [`# Team retrospectives since ${localDate(since)}`,
-    ...shown.map(draft => `## ${draft.team}\n${draft.header}\n\n### Signals\n${draft.signals}`),
-    ...(omitted ? [`Showing the newest ${shown.length}; ${omitted} omitted. Use --all to show every matching team.`] : []),
-    `Total: ${newest.length} teams · ${runs} runs · $${cost.toFixed(2)}`].join('\n\n');
+  return [`# Team retrospectives since ${localDate(since)}`, '## Saved worktree drafts',
+    ...shown.map(draft => `### ${draft.team}\nSaved: ${new Date(draft.written).toISOString()}\n${draft.header}\n\n#### Signals\n${draft.signals}`),
+    ...(omitted ? [`Showing the newest ${shown.length}; ${omitted} omitted. Use --all to show every matching draft.`] : []),
+    `Worktree draft total: ${newest.length} teams · ${runs} runs · $${cost.toFixed(2)}`,
+    ...mainActivity(dir, since.getTime(), until, kinds)].join('\n\n');
 }

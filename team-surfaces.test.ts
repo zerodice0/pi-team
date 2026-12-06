@@ -29,6 +29,7 @@ const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
 const { presetCatalog } = await import('./presets.ts');
 const { guardDelegation, registerTeamReport } = await import('./index.ts');
+const { teamRunHint } = await import('./subagents.ts');
 const { closeGuide, closeTeam, leadPrompt } = await import('./lifecycle.ts');
 const { loadStats, retroAsk, retroDraft, retroReport, statsDir, trackRun } = await import('./stats.ts');
 const { board, status, widget } = await import('./board.ts');
@@ -452,6 +453,54 @@ test('the lead resolves read-only team outputs in its worktree and still disallo
   const workflow = { tasks: [scout], output: out };
   assert.ok((await call(workflow))?.block);
   assert.equal(workflow.output, out);
+  for (const input of [{ workflow: 'return 1;' }, { agent: 'unknown', options: { workflow: '' } }]) {
+    const denied = await call(input);
+    assert.ok(denied?.block);
+    assert.match(denied.reason, /workflow.*subagent\(\{"agent":"pi-team.test-scout","task":/);
+    assert.doesNotMatch(denied.reason, /Unknown team agent/);
+  }
+});
+
+test('run results retain native errors and add team-specific next steps', async () => {
+  const id = 'fixture-run';
+  const { api } = session(checkout('run-hints'), 'run-hints-owner', false);
+  let reads = 0;
+  let statusText = `Run: ${id}\nState: running`;
+  api.events.on('subagents:rpc:v1:request', raw => {
+    const request = raw as { requestId: string; method: string; params: { id: string } };
+    assert.deepEqual([request.method, request.params.id], ['status', id]);
+    reads++;
+    api.events.emit(`subagents:rpc:v1:reply:${request.requestId}`, { success: true, data: { text: statusText } });
+  });
+  const result = (action: string, text: string, isError = true) => teamRunHint(api, {
+    type: 'tool_result', toolCallId: 'call', toolName: 'subagent', input: { action, ...(action === 'steer' ? { runId: id } : { id }) },
+    isError, content: [{ type: 'text', text }], details: undefined,
+  });
+  for (const [action, text, error, hint] of [
+    ['resume', `Async child '${id}' index 0 is still running.`, true, /"fixture-run".*team_send/],
+    ['steer', `Async run '${id}' is complete and cannot be steered.`, true, /"fixture-run".*"action":"resume","id":"fixture-run"/],
+    ['status', 'Async run not found. Provide id or dir.', true, /"fixture-run".*subagent\(\{"action":"status"\}\)/],
+    ['status', `Run: ${id}\nState: live foreground\nAgent: task`, false, /"fixture-run".*team_send/],
+    ['status', `Run: ${id}\nState: completed\nAgent: task`, false, /"fixture-run".*"action":"resume"/],
+  ] as const) {
+    const patched = await result(action, text, error);
+    assert.equal(patched?.content[0].type === 'text' && patched.content[0].text, text);
+    const extra = patched?.content.at(-1);
+    assert.match(extra?.type === 'text' ? extra.text : '', hint);
+  }
+  assert.equal(await result('resume', 'Successfully resumed', false), undefined);
+  assert.equal(await result('steer', 'Missing message'), undefined);
+  assert.equal(reads, 0);
+  const fallback = async () => {
+    const extra = (await result('steer', `No active foreground run found for '${id}'.`))?.content.at(-1);
+    return extra?.type === 'text' ? extra.text : '';
+  };
+  assert.match(await fallback(), /"fixture-run".*team_send/);
+  statusText = `Run: ${id}\nState: complete\nRevive child: subagent({ action: "resume", id: "${id}", message: "...", options: { index: 2 } })`;
+  assert.match(await fallback(), /"fixture-run".*index: 2/);
+  statusText = `Run: ${id}\nState: failed\nResume: unavailable; no child session file was persisted.`;
+  assert.match(await fallback(), /"fixture-run" cannot be resumed/);
+  assert.equal(reads, 3);
 });
 
 test('main and lead prompts treat a long-running tool notice as a status signal only', async t => {

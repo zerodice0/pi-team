@@ -3,11 +3,14 @@ import { commandStart, shellStatements, shellWords } from './shell.ts';
 const gitCoordination = new Set(['commit', 'add', 'merge', 'rebase', 'cherry-pick', 'push', 'tag', 'stash', 'worktree']);
 const gitValueOptions = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
 const pythonOptions = new Set(['-B', '-E', '-I', '-s', '-S', '-u']);
-export type Coordination = 'reports' | 'ham' | 'git' | 'mixed';
+export type Coordination = 'reports' | 'ham' | 'git' | 'team' | 'mixed';
+export type LeadBash = Coordination | 'watch' | 'acceptance' | 'build' | 'test' | 'skill' | 'mixed-work' | 'mixed-activity';
+export const leadTeamPath = (path: string) =>
+  /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,32}\/(?:lead|team|members)\.json$/.test(path) && !/(?:^|\/)\.\.(?:\/|$)/.test(path);
 export const memberReportPath = (path: string) =>
   /(?:^|\/)(?:subagent-artifacts|\.pi\/subagents\/artifacts|pi-subagents-[^/]+\/artifacts)\//.test(path) &&
   /(?:^|[_/])output\.md$/.test(path);
-function simpleCoordination(words: string[]): Coordination | undefined {
+function simpleActivity(words: string[]): Coordination | 'git-check' | 'skill' | undefined {
   const [program, ...args] = words;
   const name = program?.split('/').pop();
   if (name === 'herdr_agent_messenger.py') return 'ham';
@@ -23,7 +26,10 @@ function simpleCoordination(words: string[]): Coordination | undefined {
   } else if (name !== 'cat' && name !== 'git') return;
   if (name !== 'git') {
     if (args[0] === '--') args.shift();
-    if (args.length && args.every(p => !p.startsWith('-') && memberReportPath(p))) return 'reports';
+    if (!args.length || args.some(p => p.startsWith('-'))) return;
+    if (args.every(memberReportPath)) return 'reports';
+    if (args.every(leadTeamPath)) return 'team';
+    if (args.every(p => /(?:^|\/)SKILL\.md$/.test(p))) return 'skill';
     return;
   }
   while (args[0]?.startsWith('-')) {
@@ -38,6 +44,7 @@ function simpleCoordination(words: string[]): Coordination | undefined {
       (verb === 'stash' && ['list', 'show'].includes(sub)) || (verb === 'worktree' && (sub === 'list' || (sub === 'prune' && options.includes('-n')))) ||
       (verb === 'tag' && (!sub || options.some(o => /^(?:-l|--(?:list|contains|no-contains|merged|no-merged|points-at))(?:=|$)/.test(o))))) return;
   if (gitCoordination.has(verb) || (verb === 'apply' && options.includes('--cached') && !options.includes('--check'))) return 'git';
+  if (['status', 'diff', 'log'].includes(verb)) return 'git-check';
 }
 
 // Whitelist shell syntax rather than trying to evaluate commands. The one executable substitution
@@ -195,15 +202,29 @@ function watching(name: string, args: string[], piped: boolean) {
   return (Object.hasOwn(fileFlags, name) || name === 'sed' || name === 'grep') && watchesFiles(name, args, piped);
 }
 
-// A single bash call is exempt only if it consists entirely of coordination (and optional output
-// trimming), or entirely of inspection. A mixed work/coordination call remains direct work.
-export function classifyLeadBash(input: string): Coordination | 'watch' | undefined {
+function buildOrTest(name: string, args: string[]) {
+  if ((name === 'node' && args.includes('--test')) ||
+      (/^(?:npm|pnpm|yarn|bun)$/.test(name) && /^(?:run|run-script)?\s*test(?:\s|$)/.test(args.join(' '))) ||
+      (/^(?:cargo|dart|flutter|fvm|go|xcodebuild|gradle|gradlew|dotnet|mvn)$/.test(name) && args.some(a => /^(?:test|connected\w*Test|:\S+:test)$/.test(a))) ||
+      /^(?:pytest|jest|vitest|ctest)$/.test(name) || /^python(?:[\d.]+)?$/.test(name) && args[0] === '-m' && /^(?:pytest|unittest)$/.test(args[1])) return 'test';
+  if (/^(?:make|ninja|tsc|gcc|g\+\+|clang\+?\+?)$/.test(name) ||
+      /^(?:npm|pnpm|yarn|bun|npx|cargo|dart|flutter|fvm|go|xcodebuild|gradle|gradlew|dotnet|mvn|cmake)$/.test(name) &&
+      args.some(a => /^(?:--build|build|assemble\w*|archive|compile|check|tsc|package)$/.test(a))) return 'build';
+}
+
+// A lone, explicit local test file is a quick-check candidate, never a suite or a glob.
+function focusedTest(name: string, args: string[]) {
+  return name === 'node' && args.length === 2 && args[0] === '--test' && /^[\w./-]+\.(?:test|spec)\.[cm]?[jt]s$/.test(args[1]) && !args[1].startsWith('-');
+}
+
+// Keep compound calls separate instead of charging their full weight to just one activity.
+export function classifyLeadBash(input: string, durationMs?: number): LeadBash | undefined {
   const shape = commandShape(input);
   if (!shape || /^\s*\||\|\s*$/.test(shape.text)) return;
   const statements = shellStatements(shape.text);
   const bindings = new Map<string, NonNullable<ReturnType<typeof hamVariable>> & { used: boolean }>();
-  const buckets = new Set<Coordination>();
-  let watch = true, coordination = true, piped = false, actual = 0;
+  const buckets = new Set<LeadBash | 'work'>();
+  let piped = false, focused = 0;
   for (const [i, { text, after }] of statements.entries()) {
     const tokens = shellWords(text);
     const words = tokens.map(w => w.value);
@@ -213,7 +234,6 @@ export function classifyLeadBash(input: string): Coordination | 'watch' | undefi
       if (binding) {
         if (bindings.has(binding.name)) return;
         bindings.set(binding.name, { ...binding, used: false });
-        watch = false;
         continue;
       }
     }
@@ -232,16 +252,27 @@ export function classifyLeadBash(input: string): Coordination | 'watch' | undefi
     }
     const [program, ...args] = command;
     const name = program?.split('/').pop() ?? '';
-    const kind = !piped ? simpleCoordination(command) : undefined;
-    if (kind) buckets.add(kind);
-    else if (!(piped && trimsOutput(name, args))) coordination = false;
-    if (at !== 0 || !watching(name, args, piped)) watch = false;
-    actual++;
+    if (!(piped && trimsOutput(name, args))) {
+      const simple = !piped ? simpleActivity(command) : undefined;
+      const work = buildOrTest(name, args);
+      const short = work === 'test' && focusedTest(name, args) && (durationMs ?? 0) <= 30_000;
+      if (short) focused++;
+      buckets.add(simple === 'git-check' || short ? 'acceptance'
+        : simple ?? work ?? (at === 0 && watching(name, args, piped) ? 'watch' : 'work'));
+    }
     piped = after === '|';
   }
-  if (!actual || piped || [...bindings.values()].some(binding => !binding.used)) return;
-  if (coordination && buckets.size && (!shape.heredoc || buckets.has('ham') || buckets.has('git'))) {
-    return buckets.size > 1 ? 'mixed' : [...buckets][0];
+  if (!buckets.size || piped || [...bindings.values()].some(binding => !binding.used) ||
+      shape.heredoc && !buckets.has('ham') && !buckets.has('git')) return;
+  if (focused > 1 || focused && buckets.has('skill')) {
+    // A skill read and a test are distinct activities, even when targeting one test file.
+    if (buckets.size === 1) return 'test';
+    buckets.add('test');
   }
-  if (watch && !shape.heredoc) return 'watch';
+  if (buckets.size === 1) {
+    const [only] = buckets;
+    return only === 'work' ? undefined : only;
+  }
+  if ([...buckets].every(b => b === 'ham' || b === 'git' || b === 'reports' || b === 'team')) return 'mixed';
+  return buckets.has('work') || buckets.has('build') || buckets.has('test') || focused ? 'mixed-work' : 'mixed-activity';
 }

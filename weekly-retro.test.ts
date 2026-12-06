@@ -27,11 +27,12 @@ test('weekly retro uses saved current and archived drafts and their local write 
   const now = new Date(2026, 11, 13, 15); // Sunday; the week started on December 7 locally.
   const result = weeklyRetro('', root, now);
   assert.match(result, /^# Team retrospectives since 2026-12-07/);
-  assert.match(result, /## newer\n1 runs · \$0\.20 · 39 turns\n\n### Signals\n- current draft[\s\S]*## older\n2 runs · \$0\.10 · 12 turns · cache read 51k\n\n### Signals\n- Monday draft/);
-  assert.match(result, /Total: 2 teams · 3 runs · \$0\.30$/);
+  assert.match(result, /### newer\nSaved: [^\n]+\n1 runs · \$0\.20 · 39 turns\n\n#### Signals\n- current draft[\s\S]*### older\nSaved: [^\n]+\n2 runs · \$0\.10 · 12 turns · cache read 51k\n\n#### Signals\n- Monday draft/);
+  assert.ok(result.includes(`Saved: ${new Date(2026, 11, 8, 20).toISOString()}`));
+  assert.match(result, /Worktree draft total: 2 teams · 3 runs · \$0\.30/);
   assert.doesNotMatch(result, /previous|bad|old duplicate|run detail|not part of Signals/);
-  assert.match(weeklyRetro('--since 2026-12-06', root, now), /Total: 3 teams · 12 runs · \$9\.30$/);
-  assert.match(weeklyRetro('--since 2026-12-09', root, now), /Total: 0 teams · 0 runs · \$0\.00$/);
+  assert.match(weeklyRetro('--since 2026-12-06', root, now), /Worktree draft total: 3 teams · 12 runs · \$9\.30/);
+  assert.match(weeklyRetro('--since 2026-12-09', root, now), /Worktree draft total: 0 teams · 0 runs · \$0\.00/);
   assert.throws(() => weeklyRetro('--since 2026-02-30', root, now), /Invalid date/);
   assert.throws(() => weeklyRetro('--since 2026-12-06 extra', root, now), /Usage: \/team retro/);
   assert.throws(() => weeklyRetro('--all --all', root, now), /Usage: \/team retro/);
@@ -51,14 +52,48 @@ test('weekly retro limits detail to the newest ten teams unless --all is given',
     utimesSync(file, at, at);
   }
   const limited = weeklyRetro('', root, now);
-  assert.deepEqual([...limited.matchAll(/^## team-(\d+)$/gm)].map(m => Number(m[1])), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
+  assert.deepEqual([...limited.matchAll(/^### team-(\d+)$/gm)].map(m => Number(m[1])), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
   assert.match(limited, /Showing the newest 10; 2 omitted\. Use --all/);
-  assert.match(limited, /Total: 12 teams · 12 runs · \$3\.00$/);
+  assert.match(limited, /Worktree draft total: 12 teams · 12 runs · \$3\.00/);
   const all = weeklyRetro('--all --since 2026-12-07', root, now);
   assert.equal(all, weeklyRetro('--since 2026-12-07 --all', root, now));
-  assert.equal([...all.matchAll(/^## team-/gm)].length, 12);
+  assert.equal([...all.matchAll(/^### team-/gm)].length, 12);
   assert.doesNotMatch(all, /omitted/);
-  assert.match(all, /Total: 12 teams · 12 runs · \$3\.00$/);
+  assert.match(all, /Worktree draft total: 12 teams · 12 runs · \$3\.00/);
+});
+
+test('weekly retro totals in-window member records separately by main team and role', t => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-team-weekly-main-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const now = new Date(2026, 11, 8, 12);
+  const midnight = new Date(2026, 11, 7).getTime();
+  const path = join(root, 'archive', 'legacy');
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, 'team.json'), JSON.stringify({ id: 'legacy', kind: 'main' }));
+  const draft = join(path, 'retro.md');
+  writeFileSync(draft, '# Retrospective draft\n\n1 runs · $50.00 · 2 turns\n\n## Signals\n- never a worktree draft\n');
+  utimesSync(draft, now, now);
+  const stats = join(root, 'stats');
+  mkdirSync(stats);
+  const write = (key: string, overrides: object) => writeFileSync(join(stats, `${key}.json`), JSON.stringify({
+    v: 1, team: 'current', teamKind: 'main', role: 'task', key, sessionId: key, startedAt: midnight,
+    turns: 3, cost: 1, state: 'done', ...overrides,
+  }));
+  write('first', {});
+  write('second', { state: 'running', resumed: true, cost: 0.5 });
+  write('third', { role: 'scout', cost: 0.25, startedAt: now.getTime() });
+  write('fourth', { team: 'legacy', teamKind: undefined, cost: 2 });
+  write('old', { startedAt: midnight - 1, endedAt: midnight + 1, cost: 100 });
+  write('future', { startedAt: now.getTime() + 1, cost: 100 });
+  write('lead', { role: 'orchestrator', cost: 100 });
+  write('work', { team: 'different', teamKind: 'worktree', cost: 100 });
+  const result = weeklyRetro('', root, now);
+  assert.match(result, /Worktree draft total: 0 teams · 0 runs/);
+  assert.match(result, /saved in-progress snapshots \(1\).*original start and cumulative totals/);
+  assert.match(result, /### current\n3 runs · \$1\.75 · 9 turns\n- scout: 1 runs · \$0\.25 · 3 turns\n- task: 2 runs · \$1\.50 · 6 turns/);
+  assert.match(result, /### legacy\n1 runs · \$2\.00 · 3 turns/);
+  assert.match(result, /Main-mode total: 2 teams · 4 runs · \$3\.75 · 12 turns/);
+  assert.doesNotMatch(result, /never a worktree draft|100\.00/);
 });
 
 test('weekly retro is discoverable in main and lead command completion', () => {
