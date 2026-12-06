@@ -1,0 +1,100 @@
+# 설치와 설정
+
+이 문서는 설치와 갱신, 캐시 보존 설정, 설정 파일, preset 구조와 역할 속성을 설명합니다. [README로 돌아가기](../README.md)
+
+## 설치
+
+```sh
+pi install npm:pi-subagents
+pi install git:github.com/zerodice0/pi-team
+# 선택: image 역할(Codex OAuth)
+npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
+```
+
+pi는 저장소를 `~/.pi/agent/git/github.com/zerodice0/pi-team`에 받아 두고, `pi update --extensions`로 다른 확장과 함께 최신 `main`으로 갱신합니다. pi-team만 갱신하려면 `pi update git:github.com/zerodice0/pi-team`을 실행합니다. 갱신한 뒤 실행 중인 세션은 `/reload`해야 새 코드를 쓰며, 그때까지 입력창 위에 갱신 알림 줄이 나옵니다.
+
+pi-team을 고치며 쓰는 개발 기기에서는 저장소를 직접 받아 `pi install <경로>`로 연결합니다. 이 경우에는 그 체크아웃이 그대로 실행됩니다.
+
+## 캐시 보존
+
+이 설정은 선택 사항입니다. 팀장과 구성원은 pi-team이 캐시 보존을 정하지만, 메인 세션은 셸의 `PI_CACHE_RETENTION`을 따릅니다(pi에는 이 값을 정하는 설정 키가 없습니다). 메인 세션도 5분 넘게 쉬는 일이 잦다면 셸에 지정하거나 `~/.pi/agent/teams/main.json`에 `"cacheRetention": "long"`을 넣습니다. 메인 세션은 pi의 유휴 캐시 데우기가 동작하므로 필수는 아닙니다. 셸에 두 값(`PI_CACHE_RETENTION`, `PI_SUBAGENT_CACHE_RETENTION`)이 모두 없으면, 그 호스트에서 처음 메인 세션을 시작할 때 한 번 안내합니다(기록: `~/.pi/agent/teams/notices.json`). `/team cache`는 지금 세션의 값과 출처, `main.json` 값, 새 팀장과 구성원이 받을 값, 그리고 이 세션·현재 저장소 팀장·최근 구성원 3명의 최근 캐시 쓰기 20회 가운데 1시간 캐시(`cacheWrite1h`)를 쓴 비율을 보여 줍니다. 적용 여부는 세션 기록의 이 값으로 판단합니다(macOS의 `ps eww`는 다른 프로세스의 환경을 보여 주지 않습니다).
+
+우선순위는 다음과 같습니다.
+- 메인 세션: 셸 환경 변수 → `main.json`의 `cacheRetention`·`subagentCacheRetention` → pi 기본값(5분). `main.json`에 `cacheRetention`만 있으면 메인 세션의 서브에이전트는 `short`가 됩니다. `main.json`은 메인 모드를 켰는지와 관계없이 그 호스트의 모든 메인 세션에 적용됩니다.
+- 팀장과 구성원: 셸 환경 변수 → pi-team 기본값(팀장 `long`, 구성원 `short`). `main.json` 값은 팀장과 구성원에게 넘어가지 않습니다.
+
+```sh
+# fish
+set -Ux PI_CACHE_RETENTION long
+# bash, zsh
+export PI_CACHE_RETENTION=long
+```
+
+## 설정 파일
+
+- preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 [preset 구조](#preset-구조)).
+- 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`로 만듭니다)
+- 장기 실행 알림: 같은 파일의 `"checkpoint": { "cost": 20, "compactions": 5 }`가 기본값입니다. `cost`는 양의 유한한 달러 금액, `compactions`는 양의 정수입니다. 한쪽만 적으면 다른 쪽은 기본값을 사용합니다. `"checkpoint": false`로 끄며, 잘못된 값은 경고를 표시하고 알림을 끕니다. 새로 시작하거나 재개하는 구성원 세션부터 적용합니다.
+- 별칭: `~/.pi/agent/teams/aliases.json`, 또는 `<repo>/.pi/teams/aliases.json`
+- 시작 제외 목록: `~/.pi/agent/teams/start-ignore`, 또는 `<repo>/.pi/teams/start-ignore`(gitignore 문법)
+
+## preset 구조
+
+기본 preset은 저장소의 [`presets.default.json`](../presets.default.json)에 있습니다. 파일은 세 부분으로 이루어집니다.
+
+- **`models`:** 모델 별칭입니다. 예: `"opus": "anthropic/claude-opus-5-5"`, `"sol": "openai-codex/gpt-6.2-sol"`. 새 모델이 나오면 이 줄만 바꾸면 그 별칭을 쓰는 모든 preset에 반영됩니다.
+- **`presets.base`:** 모든 역할(스킬, MCP, 프롬프트 등)을 한 번만 정의하는 추상 preset입니다. 역할의 `models`에는 실제 모델 대신 슬롯 이름(`@lead`, `@build`, `@deep`, `@scout`, `@vision`, `@write`, `@image`)을 적습니다.
+- **나머지 preset:** `extends`로 상속하고, 슬롯(`slots`)과 바뀌는 역할(`roles`)만 적습니다. 역할에 `null`을 주면 그 역할을 뺍니다. 후보는 `별칭:사고수준`(예: `opus:high`)이나 `provider/model:사고수준`으로 적습니다.
+
+| preset | 팀장(orchestrator) | 구성원 | 용도 |
+|---|---|---|---|
+| `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna → haiku), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
+| `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
+| `claude` | opus:high | task와 구현 역할 sonnet:high → opus:high, 설계·검토 opus:high, scout haiku, image 역할 없음 | Claude 계정만 쓸 때 |
+| `claude-advanced` | fable:xhigh → opus:xhigh | opus·sonnet, image 역할 없음 | Claude만 쓰면서 더 강한 팀이 필요할 때 |
+| `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), luna 정찰 | Codex 계정만 쓸 때 |
+| `codex-advanced` | astra:xhigh → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
+
+호스트 파일과 저장소 파일은 `"version": 2`를 적고, 바꿀 부분만 씁니다. `models`는 별칭 단위로, 같은 이름의 preset은 슬롯과 역할 단위로 아래 층에 합쳐집니다.
+
+```json
+{
+  "version": 2,
+  "models": { "opus": "anthropic/claude-opus-6" },
+  "presets": {
+    "claude": { "slots": { "lead": ["fable:high", "opus:high"] } },
+    "game": { "extends": "mix", "description": "Game work", "roles": { "modeler": null, "task": { "max": 5 } } }
+  }
+}
+```
+
+호스트나 저장소의 버전 2 설정에서 하위 층에 이미 있는 preset을 수정하면서, 그 preset과 상속받은 preset 어디에도 없는 구성원 역할을 추가하려면 한 줄짜리 `description`을 써야 합니다. 설명이 없으면 그 역할만 제외하고 나머지 변경 사항은 그대로 적용합니다. 새 이름으로 만든 preset이나 `"replace": true`로 통째로 대체한 preset은 설명이 없는 역할도 유지합니다. 기존 역할의 모델이나 스킬만 바꿀 때도 설명을 다시 쓸 필요가 없습니다. 제외된 역할의 파일 경로, preset 이름과 역할 이름은 `/team preset show`에 나옵니다. `/team start`, `/team delegate`, `/team preset use`도 해당 preset을 쓰면 경고를 표시합니다. 메인 모드에서는 같은 경고를 세션당 한 번 표시합니다. 제외된 역할에 위임을 요청하면, 메인 모드는 요청을 거부하고 해당 파일에 역할 설명을 추가하거나 역할을 삭제하라고 안내합니다.
+
+`version`이 없는 예전 형식(`{ "<preset>": { "<role>": {...} } }`)도 읽지만, 그 preset은 같은 이름의 기본 preset을 통째로 대체합니다. 그래서 별칭 변경이 반영되지 않습니다. 잘못된 preset이 하나 있어도 그 preset만 빠지고 나머지는 동작하며, 이유는 `/team preset show`에 나옵니다.
+
+팀을 시작할 때 preset의 첫 후보에 로그인되어 있지 않은 역할이 있으면 경고합니다. 예를 들어 Claude만 로그인된 호스트에서 `mix`를 고르면 이 경고가 나오며, 이때는 `claude` preset을 쓰는 편이 맞습니다.
+
+## 역할 설정
+
+역할마다 `models`(fallback 순서, 슬롯 이름 가능) 외에 다음 속성을 쓸 수 있습니다.
+
+| 속성 | 뜻 |
+|---|---|
+| `description` | 한 줄 설명. 팀장이 역할을 고를 때 보는 목록과 agent 설명에 들어갑니다. |
+| `skills` | 팀원에게 줄 스킬 이름을 나열합니다. 스킬은 프로젝트, pi-team의 `role-skills/`, 또는 `~/.agents/skills`처럼 pi가 검색하는 위치에 있어야 합니다. 저장소의 `.pi/teams/presets.json`에서 `.omp/skills`, `.pi/skills`, `.agents/skills`에 둔 스킬을 `skills`, `optionalSkills`, `core`에 지정하면 해당 역할에만 기본으로 제시합니다. 기본·호스트 preset의 지정만으로는 다른 역할에서 저장소 스킬을 숨기지 않습니다. 저장소 preset에서 어떤 역할에도 지정하지 않은 스킬은 모든 역할에 기본으로 제시합니다. 호스트의 `~/.agents/skills` 또는 Pi 사용자 디렉터리의 `skills`를 가리키는 경로는 저장소 스킬로 보지 않습니다. 이름이 같으면 프로젝트, pi-team 역할 스킬, 호스트 스킬 순서로 선택합니다. 스킬 검색에는 pi의 `settings.json`에 등록한 스킬 경로도 포함됩니다. 상대 경로는 프로젝트 설정이면 프로젝트의 `.pi`에서, 사용자 설정이면 pi 사용자 디렉터리에서 해석합니다. |
+| `optionalSkills` | 팀원에게 줄 선택 스킬 이름을 나열합니다. `skills`와 같은 이름 형식을 쓰지만, 검색할 수 없거나 모델 호출이 비활성화된 스킬은 팀원의 목록과 `team_skills`의 기본 목록에서 뺍니다. 같은 이름을 `skills`에도 넣으면 필수 스킬로 남습니다. |
+| `core` | 핵심 스킬의 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 본문이 매 턴 실리므로 역할의 기본 작업 방식을 정하는 스킬만 넣습니다. 기본 preset에서 `animator`는 `opentoonz-native-animation`을, `modeler`는 `blender-core`와 `model-delivery-checks`를, `video-editor`는 `video-edit-process`를 핵심 스킬로 씁니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
+| `mcp` | 팀원 전용 MCP 서버 이름 목록. `blender`와 `rea`가 있습니다. |
+| `tools`, `extensions`, `readOnly`, `max`, `prompt` | 도구 목록, 팀원 전용 확장, 읽기 전용 여부, 동시 실행 상한, 추가 프롬프트 |
+
+```json
+"modeler": {
+  "models": ["@deep"],
+  "description": "3D work in its own headless Blender",
+  "core": ["blender-core", "model-delivery-checks"],
+  "skills": ["blender-hardsurface-modeling", "blender-retopology-uv", "blender-asset-qa", "reference-to-3d"],
+  "mcp": ["blender"]
+}
+```
+
+위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 핵심 스킬 외에 Blender 묶음에 포함된 나머지 스킬 27개, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`와 호스트의 `reference-to-3d`를 스킬 목록에 넣습니다.

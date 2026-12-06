@@ -109,7 +109,7 @@ test('validates transport configuration and uses only generic example hosts in t
   assert.deepEqual(decisionConfig({ bind: '::1', port: 48899, publicUrl: 'https://decisions.example.com/review/' }), { bind: '::1', port: 48899, publicUrl: 'https://decisions.example.com/review' });
   assert.deepEqual(decisionConfig({ publishCommand: ['publish', '{dir}', '{slug}'], answersUrl: 'https://reviews.example.com/{slug}/answers.json' }), { publishCommand: ['publish', '{dir}', '{slug}'], answersUrl: 'https://reviews.example.com/{slug}/answers.json' });
   for (const invalid of [null, [], { port: '47831' }, { port: 0 }, { port: 47832 }, { bind: '0.0.0.0' }, { publicURL: 'https://example.com' }, { bind: 'localhost' }, { publicUrl: 'file:///tmp/page' }, { publicUrl: 'https://user:pass@example.com/' }, { publishCommand: 'publish {dir} {slug}' }, { publishCommand: ['publish', '{slug}'], answersUrl: 'https://example.com/{slug}/answers.json' }]) assert.throws(() => decisionConfig(invalid), /decisionPages/);
-  const docs = readFileSync(new URL('./README.md', import.meta.url), 'utf8').split('## 결정 페이지\n')[1]?.split('\n## ')[0];
+  const docs = readFileSync(new URL('./docs/decision-pages.md', import.meta.url), 'utf8');
   assert.ok(docs?.includes('answers.json'));
   for (const url of docs.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)) assert.match(url[1], /^(?:127\.0\.0\.1|localhost|(?:[a-z0-9-]+\.)*example\.(?:com|org|net|test))$/);
 });
