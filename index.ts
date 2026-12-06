@@ -5,7 +5,8 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { createWriteStream, realpathSync } from 'node:fs';
+import { finished } from 'node:stream/promises';
 import { aliasHints, defaultTarget, delegate, readTargets, resolveTarget, showAliases, startNamed, type TeamTargets } from './aliases.ts';
 import { board, status, widget } from './board.ts';
 import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, setGoal, roleList, splitGoal, syncHerdrLabel } from './lifecycle.ts';
@@ -31,9 +32,11 @@ import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { listedRoleSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { directMemberCall, hasWorkflow, resolveLaunchOutput, teamRunHint, type Launch } from './subagents.ts';
-import { weeklyRetro } from './weekly-retro.ts';
+import { retroOptions, retroUsage, weeklyRetro } from './weekly-retro.ts';
+import { retroExport } from './retro-export.ts';
+import { mergeRetros, readRetroHosts, remoteRetroWindow, saveRetroJson } from './retro-hosts.ts';
 import { backfillStats, directWork, leadCheckMayRunLong, loadStats, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
-import { clipText, errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
+import { clipText, errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, root, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
 interface Registration { dispose(): void }
 interface RequiredExtensionAPI {
@@ -355,7 +358,8 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
       if (verb === 'stats') return pick(['import', 'retro']);
       if (verb === 'alias') return pick(['show']);
     }
-    if (verb === 'retro' && words.at(-1) !== '--since') return pick(['--since', '--all'].filter(flag => !words.includes(flag)));
+    if (verb === 'retro' && words.at(-1) !== '--since') return pick(['--since', '--all', '--json', '--hosts'].filter(flag =>
+      !words.includes(flag) && (!['--json', '--hosts'].includes(flag) || !words.some(word => word === '--json' || word === '--hosts'))));
     if (verb === 'close' && words.length >= 2) return pick(closeFlags.filter(f => !words.includes(f)));
     if (verb === 'preset' && words.length === 2 && ['show', 'use'].includes(words[1])) return pick(presetNames());
     if (verb === 'stats' && words.length === 2 && words[1] === 'retro') return pick(ids());
@@ -377,8 +381,45 @@ export function registerTeamReport(pi: ExtensionAPI, team: Team, markDone: () =>
       return text([path, '', saved, close].join('\n'));
     } });
 }
+export function standaloneRetro(argv: string[]) {
+  return argv.includes('--no-session') && (argv.includes('-p') || argv.includes('--print')) && /^\/team\s+retro(?:\s|$)/.test(argv.at(-1) ?? '');
+}
+async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI' | 'ui'>) {
+  const now = new Date();
+  const options = retroOptions(args, now);
+  const output = async (text: string) => {
+    if (ctx.hasUI) { ctx.ui.notify(text, 'info'); return; }
+    // Pi redirects ordinary extension stdout to stderr in print mode. This is command output,
+    // not an extension diagnostic; write it to the original descriptor and wait for it to flush.
+    const out = createWriteStream('', { fd: 1, autoClose: false });
+    const flushed = finished(out, { cleanup: true });
+    out.end(`${text}\n`);
+    await flushed;
+  };
+  if (options.mode === 'text') return output(weeklyRetro(args, root, now));
+  if (options.mode === 'json') {
+    const window = remoteRetroWindow() ?? { since: options.since, now };
+    const report = await retroExport(window.since, options.all, root, window.now);
+    return output(ctx.hasUI ? `Retro JSON: ${saveRetroJson(report)}` : JSON.stringify(report));
+  }
+  const destinations = readRetroHosts();
+  const local = await retroExport(options.since, options.all, root, now);
+  const merged = await mergeRetros(local, destinations, options.all);
+  const path = saveRetroJson(merged);
+  const failed = merged.hosts.filter(item => 'error' in item);
+  return output([`Retro JSON: ${path}`, ...failed.map(item => `${item.destination}: ${item.error}`)].join('\n'));
+}
 export default async function piTeam(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return; // The required child extension owns member mode.
+  if (standaloneRetro(process.argv.slice(2))) {
+    // A one-shot read-only export must not create a main team or prune records at startup.
+    pi.registerCommand('team', { description: 'Read recorded team activity', handler(input, ctx) {
+      const match = /^retro(?:\s+([\s\S]*))?$/.exec(input.trim());
+      if (!match) throw new Error(`Usage: ${retroUsage}`);
+      return runRetroCommand(match[1] ?? '', ctx);
+    } });
+    return;
+  }
   const mode = process.env.PI_TEAM_ROLE;
   if (mode && mode !== 'lead') throw new Error(`Unsupported PI_TEAM_ROLE: ${mode}`);
   const id = mode ? process.env.PI_TEAM_ID : undefined;
@@ -538,7 +579,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (verb === 'stats' && /^import(\s+--dry-run)?$/.test(args.trim())) return show(ctx, backfillStats(args.includes('--dry-run')));
       if (verb === 'stats' && /^retro\s+\S+$/.test(args.trim())) return show(ctx, retroReport(args.trim().split(/\s+/)[1]));
       if (verb === 'stats') return show(ctx, statsReport(loadStats(), args.trim() || undefined));
-      if (verb === 'retro') return show(ctx, weeklyRetro(args));
+      if (verb === 'retro') return await runRetroCommand(args, ctx);
       if (verb === 'decision') {
         if (!decisionCommand) return show(ctx, 'Decision page commands require a main session or team lead.');
         return decisionCommand(args, ctx);
@@ -639,7 +680,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | retro [--since <YYYY-MM-DD>] [--all] | ${decisionUsage} | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }

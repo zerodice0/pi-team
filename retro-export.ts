@@ -1,0 +1,274 @@
+import { hostname } from 'node:os';
+import { dirname, join } from 'node:path';
+import { maskSecrets } from './step.ts';
+import { reportFilesRequired, type Presets } from './presets.ts';
+import { namePattern, root, type Team } from './registry.ts';
+import { briefHeadings, directCount, loadStats, reportHeadings, reportPreset, retroSignals, sequentialReadOverlap, type RunStat } from './stats.ts';
+import { addTiming, finished, identity, participantSessions, summarizeSession, timing, type Evidence, type SessionRef, type SessionSummary, type Timing } from './retro-sessions.ts';
+import { retroInventory } from './weekly-retro.ts';
+
+export const retroSchemaVersion = 1;
+const defaultLimit = 10, allLimit = 100, signalsLimit = 20, evidenceLimit = 5;
+const capped = <T>(items: T[], limit: number) => ({ total: items.length, omitted: Math.max(0, items.length - limit), items: items.slice(0, limit) });
+const shortSignal = (s: string) => {
+  const clean = maskSecrets(s).trim();
+  return clean.length > 400 ? `${clean.slice(0, 399)}…` : clean;
+};
+const time = (ms: number) => new Date(ms).toISOString();
+const byCount = <T extends { count: number; kind: string }>(a: T, b: T) => b.count - a.count || a.kind.localeCompare(b.kind);
+const count = <K>(map: Map<K, number>, key: K) => map.set(key, (map.get(key) ?? 0) + 1);
+const numericTotals = (runs: { turns: number; cost: number; compactions?: number }[]) => {
+  const result = { ...timing(), runs: runs.length, runsWithCompactionCount: 0 };
+  for (const run of runs) {
+    addTiming(result, run);
+    if (run.compactions !== undefined) result.runsWithCompactionCount++;
+  }
+  return result;
+};
+const kindOf = (r: RunStat, kinds: Map<string, 'main' | 'worktree'>) => r.teamKind ?? kinds.get(r.team) ?? 'unknown';
+const recordId = (r: RunStat) => identity(r.team, r.sessionId);
+const valid = (r: RunStat) => namePattern.test(r.team) && typeof r.role === 'string' && typeof r.sessionId === 'string' && typeof r.key === 'string' &&
+  Number.isFinite(r.startedAt) && Number.isFinite(r.endedAt) && Number.isFinite(r.cost) && Number.isFinite(r.turns);
+// Stats written by old versions may only have the mandatory fields. Keep the records usable without
+// inventing skill observations or converting unmeasured compactions into an observed zero.
+function complete(run: RunStat): RunStat {
+  return { ...run, skills: { ...run.skills, listed: run.skills?.listed ?? [], listedChars: run.skills?.listedChars ?? 0, read: run.skills?.read ?? [] },
+    tokens: run.tokens ?? { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } };
+}
+
+function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, limit: number) {
+  const brief = { complete: 0, partial: 0, notStandard: 0, fileReference: 0, unavailable: 0, remeasured: 0,
+    missing: Object.fromEntries(briefHeadings.map(name => [name, 0])) };
+  const report = { complete: 0, incomplete: 0, silent: 0, unfinished: 0, unavailable: 0, remeasured: 0,
+    structured: 0, failed: 0, notRun: 0, unmet: 0, missing: Object.fromEntries(reportHeadings.map(name => [name, 0])) };
+  const examples: (Evidence & { kind: string; missing: string[] })[] = [];
+  for (const r of runs.filter(run => run.role !== 'orchestrator')) {
+    const id = recordId(r), s = sessions.get(id);
+    const b = s?.brief ?? r.brief, f = s?.report ?? r.report;
+    if (s?.brief) brief.remeasured++;
+    if (s?.report) report.remeasured++;
+    const bKind = b?.unchecked ? 'fileReference' : !b ? 'unavailable' : !b.missing.length ? 'complete' : b.missing.length === briefHeadings.length ? 'notStandard' : 'partial';
+    brief[bKind]++;
+    for (const section of b?.missing ?? []) if (Object.hasOwn(brief.missing, section)) brief.missing[section]++;
+    const fKind = !finished(r.state) ? 'unfinished' : !f ? 'unavailable' : !f.missing.length ? 'complete' : f.chars < 80 ? 'silent' : 'incomplete';
+    report[fKind]++;
+    if (f && fKind !== 'unfinished') {
+      for (const section of f.missing) if (Object.hasOwn(report.missing, section)) report.missing[section]++;
+      if (f.structured) {
+        report.structured++; report.failed += f.structured.failed; report.notRun += f.structured.notRun; report.unmet += f.structured.unmet;
+      }
+    }
+    if (!s) continue;
+    const point = { team: r.team, role: r.role, member: r.key, path: s.path };
+    if (s.briefLine && (bKind === 'fileReference' || b?.missing.length)) examples.push({ ...point, line: s.briefLine, kind: `brief:${bKind}`, missing: b?.missing ?? [] });
+    if (s.reportLine && fKind !== 'complete' && fKind !== 'unfinished') examples.push({ ...point, line: s.reportLine, kind: `report:${fKind}`, missing: f?.missing ?? [] });
+  }
+  return { brief, report, examples: capped(examples, limit) };
+}
+
+function skillUse(runs: RunStat[], limit: number) {
+  const rows = new Map<string, { role: string; name: string; listedRuns: number; unlistedUseRuns: number; coreRuns: number;
+    sources: Record<string, number>; reads: { full: number; partial: number; reference: number; partialReference: number; scripts: number }; fullReadRuns: number }>();
+  for (const r of runs) {
+    const { skills } = r;
+    const accesses = new Set<string>();
+    const get = (name: string) => {
+      const key = JSON.stringify([r.role, name]);
+      const current = rows.get(key) ?? { role: r.role, name, listedRuns: 0, unlistedUseRuns: 0, coreRuns: 0, sources: {},
+        reads: { full: 0, partial: 0, reference: 0, partialReference: 0, scripts: 0 }, fullReadRuns: 0 };
+      rows.set(key, current);
+      return current;
+    };
+    for (const name of new Set(skills.listed)) {
+      const row = get(name);
+      row.listedRuns++;
+      for (const source of new Set(skills.sources?.[name] ?? ['unknown'])) {
+        if (['role', 'optional', 'repository', 'instructions', 'other', 'unknown'].includes(source)) row.sources[source] = (row.sources[source] ?? 0) + 1;
+      }
+    }
+    for (const name of new Set(skills.core)) get(name).coreRuns++;
+    const fullyRead = new Set<string>();
+    for (const read of skills.read) {
+      accesses.add(read.name);
+      const kind = read.kind === 'partial' || read.partial ? 'partial' : 'full';
+      get(read.name).reads[kind]++;
+      if (kind === 'full') fullyRead.add(read.name);
+    }
+    for (const name of fullyRead) get(name).fullReadRuns++;
+    for (const doc of skills.docs ?? []) {
+      accesses.add(doc.name);
+      const reads = get(doc.name).reads;
+      reads.reference++;
+      if (doc.partial) reads.partialReference++;
+    }
+    for (const script of skills.scripts ?? []) { accesses.add(script.name); get(script.name).reads.scripts++; }
+    for (const name of accesses) if (!skills.listed.includes(name)) get(name).unlistedUseRuns++;
+  }
+  return capped([...rows.values()].sort((a, b) => b.listedRuns - a.listedRuns || b.unlistedUseRuns - a.unlistedUseRuns || a.name.localeCompare(b.name)), limit);
+}
+
+export async function retroExport(since: Date, all: boolean, dir = root, now = new Date(), host = hostname()) {
+  const start = since.getTime(), until = now.getTime();
+  const limit = all ? allLimit : defaultLimit;
+  const { drafts, kinds, folders, unreadableDirectories } = retroInventory(dir, start, until);
+  const selected = drafts.slice(0, limit);
+  const draftFor = new Map(selected.map(d => [d.team, d]));
+  const allStats = loadStats(join(dir, 'stats')).filter(valid).map(complete);
+  const runRecords = new Map<string, RunStat>();
+  for (const r of allStats) if ((runRecords.get(recordId(r))?.endedAt ?? -Infinity) < r.endedAt) runRecords.set(recordId(r), r);
+  const inWindow = [...runRecords.values()].filter(r => r.startedAt <= until && (r.startedAt >= start || r.endedAt >= start));
+  const inWindowIds = new Set(inWindow.map(recordId));
+  const teamIds = new Set([...inWindow.map(r => r.team), ...drafts.map(d => d.team)]);
+  const mainIds = new Set([...kinds].filter(([, kind]) => kind === 'main').map(([id]) => id));
+  const registeredMainTeams = mainIds.size;
+  for (const r of inWindow) if (kindOf(r, kinds) === 'main') mainIds.add(r.team);
+  const configs = new Map<string, Presets>();
+  const refs = new Map<string, SessionRef>();
+  let unreadableParticipantRecords = 0;
+  for (const [id, folder] of folders) {
+    // Scan leads of extant worktree teams even when no draft has been saved yet.
+    const draftPath = draftFor.get(id)?.path;
+    for (const path of new Set([folder.path, ...(draftPath ? [dirname(draftPath)] : [])])) {
+      const { rows, unreadable } = participantSessions(id, path);
+      unreadableParticipantRecords += unreadable;
+      for (const ref of rows) {
+        const key = identity(id, ref.member.sessionId);
+        const previous = refs.get(key)?.member;
+        if (!previous || (ref.member.at >= previous.at && (ref.member.sessionFile || !previous.sessionFile))) refs.set(key, ref);
+      }
+    }
+    if (folder.team) configs.set(id, reportPreset(folder.team, draftPath ? dirname(draftPath) : folder.path));
+  }
+
+  const sessions = new Map<string, SessionSummary>();
+  const errors = new Map<string, { kind: string; count: number; bySide: { lead: number; member: number }; examples: Evidence[] }>();
+  const toolErrorsBySide = { lead: 0, member: 0 };
+  let sessionsUnreadable = 0, malformedLines = 0, untimedEntries = 0, toolErrorCount = 0;
+  const missingSessions: { team: string; member: string; role: string; path?: string }[] = [];
+  const sessionTotals = { lead: timing(), member: timing(), sessionsWithActivity: 0, leadSessions: 0, memberSessions: 0 };
+  const windowRuns: { team: string; member: string; role: string; path: string; cost: number; turns: number; compactions: number }[] = [];
+  const activeMain = new Set<string>();
+  const observedDraftRuns = new Map<string, RunStat[]>();
+  const evidenceWithoutSessions = new Map(inWindow.map(r => [recordId(r), r]));
+  for (const [key, ref] of refs) {
+    const p = ref.member, saved = runRecords.get(key), folder = folders.get(ref.team);
+    const side = p.role === 'orchestrator' ? 'lead' : 'member';
+    const draft = draftFor.get(ref.team);
+    const team = folder?.team;
+    const role = team && configs.get(ref.team)?.[team.preset]?.[p.role];
+    const measure = draft && team && (saved?.startedAt ?? p.startedAt ?? p.at) <= draft.written
+      ? { team: { ...team, repo: team.repo || '', worktree: team.worktree || process.cwd() } satisfies Team, until: draft.written, role } : undefined;
+    if (!measure && !inWindowIds.has(key) && p.at < start) continue;
+    evidenceWithoutSessions.delete(key);
+    const summary = await summarizeSession(ref, start, until, reportFilesRequired(p.role, role), saved, (kind, ev) => {
+      const item = errors.get(kind) ?? { kind, count: 0, bySide: { lead: 0, member: 0 }, examples: [] };
+      item.count++; item.bySide[side]++; toolErrorCount++; toolErrorsBySide[side]++;
+      if (item.bySide[side] <= evidenceLimit) item.examples.push(ev);
+      errors.set(kind, item);
+    }, measure);
+    if (!summary) {
+      sessionsUnreadable++;
+      missingSessions.push({ team: ref.team, member: p.key, role: p.role, path: p.sessionFile });
+      continue;
+    }
+    sessions.set(key, summary);
+    malformedLines += summary.malformed;
+    untimedEntries += summary.malformedTimes;
+    if (summary.active) {
+      sessionTotals.sessionsWithActivity++;
+      if (side === 'lead') sessionTotals.leadSessions++;
+      else sessionTotals.memberSessions++;
+      addTiming(sessionTotals[side], summary.totals);
+      if (summary.totals.turns || summary.totals.cost || summary.totals.compactions) windowRuns.push({ team: ref.team, member: p.key, role: p.role, path: summary.path, ...summary.totals });
+      if (mainIds.has(ref.team)) activeMain.add(ref.team);
+    }
+    if (summary.measured && draft) {
+      const r = summary.measured;
+      r.startedAt = saved?.startedAt ?? r.startedAt;
+      r.endedAt = Math.min(saved?.endedAt ?? r.endedAt, draft.written);
+      if (saved) {
+        const notices = saved.checkpoints?.filter(n => n.at <= draft.written);
+        if (notices?.length) r.checkpoints = notices;
+        // Prompt/skill metadata from live tracking can be more complete than what the session persisted.
+        if (saved.endedAt <= draft.written) {
+          if (!r.skills.listed.length) r.skills = saved.skills;
+          r.skills.sources = saved.skills.sources ?? r.skills.sources;
+          r.brief ??= saved.brief;
+          r.report ??= saved.report;
+        }
+      }
+      const items = observedDraftRuns.get(ref.team) ?? [];
+      items.push(r);
+      observedDraftRuns.set(ref.team, items);
+    }
+  }
+
+  const draftDetails = selected.map(draft => {
+    const measured = observedDraftRuns.get(draft.team) ?? [];
+    const observed = new Set(measured.map(recordId));
+    const savedOnly = [...runRecords.values()].filter(r => r.team === draft.team && r.endedAt <= draft.written && !observed.has(recordId(r)));
+    const inputs = [...measured, ...savedOnly];
+    const peers = [...runRecords.values()].filter(r => r.team !== draft.team && r.endedAt <= draft.written);
+    const signalLines = draft.signals.split(/\r?\n/).map(line => line.replace(/^\s*[-*]\s+/, '').trim()).filter(line => line && line !== 'Nothing stands out.');
+    return { team: draft.team, path: draft.path, savedAt: time(draft.written), saved: { runs: draft.runs, turns: draft.turns, cost: draft.cents / 100,
+      signals: capped(signalLines.map(shortSignal), signalsLimit) }, current: {
+      ...numericTotals(inputs), measuredSessions: measured.length, savedStatsFallback: savedOnly.length,
+      directLeadCalls: inputs.filter(r => r.role === 'orchestrator').reduce((n, r) => n + directCount(r), 0),
+      signals: capped(retroSignals(draft.team, inputs, peers, dir).map(shortSignal), signalsLimit),
+    } };
+  });
+
+  const mainMembers = inWindow.filter(r => kindOf(r, kinds) === 'main' && r.role !== 'orchestrator');
+  const mainStarted = mainMembers.filter(r => r.startedAt >= start);
+  const runMainIds = new Set(mainMembers.map(r => r.team));
+  for (const id of runMainIds) activeMain.add(id);
+  const runRow = (r: RunStat) => ({ team: r.team, member: r.key, role: r.role, mode: kindOf(r, kinds), path: sessions.get(recordId(r))?.path,
+    startedAt: time(r.startedAt), endedAt: time(r.endedAt), cost: r.cost, turns: r.turns, compactions: r.compactions, state: r.state });
+  const roles = new Map<string, RunStat[]>();
+  for (const r of inWindow) {
+    const group = roles.get(r.role) ?? [];
+    group.push(r);
+    roles.set(r.role, group);
+  }
+  const checkpoints = inWindow.flatMap(r => (r.checkpoints ?? []).filter(n => n.at >= start && n.at <= until)
+    .map(n => ({ team: r.team, member: r.key, role: r.role, path: sessions.get(recordId(r))?.path, ...n, at: time(n.at) })))
+    .sort((a, b) => b.cost - a.cost || a.at.localeCompare(b.at));
+  const overlap = [];
+  let overlaps = 0;
+  const overlapGroups = new Map<string, RunStat[]>();
+  for (const r of inWindow) {
+    if (!r.readPaths?.length) continue;
+    const id = `${r.team}/${r.role}`;
+    const group = overlapGroups.get(id) ?? [];
+    group.push(r);
+    overlapGroups.set(id, group);
+  }
+  for (const group of overlapGroups.values()) for (const { first, next, shared, smaller } of sequentialReadOverlap(group)) {
+    overlaps++;
+    if (overlap.length < limit) overlap.push({ team: first.team, role: first.role, first: first.key, next: next.key, shared, smaller,
+      firstPath: sessions.get(recordId(first))?.path, nextPath: sessions.get(recordId(next))?.path });
+  }
+  const kindsWithSamples = [...errors.values()].sort(byCount).map(({ kind, count, bySide, examples }) => ({ kind, count, bySide,
+    examples: { total: count, omitted: count - examples.length, items: examples } }));
+
+  return { schemaVersion: retroSchemaVersion, host, window: { since: since.toISOString(), until: now.toISOString(),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    bases: { drafts: 'retro.md mtime; current signals measured through draft save time',
+      runs: 'latest whole-run stat snapshots whose lifetime overlaps window, including usage outside either boundary; main also shows starts only',
+      sessions: 'timestamped JSONL entries in window, including responses from runs started earlier' } },
+    coverage: { registeredMainTeams, knownMainTeams: mainIds.size, teamsWithRunsOrDrafts: teamIds.size, sessionsRead: sessions.size,
+      unreadableDirectories, unreadableParticipantRecords, sessionsUnreadable, malformedLines, untimedEntries,
+      missingSessions: capped(missingSessions, limit), runStatsWithoutSessionRef: evidenceWithoutSessions.size },
+    worktreeDrafts: { total: drafts.length, omitted: drafts.length - draftDetails.length, items: draftDetails,
+      savedTotals: { runs: drafts.reduce((n, d) => n + d.runs, 0), cost: drafts.reduce((n, d) => n + d.cents, 0) / 100 } },
+    mainActivity: { memberStatsOnly: true, activeTeams: activeMain.size, teamsWithRuns: runMainIds.size,
+      inProgress: mainMembers.filter(r => !finished(r.state)).length, startedInWindow: numericTotals(mainStarted),
+      overlappingWindow: numericTotals(mainMembers), teams: capped([...runMainIds].sort().map(team => ({ team, ...numericTotals(mainMembers.filter(r => r.team === team)) })), limit) },
+    runTotals: numericTotals(inWindow), roleTotals: capped([...roles].map(([role, runs]) => ({ role, ...numericTotals(runs) })).sort((a, b) => b.cost - a.cost || a.role.localeCompare(b.role)), limit),
+    sessionTotals, expensiveRuns: capped([...inWindow].sort((a, b) => b.cost - a.cost || a.startedAt - b.startedAt).map(runRow), limit),
+    expensiveSessionWindows: capped(windowRuns.sort((a, b) => b.cost - a.cost || b.turns - a.turns), limit),
+    checkpointNotices: capped(checkpoints, limit), toolErrors: { count: toolErrorCount, bySide: toolErrorsBySide, kinds: capped(kindsWithSamples, limit) },
+    checks: checks(inWindow, sessions, limit), skillUse: skillUse(inWindow, limit),
+    sequentialReadOverlap: { total: overlaps, omitted: overlaps - overlap.length, items: overlap } };
+}
+export type RetroExport = Awaited<ReturnType<typeof retroExport>>;

@@ -687,7 +687,7 @@ export function statsReport(stats: RunStat[], only?: string) {
 
 // Rebuild records from the session files of current and archived teams, for runs that finished
 // before pi-team recorded them itself. Existing records are left alone.
-function reportPreset(team: Team, dir: string): Presets {
+export function reportPreset(team: Team, dir: string): Presets {
   try {
     const captured = readJson<Presets>(join(dir, 'preset.json'));
     if (captured) return captured;
@@ -695,19 +695,15 @@ function reportPreset(team: Team, dir: string): Presets {
     return cwd ? presetCatalog(cwd).presets : {};
   } catch { return {}; }
 }
-function fromSession(team: Team, p: Participant, filesRequired: boolean, role?: Role): RunStat | undefined {
-  if (!p.sessionFile || !existsSync(p.sessionFile)) return;
+export function sessionRunMeasurement(team: Team, p: Participant, role?: Role) {
   const stat: RunStat = { v: 1, team: team.id, teamKind: team.kind ?? 'worktree', preset: team.preset, repo: basename(team.repo), role: p.role, key: p.key, sessionId: p.sessionId,
     startedAt: p.startedAt ?? p.at, endedAt: p.at, state: p.state, resumed: false, models: [], turns: 0,
     tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, cost: 0, maxContext: 0, skills: { listed: [], listedChars: 0, read: [] } };
   let listed: { name: string; dir: string }[] = [];
-  const calls = new Map<string, ToolSample>();
-  for (const line of readFileSync(p.sessionFile, 'utf8').split('\n')) {
-    if (!line) continue;
-    let e: any;
-    try { e = JSON.parse(line); } catch { continue; }
+  const calls = new Map<string, ToolSample & { tool: string; args: unknown }>();
+  const observe = (e: any) => {
     if (e.type === 'compaction') stat.compactions = (stat.compactions ?? 0) + 1;
-    if (e.type !== 'message') continue;
+    if (e.type !== 'message' || !e.message) return;
     const m = e.message;
     if (m.role === 'system') {
       const prompt = typeof m.content === 'string' && m.content ? m.content : Object.values(m.sections ?? {}).join('\n');
@@ -724,25 +720,41 @@ function fromSession(team: Team, p: Participant, filesRequired: boolean, role?: 
       const model = `${m.provider}/${m.model}`;
       if (m.provider !== 'team' && !stat.models.includes(model)) stat.models.push(model);
       for (const c of m.content ?? []) {
-        if (c.type !== 'toolCall') continue;
-        // The historical tool call has no reliable execution duration. Don't assume a test was quick.
-        countTool(stat, c.name, c.arguments, Infinity);
+        if (c.type !== 'toolCall' || typeof c.name !== 'string') continue;
+        const timed = leadCheckMayRunLong(c.name, c.arguments) && p.role === 'orchestrator';
+        if (!timed) countTool(stat, c.name, c.arguments, Infinity);
         const access = toolAccess(c.name, c.arguments, listed);
         const readPath = scoutReadPath(stat, c.name, c.arguments, access, team.worktree, team.worktree);
-        if (readPath || hasAccess(access)) calls.set(c.id, { access, turn: stat.turns, readPath });
+        if (timed || readPath || hasAccess(access)) calls.set(c.id, { access, turn: stat.turns, readPath, tool: c.name, args: c.arguments });
       }
     } else if (m.role === 'toolResult') {
       const entry = calls.get(m.toolCallId);
       calls.delete(m.toolCallId);
       if (entry) {
+        if (p.role === 'orchestrator' && leadCheckMayRunLong(entry.tool, entry.args)) countTool(stat, entry.tool, entry.args, m.durationMs ?? Infinity);
         recordReadPath(stat, entry.readPath, m.isError === true);
         if (hasAccess(entry.access)) recordAccess(stat, entry.access, entry.turn, textOf(m), m.isError === true);
       }
     }
+  };
+  const finish = (filesRequired: boolean, result = p.error ? undefined : p.result) => {
+    // A timed check without a result cannot be assumed to have been short.
+    for (const entry of calls.values()) if (p.role === 'orchestrator' && leadCheckMayRunLong(entry.tool, entry.args)) countTool(stat, entry.tool, entry.args, Infinity);
+    if (stat.resumed && !stat.task && !isRevivalNotice(p.task)) stat.task = p.task;
+    if (p.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(result, stat.skills.listed, filesRequired);
+    return stat.turns ? stat : undefined;
+  };
+  return { observe, finish };
+}
+function fromSession(team: Team, p: Participant, filesRequired: boolean, role?: Role): RunStat | undefined {
+  if (!p.sessionFile || !existsSync(p.sessionFile)) return;
+  const measurement = sessionRunMeasurement(team, p, role);
+  for (const line of readFileSync(p.sessionFile, 'utf8').split('\n')) {
+    let entry: unknown;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry) measurement.observe(entry);
   }
-  if (stat.resumed && !stat.task && !isRevivalNotice(p.task)) stat.task = p.task;
-  if (p.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed, filesRequired);
-  return stat.turns ? stat : undefined;
+  return measurement.finish(filesRequired);
 }
 export function backfillStats(dry = false) {
   const out: string[] = [];
@@ -817,15 +829,28 @@ export function memberRunSignals(runs: RunStat[]) {
   return notes;
 }
 
+function reportForSignals(teamId: string, runs: RunStat[], teamsDir: string) {
+  // Old records required five sections. Optional file/artifact gaps need not be counted again.
+  const presets = runs.some(r => r.report?.missing.some(m => m === 'Changed files' || m === 'Artifacts')) ? knownReportPreset(teamId, teamsDir) : {};
+  return (r: RunStat) => r.report && (reportFilesRequired(r.role, presets[r.preset]?.[r.role]) ? r.report : {
+    ...r.report, missing: r.report.missing.filter(m => m !== 'Changed files' && m !== 'Artifacts'),
+  });
+}
+export function* sequentialReadOverlap(runs: RunStat[]) {
+  const sized = runs.filter(r => r.role !== 'orchestrator' && ended(r.state) && !isRevivalNotice(r.task) && (!r.resumed || r.brief))
+    .map(run => ({ run, reads: new Set(run.readPaths) })).filter(r => r.reads.size).sort((a, b) => a.run.startedAt - b.run.startedAt);
+  for (const [i, a] of sized.entries()) for (let j = i + 1; j < sized.length; j++) {
+    const b = sized[j];
+    if (a.run.team !== b.run.team || a.run.role !== b.run.role || b.run.startedAt < a.run.endedAt) continue;
+    const smaller = Math.min(a.reads.size, b.reads.size);
+    const shared = [...a.reads].filter(path => b.reads.has(path)).length;
+    if (shared / smaller >= 0.5) yield { first: a.run, next: b.run, shared, smaller };
+  }
+}
 export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
   const runs = all.filter(s => s.team === teamId && !legacyMainLead(s));
   if (!runs.length) return { text: `No run records for team ${teamId}.`, hasSignals: false };
-  // Old records required five sections. Optional file/artifact gaps need not be counted again.
-  const presets = runs.some(r => r.report?.missing.some(m => m === 'Changed files' || m === 'Artifacts')) ? knownReportPreset(teamId, teamsDir) : {};
-  const reportOf = (r: RunStat) => r.report && (reportFilesRequired(r.role, presets[r.preset]?.[r.role]) ? r.report : {
-    ...r.report, missing: r.report.missing.filter(m => m !== 'Changed files' && m !== 'Artifacts'),
-  });
-  const others = all.filter(s => s.team !== teamId);
+  const reportOf = reportForSignals(teamId, runs, teamsDir);
   const total = runs.reduce((n, r) => n + r.cost, 0);
   const lines = [`# Retrospective draft: ${teamId}`, '',
     `${runs.length} runs · $${total.toFixed(2)} · ${runs.reduce((n, r) => n + r.turns, 0)} turns · cache read ${k(runs.reduce((n, r) => n + r.tokens.cacheRead, 0))}`, '', '## Runs'];
@@ -863,28 +888,22 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
     ].filter(Boolean);
     lines.push(`- ${r.key} (${r.role}, ${r.state}${r.resumed ? ', resumed' : ''}): ${r.turns} turns, max context ${k(r.maxContext)}, $${r.cost.toFixed(2)}; skills read ${read.join(', ') || 'none'}${r.skills.docs?.length ? ` and ${new Set(r.skills.docs.filter(d => !d.partial).map(d => `${d.name}/${d.file}`)).size} of their documents` : ''}${scripts ? `; scripts run: ${scripts}` : ''}${unused ? `; ${unused} listed never used` : ''}${flags.length ? `; ${flags.join('; ')}` : ''}`);
   }
+  const notes = retroSignals(teamId, runs, all.filter(r => r.team !== teamId), teamsDir);
+  const hasSignals = notes.length > 0;
+  lines.push('', '## Signals', ...(hasSignals ? notes.map(n => `- ${n}`) : ['- Nothing stands out.']));
+  return { text: lines.join('\n'), hasSignals };
+}
+export function retroSignals(teamId: string, runs: RunStat[], others: RunStat[], teamsDir = root) {
+  const reportOf = reportForSignals(teamId, runs, teamsDir);
   const notes = memberRunSignals(runs);
   const roles = [...new Set(runs.map(r => r.role))];
   for (const role of roles) {
     const mine = runs.filter(r => r.role === role);
     const past = others.filter(r => r.role === role);
-    // A reopened original session retains its launch brief; a separate revival record has none.
-    const fresh = mine.filter(r => !isRevivalNotice(r.task) && (!r.resumed || r.brief));
-    if (role === 'orchestrator') {
-      if (mine.length > 1) notes.push(`The lead used ${mine.length} sessions in this team.`);
-    } else {
-      // Members of one role often run side by side on different work (two devices, two worktrees), and
-      // a run that is still going cannot be resumed. Flag a fresh launch only when it started after an
-      // earlier fresh run of the role had ended and the two read at least half of the smaller run's
-      // distinct paths in common; runs recorded without read paths give no signal.
-      const sized = fresh.map(r => ({ key: r.key, startedAt: r.startedAt, endedAt: r.endedAt, reads: new Set(r.readPaths) }))
-        .filter(r => r.reads.size).sort((x, y) => x.startedAt - y.startedAt);
-      for (const [i, a] of sized.entries()) for (const b of sized.slice(i + 1)) {
-        if (b.startedAt < a.endedAt) continue;
-        const shared = [...a.reads].filter(path => b.reads.has(path)).length;
-        const smaller = Math.min(a.reads.size, b.reads.size);
-        if (shared / smaller >= 0.5) notes.push(`${role} runs ${a.key} and ${b.key} overlapped on ${shared} of ${smaller} distinct read paths in the smaller set (threshold ≥50%), the second starting after the first ended: check whether resuming one would have avoided rereading.`);
-      }
+    if (role === 'orchestrator' && mine.length > 1) notes.push(`The lead used ${mine.length} sessions in this team.`);
+    // Concurrent runs or runs without recorded paths do not give this signal.
+    for (const { first, next, shared, smaller } of sequentialReadOverlap(mine)) {
+      notes.push(`${role} runs ${first.key} and ${next.key} overlapped on ${shared} of ${smaller} distinct read paths in the smaller set (threshold ≥50%), the second starting after the first ended: check whether resuming one would have avoided rereading.`);
     }
     if (past.length >= 3) {
       const ratio = avg(mine.map(r => r.cost)) / Math.max(1e-9, avg(past.map(r => r.cost)));
@@ -923,9 +942,7 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
   }
   const extra = runs.flatMap(r => (r.skills.extra ?? []).map(n => `${n} (${r.role})`));
   if (extra.length) notes.push(`Members read or ran scripts from skills their role does not list: ${[...new Set(extra)].join(', ')}.`);
-  const hasSignals = notes.length > 0;
-  lines.push('', '## Signals', ...(hasSignals ? notes.map(n => `- ${n}`) : ['- Nothing stands out.']));
-  return { text: lines.join('\n'), hasSignals };
+  return notes;
 }
 export function retroReport(teamId: string, all = loadStats(), teamsDir = root) {
   return retroDraft(teamId, all, teamsDir).text;

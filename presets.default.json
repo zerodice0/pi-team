@@ -24,6 +24,9 @@
           "models": [
             "@build"
           ],
+          "skills": [
+            "team-retro-review"
+          ],
           "max": 3
         },
         "scout": {
@@ -286,7 +289,8 @@
           ],
           "description": "Technical documents, reports and READMEs in Korean or English",
           "skills": [
-            "fluent-korean"
+            "fluent-korean",
+            "team-retro-review"
           ]
         },
         "reverse-engineer": {

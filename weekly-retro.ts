@@ -5,14 +5,16 @@ import { loadStats, memberRunSignals, type RunStat } from './stats.ts';
 
 const localDate = (date: Date) => [String(date.getFullYear()).padStart(4, '0'), date.getMonth() + 1, date.getDate()]
   .map(part => String(part).padStart(2, '0')).join('-');
-const usage = 'Usage: /team retro [--since <YYYY-MM-DD>] [--all]';
+export const retroUsage = '/team retro [--since <YYYY-MM-DD>] [--all] [--json | --hosts]';
+const usage = `Usage: ${retroUsage}`;
 const defaultLimit = 10;
 
-function options(args: string, now: Date) {
+export function retroOptions(args: string, now: Date) {
   const words = args.trim().split(/\s+/).filter(Boolean);
-  let all = false, since: Date | undefined;
+  let all = false, since: Date | undefined, mode: 'text' | 'json' | 'hosts' = 'text';
   for (let i = 0; i < words.length; i++) {
     if (words[i] === '--all' && !all) all = true;
+    else if ((words[i] === '--json' || words[i] === '--hosts') && mode === 'text') mode = words[i] === '--json' ? 'json' : 'hosts';
     else if (words[i] === '--since' && !since) {
       const day = words[++i];
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? '')) throw new Error(usage);
@@ -25,10 +27,10 @@ function options(args: string, now: Date) {
     since.setHours(0, 0, 0, 0);
     since.setDate(since.getDate() - (since.getDay() + 6) % 7);
   }
-  return { since, all };
+  return { since, day: localDate(since), all, mode };
 }
 
-interface Draft { team: string; written: number; runs: number; cents: number; header: string; signals: string }
+interface Draft { team: string; path: string; written: number; runs: number; cents: number; turns: number; header: string; signals: string }
 function readingDraft(team: string, dir: string, since: number, until: number): Draft | undefined {
   const path = join(dir, team, 'retro.md');
   try {
@@ -37,12 +39,12 @@ function readingDraft(team: string, dir: string, since: number, until: number): 
     const lines = readFileSync(path, 'utf8').split(/\r?\n/);
     const header = lines.find(line => line.trim() && !line.startsWith('#'));
     if (!header) return;
-    const counts = /^(\d+) runs · \$(\d+)\.(\d{2}) · \d+ turns(?: · |$)/.exec(header);
+    const counts = /^(\d+) runs · \$(\d+)\.(\d{2}) · (\d+) turns(?: · |$)/.exec(header);
     const start = lines.findIndex(line => /^## Signals\s*$/.test(line));
     if (!counts || start < 0) return;
     const rest = lines.slice(start + 1);
     const next = rest.findIndex(line => /^#{1,2}\s/.test(line));
-    return { team, written: stat.mtimeMs, runs: Number(counts[1]), cents: Number(counts[2]) * 100 + Number(counts[3]), header,
+    return { team, path, written: stat.mtimeMs, runs: Number(counts[1]), cents: Number(counts[2]) * 100 + Number(counts[3]), turns: Number(counts[4]), header,
       signals: rest.slice(0, next < 0 ? undefined : next).join('\n').trim() };
   } catch { /* a draft can disappear as a team is archived */ }
 }
@@ -78,11 +80,11 @@ function mainActivity(dir: string, since: number, until: number, kinds: Map<stri
     `Main-mode total: ${teams.size} teams · ${format(total)}`];
 }
 
-export function weeklyRetro(args: string, dir = root, now = new Date()): string {
-  const { since, all } = options(args, now);
+export function retroInventory(dir: string, since: number, until: number) {
   const drafts = new Map<string, Draft>();
   const kinds = new Map<string, 'main' | 'worktree'>();
-  const until = now.getTime();
+  const folders = new Map<string, { path: string; team?: Team }>();
+  let unreadableDirectories = 0;
   // Visit current teams first so an archive move during the scan does not omit the draft.
   for (const parent of [dir, join(dir, 'archive')]) {
     try {
@@ -91,20 +93,33 @@ export function weeklyRetro(args: string, dir = root, now = new Date()): string 
         // Older run records lack a mode; use the current or archived team record, not the ID shape.
         try {
           const team = readJson<Team>(join(parent, entry.name, 'team.json'));
-          if (team?.id === entry.name && !kinds.has(entry.name)) kinds.set(entry.name, team.kind ?? 'worktree');
+          if (team?.id === entry.name && !kinds.has(entry.name)) {
+            kinds.set(entry.name, team.kind ?? 'worktree');
+            folders.set(entry.name, { path: join(parent, entry.name), team });
+          }
           if (team?.kind === 'main' || kinds.get(entry.name) === 'main') continue;
         } catch { /* the draft is still readable without a registry record */ }
-        const draft = readingDraft(entry.name, parent, since.getTime(), until);
-        if (draft && (drafts.get(entry.name)?.written ?? -Infinity) < draft.written) drafts.set(entry.name, draft);
+        const draft = readingDraft(entry.name, parent, since, until);
+        if (draft && (drafts.get(entry.name)?.written ?? -Infinity) < draft.written) {
+          drafts.set(entry.name, draft);
+          if (!folders.has(entry.name)) folders.set(entry.name, { path: join(parent, entry.name) });
+        }
       }
-    } catch { /* the team or archive directory may not exist yet */ }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unreadableDirectories++; }
   }
-  const newest = [...drafts.values()].sort((a, b) => b.written - a.written || a.team.localeCompare(b.team));
+  return { drafts: [...drafts.values()].sort((a, b) => b.written - a.written || a.team.localeCompare(b.team)), kinds, folders, unreadableDirectories };
+}
+
+export function weeklyRetro(args: string, dir = root, now = new Date()): string {
+  const { since, all, day, mode } = retroOptions(args, now);
+  if (mode !== 'text') throw new Error(usage);
+  const until = now.getTime();
+  const { drafts: newest, kinds } = retroInventory(dir, since.getTime(), until);
   const runs = newest.reduce((sum, draft) => sum + draft.runs, 0);
   const cost = newest.reduce((sum, draft) => sum + draft.cents, 0) / 100;
   const shown = all ? newest : newest.slice(0, defaultLimit);
   const omitted = newest.length - shown.length;
-  return [`# Team retrospectives since ${localDate(since)}`, '## Saved worktree drafts',
+  return [`# Team retrospectives since ${day}`, '## Saved worktree drafts',
     ...shown.map(draft => `### ${draft.team}\nSaved: ${new Date(draft.written).toISOString()}\n${draft.header}\n\n#### Signals\n${draft.signals}`),
     ...(omitted ? [`Showing the newest ${shown.length}; ${omitted} omitted. Use --all to show every matching draft.`] : []),
     `Worktree draft total: ${newest.length} teams · ${runs} runs · $${cost.toFixed(2)}`,

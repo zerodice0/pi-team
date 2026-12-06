@@ -171,7 +171,7 @@ export function writeJson(path: string, value: unknown, createParent = true) { w
 // The host's main-session settings: the main-mode preset new sessions start in, which is also the
 // preset a team start uses when none is named, and cache retention (see cache.ts).
 export const mainConfigPath = join(root, 'main.json');
-export interface MainConfig { preset?: string; cacheRetention?: string; subagentCacheRetention?: string }
+export interface MainConfig { preset?: string; cacheRetention?: string; subagentCacheRetention?: string; retroHosts?: string[] }
 export const hostPreset = () => readJson<MainConfig>(mainConfigPath)?.preset || undefined;
 // Change only the preset, keeping the cache settings kept in the same file.
 export function setHostPreset(preset: string | undefined) {

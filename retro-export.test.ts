@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { standaloneRetro } from './index.ts';
+import { presetCatalog, roleAgent } from './presets.ts';
+import { retroExport } from './retro-export.ts';
+import { mergeRetros, readRetroHosts, remoteRetroWindow, saveRetroJson, validateRetroHosts } from './retro-hosts.ts';
+import { roleSkillCatalog } from './skills.ts';
+import { retroOptions } from './weekly-retro.ts';
+
+const since = new Date('2026-12-05T00:00:00Z');
+const at = (hour: number) => +since + hour * 3_600_000;
+const now = new Date(at(12));
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'pi-team-retro-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (relative: string, value: unknown) => {
+    const path = join(root, relative);
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+    return path;
+  };
+  const draft = (id: string, signals: string[], hour = 3) => {
+    const path = write(`archive/${id}/retro.md`, `# Retrospective draft\n\n1 runs · $9.00 · 12 turns\n\n## Signals\n${signals.map(s => `- ${s}`).join('\n')}\n`);
+    utimesSync(path, at(hour) / 1000, at(hour) / 1000);
+  };
+  const exportJson = (all = false) => retroExport(since, all, root, now, 'test-host');
+  return { root, write, draft, exportJson };
+}
+const entry = (hour: number, message: object) => ({ type: 'message', timestamp: new Date(at(hour)).toISOString(), message });
+const user = (hour: number, content: string) => entry(hour, { role: 'user', content });
+const turn = (hour: number, cost: number, stopReason = 'stop') => entry(hour, { role: 'assistant', content: [{ type: 'text', text: 'Finished.' }], stopReason, usage: { cost: { total: cost } } });
+const error = (hour: number, toolName: string, content: string) => entry(hour, { role: 'toolResult', toolName, isError: true, content });
+const compact = (hour: number) => ({ type: 'compaction', timestamp: new Date(at(hour)).toISOString() });
+const jsonl = (rows: object[]) => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+
+test('retro joins saved drafts, current measurements, run snapshots and local session evidence without sharing raw messages', async t => {
+  const { write, draft, exportJson } = fixture(t);
+  draft('work', ['Old signal.']);
+  write('archive/work/team.json', { id: 'work', kind: 'worktree', preset: 'mix', repo: '/test/repo', worktree: '/test/repo' });
+  write('main/team.json', { id: 'main', kind: 'main', preset: 'mix' });
+  const leadPath = write('lead.jsonl', jsonl([turn(-1, 50), turn(1, 1), error(2, 'team_send', 'Invalid replyTo; PRIVATE MESSAGE'), turn(4, 2)]));
+  write('archive/work/lead.json', { sessionId: 'lead', key: 'lead', role: 'orchestrator', startedAt: at(-1), at: at(5), state: 'done', sessionFile: leadPath });
+  const taskPath = write('first.jsonl', jsonl([user(-1, 'Read the brief at `/tmp/brief.md`.'), turn(1, 4), compact(1.5), error(2, 'subagent', 'Unknown team agent undefined; PRIVATE MESSAGE')]));
+  write('main/members/first.json', { sessionId: 'one', key: 'first', role: 'task', startedAt: at(-1), at: at(2), state: 'done', sessionFile: taskPath });
+  const memberPath = write('second.jsonl', jsonl([user(3, 'Goal: implement'), turn(4, 2), error(4.5, 'bash', 'PRIVATE MESSAGE')]));
+  write('main/members/second.json', { sessionId: 'two', key: 'second', role: 'task', startedAt: at(3), at: at(5), state: 'done', sessionFile: memberPath });
+  const common = { v: 1, team: 'main', teamKind: 'main', role: 'task', state: 'done', readPaths: ['src/a.ts', 'src/b.ts', 'src/c.ts'] };
+  write('stats/one.json', { ...common, sessionId: 'one', key: 'first', startedAt: at(-1), endedAt: at(2), turns: 2, cost: 7, compactions: 1,
+    checkpoints: [{ at: at(1), level: 1, mailId: 'notice', cost: 4, turns: 1, compactions: 1 }],
+    skills: { listed: ['guide'], listedChars: 0, sources: { guide: ['repository'] }, read: [{ name: 'guide', kind: 'partial', partial: true }, { name: 'guide', kind: 'full' }],
+      docs: [{ name: 'guide', kind: 'reference', partial: true }], scripts: [{ name: 'extra' }] } });
+  write('stats/two.json', { ...common, sessionId: 'two', key: 'second', startedAt: at(3), endedAt: at(5), turns: 1, cost: 2 });
+  const d = await exportJson();
+  assert.equal(d.schemaVersion, 1);
+  assert.equal(d.host, 'test-host');
+  assert.equal(d.window.since, since.toISOString());
+  assert.equal(d.window.until, now.toISOString());
+  assert.deepEqual(d.worktreeDrafts.items[0].saved.signals.items, ['Old signal.']);
+  assert.equal(d.worktreeDrafts.items[0].saved.cost, 9);
+  assert.equal(d.worktreeDrafts.items[0].current.measuredSessions, 1);
+  assert.equal(d.worktreeDrafts.items[0].current.cost, 51); // Includes before the window; excludes after the draft.
+  assert.equal(d.mainActivity.startedInWindow.cost, 2);
+  assert.equal(d.mainActivity.overlappingWindow.cost, 9);
+  assert.deepEqual(d.roleTotals.items[0], { role: 'task', turns: 3, cost: 9, compactions: 1, runs: 2, runsWithCompactionCount: 1 });
+  assert.equal(d.expensiveRuns.items[0].path, taskPath);
+  assert.deepEqual(d.sessionTotals.lead, { turns: 2, cost: 3, compactions: 0 });
+  assert.deepEqual(d.sessionTotals.member, { turns: 2, cost: 6, compactions: 1 });
+  assert.equal(d.checkpointNotices.items[0].mailId, 'notice');
+  assert.equal(d.toolErrors.count, 3);
+  assert.deepEqual(d.toolErrors.bySide, { lead: 1, member: 2 });
+  assert.deepEqual(d.toolErrors.kinds.items.find(r => r.kind === 'mail:invalid-reply')?.examples.items[0],
+    { team: 'work', role: 'orchestrator', member: 'lead', path: leadPath, line: 3 });
+  assert.equal(d.toolErrors.kinds.items.find(r => r.kind === 'delegation:unknown-agent')?.examples.items[0].line, 4);
+  assert.equal(d.checks.brief.remeasured, 2);
+  assert.equal(d.checks.report.remeasured, 2);
+  assert.deepEqual(d.skillUse.items.find(r => r.name === 'guide')?.sources, { repository: 1 });
+  assert.deepEqual(d.skillUse.items.find(r => r.name === 'guide')?.reads, { full: 1, partial: 1, reference: 1, partialReference: 1, scripts: 0 });
+  assert.equal(d.skillUse.items.find(r => r.name === 'extra')?.unlistedUseRuns, 1);
+  assert.equal(d.sequentialReadOverlap.items[0]?.shared, 3);
+  assert.doesNotMatch(JSON.stringify(d), /PRIVATE MESSAGE|Finished\.|Goal: implement/);
+});
+
+test('retro JSON caps details and signal lengths without limiting totals, including --all', async t => {
+  const { draft, exportJson } = fixture(t);
+  for (let i = 0; i < 103; i++) draft(`team-${i}`, Array.from({ length: 22 }, () => 'ordinary words '.repeat(50)));
+  const limited = (await exportJson()).worktreeDrafts;
+  assert.equal(limited.items.length, 10);
+  assert.equal(limited.omitted, 93);
+  assert.equal(limited.total, 103);
+  assert.equal(limited.savedTotals.cost, 927);
+  const all = (await exportJson(true)).worktreeDrafts;
+  assert.equal(all.items.length, 100);
+  assert.equal(all.omitted, 3);
+  assert.equal(all.items[0].saved.signals.omitted, 2);
+  assert.equal(all.items[0].saved.signals.items[0].length, 400);
+  assert.equal(retroOptions('--json --all', now).mode, 'json');
+  assert.throws(() => retroOptions('--hosts --json', now), /Usage/);
+  assert.ok(standaloneRetro(['--offline', '--no-session', '-p', '/team retro --json']));
+  assert.ok(!standaloneRetro(['-p', '/team retro --json']));
+});
+
+test('retroHosts rejects malformed config and remote boundaries', t => {
+  const { root, write } = fixture(t);
+  assert.deepEqual(readRetroHosts(join(root, 'absent.json')), []);
+  assert.throws(() => readRetroHosts(write('bad-main.json', [])), /retroHosts/);
+  assert.deepEqual(readRetroHosts(write('main.json', { retroHosts: ['review-box', 'reader@box.example', 'reader@[::1]'] })), ['review-box', 'reader@box.example', 'reader@[::1]']);
+  for (const input of [null, 'box', ['box', 'box'], ['-box'], ['a@-box'], ['foo; ls'], ['foo:2222'], ['x y'], ['x\nx'], [5], Array.from({ length: 17 }, (_, i) => `box${i}`)]) {
+    assert.throws(() => validateRetroHosts(input), /retroHosts/);
+  }
+  assert.deepEqual(remoteRetroWindow({ PI_TEAM_RETRO_SINCE_MS: `${+since}`, PI_TEAM_RETRO_UNTIL_MS: `${+now}` }), { since, now });
+  assert.throws(() => remoteRetroWindow({ PI_TEAM_RETRO_SINCE_MS: '1; ls', PI_TEAM_RETRO_UNTIL_MS: `${+now}` }), /Invalid/);
+});
+
+test('ssh on PATH receives separate arguments, isolates failures and saves a private merge', async t => {
+  const { root, write, exportJson } = fixture(t);
+  const local = await exportJson();
+  const remote = write('remote.json', { ...local, host: 'remote-host' });
+  mkdirSync(join(root, '.pi', 'agent', 'bin'), { recursive: true });
+  writeFileSync(join(root, '.pi', 'agent', 'bin', 'pi'), `#!/bin/sh
+[ -z "\${PI_SUBAGENT_CHILD+x}" ] && [ "$PWD" = /tmp ] || exit 96
+[ "$#" = 4 ] && [ "$1" = --offline ] && [ "$2" = --no-session ] && [ "$3" = -p ] && [ "$4" = '/team retro --json --all' ] || exit 97
+[ "$PI_TEAM_RETRO_SINCE_MS" = '${+since}' ] && [ "$PI_TEAM_RETRO_UNTIL_MS" = '${+now}' ] || exit 98
+exec cat "$RETRO_TEST_REMOTE"
+`, { mode: 0o700 });
+  const ssh = join(root, 'ssh');
+  writeFileSync(ssh, `#!/bin/sh
+[ "$1" = -T ] || exit 92
+while [ "$1" != -- ]; do [ "$#" -gt 1 ] || exit 93; shift; done
+shift
+[ "$#" = 2 ] || exit 94
+case "$2" in *'${+since}'*'${+now}'*'/team retro --json --all'*) ;; *) exit 95;; esac
+case "$1" in ok-box) exec /bin/sh -c "$2";; bad-box) exit 12;; wrong-box) echo '{}';; slow-box) exec sleep 5;; esac
+`, { mode: 0o700 });
+  assert.deepEqual((await mergeRetros(local, [], true)).hosts, [{ report: local }]);
+  const merged = await mergeRetros(local, ['ok-box', 'bad-box', 'wrong-box', 'slow-box'], true,
+    { timeout: 500, env: { ...process.env, HOME: root, PI_SUBAGENT_CHILD: '1', PATH: `${root}:${process.env.PATH}`, RETRO_TEST_REMOTE: remote } });
+  assert.deepEqual(merged.hosts.map(h => 'report' in h ? h.report.host : h.error),
+    ['test-host', 'remote-host', 'ssh or remote pi failed (exit 12)', 'invalid JSON, unsupported schema, or mismatched time window', 'timed out after 500 ms']);
+  const path = saveRetroJson(merged);
+  t.after(() => rmSync(join(path, '..'), { recursive: true, force: true }));
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), JSON.parse(JSON.stringify(merged)));
+});
+
+test('each built-in preset lists the bundled retro review skill for both roles in both modes', t => {
+  const { root } = fixture(t);
+  const builtIn = JSON.parse(readFileSync(new URL('./presets.default.json', import.meta.url), 'utf8')).presets;
+  const catalog = presetCatalog(root);
+  const list = roleSkillCatalog(root);
+  assert.ok(list().some(skill => skill.name === 'team-retro-review' && !skill.disableModelInvocation));
+  for (const name of Object.keys(builtIn).filter(name => !builtIn[name].abstract)) for (const role of ['task', 'tech-writer']) {
+    for (const mode of ['team', 'main'] as const) {
+      const agent = roleAgent(name, role, catalog.presets[name][role], mode, undefined, list);
+      assert.ok(agent.skills.includes('team-retro-review'), `${name}/${role}/${mode}`);
+      assert.doesNotMatch(agent.systemPrompt, /Core skill team-retro-review/);
+    }
+  }
+});
