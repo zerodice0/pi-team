@@ -28,7 +28,7 @@ after(async () => {
 const { presetCatalog } = await import('./presets.ts');
 const { registerTeamSkills } = await import('./index.ts');
 const { searchSkills, pendingSkillIndex } = await import('./skill-search.ts');
-const { resetEmbeddingState, embeddingConfigPath } = await import('./embedding.ts');
+const { resetEmbeddingState, embeddingConfigPath, embedDocuments, embedQueries, embeddingStatus } = await import('./embedding.ts');
 
 // The fake server knows a few concepts; a text's vector has a 1 in the dimension of every concept it names,
 // so "puppy" and "dog" are the same direction although they share no letters.
@@ -248,4 +248,32 @@ test('concurrent searches start one background fill', async () => {
   await fill;
   assert.equal(documentRequests(fake), 3 + 1);
   assert.match((await searchSkills(slowCatalog(), 'puppy', cache)).method, /^semantic ranking/);
+});
+
+test('while document embedding is paused the reason says so and no fill starts; a later call fills', async () => {
+  const fake = await fakeServer();
+  fake.docDelayMs = 700;
+  configure({ mode: 'on', url: fake.url, timeoutMs: 400 });
+  assert.ok(await embedQueries(['dog']));
+  // A document request that exceeds its own timeout pauses document embedding only.
+  assert.equal(await embedDocuments([{ title: 'x', text: 'dog' }], { timeoutMs: 150 }), undefined);
+  assert.ok(embeddingStatus().docRetryAt! > Date.now());
+  const cache: SkillVectors = new Map();
+  const before = documentRequests(fake);
+  const paused = await searchSkills(slowCatalog(), 'puppy', cache);
+  assert.match(paused.method, /\(document embedding is paused, it retries in \d+ s\)$/);
+  assert.doesNotMatch(paused.method, /building the skill index/);
+  assert.equal(pendingSkillIndex(cache), undefined);
+  assert.equal(documentRequests(fake), before);
+  // Once the pause is over, the next call starts the fill again.
+  resetEmbeddingState();
+  fake.docDelayMs = 0;
+  const retry = await searchSkills(slowCatalog(), 'puppy', cache);
+  assert.match(retry.method, /^semantic ranking/);
+});
+
+test('the unavailable hint points at /team setup in a main session', async () => {
+  configure({ mode: 'on', url: '', timeoutMs: 400 });
+  const result = await searchSkills(slowCatalog(), 'puppy', new Map());
+  assert.match(result.method, /no embedding server is set \(set one with \/team setup in a main session\)/);
 });

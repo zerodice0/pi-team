@@ -53,7 +53,7 @@ export function keywordMatches(catalog: Skill[], query: string): Skill[] {
 function unavailable(): string {
   const status = embeddingStatus();
   if (status.state === 'off') return 'embedding search is turned off (change it with /team setup)';
-  if (status.state === 'unset') return 'no embedding server is set (set one with /team setup)';
+  if (status.state === 'unset') return 'no embedding server is set (set one with /team setup in a main session)';
   if (status.state === 'ok' || status.state === 'unchecked') return 'the embedding server did not give usable vectors';
   return `embedding server unavailable: ${embeddingStatusLine(status)}`;
 }
@@ -86,6 +86,9 @@ export async function searchSkills(catalog: Skill[], query: string, cache: Skill
         // A server that is off or down was handled above or by its state now; otherwise the vectors only need more time.
         const state = embeddingStatus().state;
         if (state !== 'ok' && state !== 'unchecked') return keyword(unavailable());
+        // While document embedding is paused a fill would only be refused; a later call starts it again.
+        const paused = embeddingStatus().docRetryAt;
+        if (paused) return keyword(`document embedding is paused, it retries in ${Math.max(1, Math.ceil((paused - Date.now()) / 1000))} s`);
         fillInBackground(cache, model, wanted);
         return keyword('building the skill index, later searches rank by meaning');
       }

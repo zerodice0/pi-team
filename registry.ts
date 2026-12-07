@@ -187,7 +187,12 @@ function realConfigPath(path: string) {
   let current = path;
   for (let hops = 0; hops < 40; hops++) {
     if (!lstatSync(current).isSymbolicLink()) return current;
-    current = resolve(dirname(current), readlinkSync(current));
+    // A relative target is relative to the directory the link really lives in, which differs from the
+    // text form of its parent when that parent is itself a symlink and the target contains `..`.
+    const link = readlinkSync(current);
+    let parent = dirname(current);
+    try { parent = realpathSync(parent); } catch { /* keep the text form */ }
+    current = resolve(parent, link);
     if (!exists(current)) return current;
     try { return realpathSync(current); }
     catch (e) { if (errorCode(e) !== 'ENOENT') throw e; }

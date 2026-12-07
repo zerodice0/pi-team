@@ -612,7 +612,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (verb === 'retro') return await runRetroCommand(args, ctx);
       if (verb === 'setup') {
         const output = await setupVerb(ctx, { lead: !!team, presetNames: () => Object.keys(presetCatalog(configCwd).presets), decisionSetup: main?.decisionSetup });
-        if (output) show(ctx, output);
+        if (output) await printCommandOutput(ctx, output);
         return;
       }
       if (verb === 'decision') {

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, test } from 'node:test';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
@@ -91,6 +93,20 @@ test('updateMainConfig follows a chain of dangling links to the end and keeps ev
   symlinkSync(a, b);
   assert.throws(() => updateMainConfig(c => { c.preset = 'x'; }, undefined, a));
   assert.ok(lstatSync(a).isSymbolicLink() && lstatSync(b).isSymbolicLink());
+});
+
+test('updateMainConfig resolves a relative dangling target from the real directory of a symlinked parent', () => {
+  const dir = folder();
+  mkdirSync(join(dir, 'real', 'sub'), { recursive: true });
+  // dir/linked is a symlink to dir/real/sub, so `..` from inside it means dir/real, not dir.
+  symlinkSync(join(dir, 'real', 'sub'), join(dir, 'linked'));
+  const link = join(dir, 'linked', 'main.json');
+  symlinkSync('../later.json', link);
+  updateMainConfig(c => { c.preset = 'viaParent'; }, undefined, link);
+  assert.ok(lstatSync(link).isSymbolicLink());
+  assert.equal(readlinkSync(link), '../later.json');
+  assert.deepEqual(json(join(dir, 'real', 'later.json')), { preset: 'viaParent' });
+  assert.equal(existsSync(join(dir, 'later.json')), false);
 });
 
 test('updateMainConfig rejects invalid results and unreadable files without writing', () => {
@@ -416,4 +432,27 @@ test('/team completes setup in main and lead sessions', () => {
     assert.ok(teamCompletions('', lead, temp)?.some(item => item.value === 'setup'));
     assert.equal(teamCompletions('setup ', lead, temp), null);
   }
+});
+
+test('/team setup without a screen reaches the original stdout even when pi routes process.stdout to stderr', () => {
+  const home = folder();
+  const script = join(home, 'run-setup.ts');
+  // Print mode in pi sends writes to process.stdout to stderr; the command output must still go to descriptor 1.
+  writeFileSync(script, `
+    process.stdout.write = (chunk: any, ...rest: any[]) => process.stderr.write(chunk, ...rest);
+    const { default: piTeam } = await import(${JSON.stringify(pathToFileURL(fileURLToPath(new URL('./index.ts', import.meta.url))).href)});
+    let command: any;
+    const noop = () => {};
+    const base: any = { registerCommand(name: string, c: any) { if (name === 'team') command = c; }, getActiveTools: () => [], getAllTools: () => [], events: { on: () => noop, emit: noop } };
+    await piTeam(new Proxy(base, { get: (t: any, k) => k in t ? t[k] : noop }));
+    await command.handler('setup', { hasUI: false, cwd: process.cwd(), ui: { notify() { throw new Error('notify used'); } } });
+  `);
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, 'agent') };
+  delete env.PI_SUBAGENT_CHILD;
+  delete env.PI_TEAM_ROLE;
+  const run = spawnSync(process.execPath, ['--experimental-strip-types', script], { cwd: home, env, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /기본 preset: 없음/);
+  assert.match(run.stdout, /\/team setup/);
+  assert.doesNotMatch(run.stderr, /기본 preset/);
 });
