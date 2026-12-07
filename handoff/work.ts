@@ -5,6 +5,15 @@ type RecordValue = Record<string, unknown>;
 const record = (raw: unknown): RecordValue => raw !== null && typeof raw === 'object' ? raw as RecordValue : {};
 const text = (value: unknown) => typeof value === 'string' && value !== '' ? value : undefined;
 
+// The incoming extension can be a new module instance, and session_start can precede setup.
+const AUTOMATIC_TARGETS = Symbol.for('pi-team.automatic-handoff-targets');
+const shared = globalThis as { [AUTOMATIC_TARGETS]?: Map<string, string> };
+export function expectAutomaticHandoff(from: string, to: string) {
+  const targets = shared[AUTOMATIC_TARGETS] ??= new Map();
+  targets.set(to, from);
+  return () => { if (targets.get(to) === from) targets.delete(to); };
+}
+
 // This is a local estimate, not pi-subagents' private work inventory. Its switch hook still runs.
 export function trackHandoffWork(pi: ExtensionAPI) {
   const foreground = new Set<string>(), background = new Set<string>(), notices = new Set<string>();
@@ -28,9 +37,14 @@ export function trackHandoffWork(pi: ExtensionAPI) {
   pi.on('session_start', (event, ctx) => {
     current = ctx;
     changed();
-    // A manual replacement can inherit runs before the new runtime sees launch events.
-    existing = (event.reason !== undefined && event.reason !== 'startup') || ctx.sessionManager.getEntries().some(e => e.type === 'message' ||
-      (e.type === 'custom_message' && e.customType !== 'pi-handoff'));
+    const targets = shared[AUTOMATIC_TARGETS];
+    const file = event.reason === 'new' && ctx.sessionManager.getSessionFile();
+    // Only a just-approved automatic switch can start with the same estimate as a fresh session.
+    // Reopening a handoff file later does not prove that its background work has stopped.
+    const automatic = !!file && !!event.previousSessionFile && targets?.get(file) === event.previousSessionFile;
+    if (automatic) targets?.delete(file);
+    existing = !automatic && ((event.reason !== undefined && event.reason !== 'startup') ||
+      ctx.sessionManager.getEntries().some(e => e.type === 'message' || (e.type === 'custom_message' && e.customType !== 'pi-handoff')));
   });
   const off = [
     pi.events.on('task:subagent:lifecycle', raw => {

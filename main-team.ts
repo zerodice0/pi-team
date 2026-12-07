@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { MainQuestion, MainState } from './main-state.ts';
-import { exec, exists, getLead, getTeam, isLive, locked, members, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeTeam, type Participant, type Team } from './registry.ts';
+import { exec, exists, getLead, getTeam, isLive, locked, members, readJson, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeTeam, type Participant, type Team } from './registry.ts';
 
 export function mainTeamId(session: string): string {
   const hex = session.replaceAll('-', '').toLowerCase();
@@ -111,6 +111,15 @@ export function mainLeadLive(lead: Participant | undefined, session?: string) {
   } catch { return false; }
 }
 
+export type MainInboxTransfer = { token: string; pid: number; startedAt: number; processIdentity: string };
+export const mainInboxTransferPath = (team: string) => join(teamDir(team), 'inbox', '.lead-listener-transfer.json');
+export function mainInboxTransfer(team: string, lead: Participant | undefined) {
+  const row = readJson<MainInboxTransfer>(mainInboxTransferPath(team));
+  // The outgoing Pi releases or hands off this token. Never inherit it from a dead or reused PID.
+  return row?.processIdentity && lead?.pid === row.pid && lead.processIdentity === row.processIdentity &&
+    processIdentity(row.pid) === row.processIdentity ? row : undefined;
+}
+
 const RETENTION_MS = 14 * 86_400_000;
 export function canPruneMainTeam(team: Team, session: string, leadLive: boolean, leadAt: number | undefined,
   rows: readonly Pick<Participant, 'at' | 'pid' | 'state' | 'key'>[], now: number, hasMail = false) {
@@ -131,7 +140,7 @@ export function pruneMainTeams(session: string) {
         const lead = getLead(t.id);
         // A recent heartbeat from an older Pi is enough to defer deletion, not proof of ownership.
         const recentLegacyLead = lead && !lead.processIdentity && now - lead.at < 10_000 && isLive(lead);
-        const live = !!recentLegacyLead || mainLeadLive(lead, current.session);
+        const live = !!recentLegacyLead || mainLeadLive(lead, current.session) || !!mainInboxTransfer(t.id, lead);
         const rows = members(t.id);
         if (!canPruneMainTeam(current, session, live, lead?.at, rows, now)) return;
         const dir = teamDir(t.id);

@@ -6,7 +6,8 @@ import { registerManual } from './manual.ts';
 import { AttemptState, thresholdAction } from './policy.ts';
 import { loadSettings, persistSettings, saveAuto, type Settings } from './storage.ts';
 import { registerWarmer } from './warm.ts';
-import { prepareMainHandoff } from '../main.ts';
+import { expectAutomaticHandoff } from './work.ts';
+import { discardMainHandoff, prepareMainHandoff } from '../main.ts';
 import { maskSecrets } from '../step.ts';
 
 const documentType = 'pi-handoff-document-request';
@@ -31,6 +32,8 @@ export function registerAutoHandoff(pi: ExtensionAPI, refreshWork: (ctx: Extensi
   const state = new AttemptState();
   let settings: Settings = { enabled: false, threshold: 50, mainSwitch: false };
   let current: Attempt | undefined;
+  let approved: Attempt | undefined;
+  let clearTransition: (() => void) | undefined;
   let context: ExtensionContext | undefined;
   let wake: ReturnType<typeof setTimeout> | undefined;
   let idleUntil: number | undefined;
@@ -187,7 +190,14 @@ export function registerAutoHandoff(pi: ExtensionAPI, refreshWork: (ctx: Extensi
   pi.on('session_compact', () => { if (!current) { state.clear(); measure = true; } });
   pi.on('session_tree', () => { invalidate(); state.clear(); });
   pi.on('session_before_fork', invalidate);
-  pi.on('session_shutdown', () => { stopped = true; context = undefined; offTerminalInput?.(); invalidate(); });
+  pi.on('session_shutdown', event => {
+    if (event.reason === 'new' && event.targetSessionFile && approved) {
+      const to = event.targetSessionFile, from = approved.sessionFile, kind = approved.team.kind;
+      const forget = expectAutomaticHandoff(from, to);
+      clearTransition = () => { forget(); if (kind === 'main') discardMainHandoff(to, from); };
+    }
+    stopped = true; context = undefined; offTerminalInput?.(); invalidate();
+  });
   const offClaim = pi.events.on(LEAD_EVENT, (value: unknown) => {
     const probe = value as LeadClaim;
     if (probe?.version === 1 && context && process.env.PI_TEAM_ROLE === 'lead' &&
@@ -276,9 +286,11 @@ export function registerAutoHandoff(pi: ExtensionAPI, refreshWork: (ctx: Extensi
     try {
       await refreshWork(ctx);
       if (current && finalGate(current, ctx)) {
-        if (current.team.kind === 'ordinary') return;
-        current.frozen = guards.team(ctx, 'freeze')?.clear === true;
-        if (current.frozen) return;
+        if (current.team.kind !== 'ordinary') current.frozen = guards.team(ctx, 'freeze')?.clear === true;
+        if (current.team.kind === 'ordinary' || current.frozen) {
+          approved = current;
+          return;
+        }
       }
     } catch { /* A thrown hook would not veto pi's switch. */ }
     return { cancel: true };
@@ -317,6 +329,11 @@ export function registerAutoHandoff(pi: ExtensionAPI, refreshWork: (ctx: Extensi
     } catch (error) {
       if (!stopped) { if (a.frozen) guards.team(ctx, 'release'); fail(ctx, 'saving or switching failed'); }
       else console.error(`Automatic handoff could not finish (${maskSecrets(String(error))}); resume the previous session at ${a.sessionFile}.`);
+    } finally {
+      approved = undefined;
+      try { clearTransition?.(); }
+      catch (error) { console.error(`Could not release the handoff reservation: ${maskSecrets(String(error))}`); }
+      clearTransition = undefined;
     }
   } });
 

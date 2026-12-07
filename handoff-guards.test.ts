@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { registerGuards } from './handoff/guards.ts';
-import { trackHandoffWork } from './handoff/work.ts';
+import { expectAutomaticHandoff, trackHandoffWork } from './handoff/work.ts';
 import { registerHandoffStatus } from './handoff.ts';
 
 function fixture(toolNames: string[] = []) {
@@ -17,7 +17,7 @@ function fixture(toolNames: string[] = []) {
   const entries: SessionEntry[] = [];
   let draft = '', pending = false, idle = true;
   const ctx = { mode: 'tui', isIdle: () => idle, hasPendingMessages: () => pending, ui: { getEditorText: () => draft },
-    sessionManager: { getSessionId: () => 'fixture', getBranch: () => entries, getEntries: () => entries } } as unknown as ExtensionContext;
+    sessionManager: { getSessionId: () => 'fixture', getSessionFile: () => '/fixture/new.jsonl', getBranch: () => entries, getEntries: () => entries } } as unknown as ExtensionContext;
   const hook = (key: string, data: unknown = {}) => emit(hooks, key, data, ctx);
   const event = (key: string, value: unknown) => emit(events, key, value);
   const work = trackHandoffWork(pi);
@@ -76,6 +76,20 @@ test('intercom-delivered completions do not require a duplicate session notice',
   assert.equal(f.guards.clear(f.ctx)?.clear, true);
 });
 
+
+test('only the matching automatic replacement can use fresh local work tracking', () => {
+  const f = fixture(['subagents_enable']);
+  const forget = expectAutomaticHandoff('/fixture/old.jsonl', '/fixture/new.jsonl');
+  try {
+    f.hook('session_start', { reason: 'new', previousSessionFile: '/fixture/unrelated.jsonl' });
+    assert.equal(f.guards.noRun(f.ctx), false);
+    f.hook('session_start', { reason: 'new', previousSessionFile: '/fixture/old.jsonl' });
+    assert.equal(f.guards.noRun(f.ctx), true);
+    assert.equal(f.guards.clear(f.ctx)?.clear, true);
+    f.hook('session_start', { reason: 'new', previousSessionFile: '/fixture/old.jsonl' });
+    assert.equal(f.guards.noRun(f.ctx), false);
+  } finally { forget(); }
+});
 
 test('a manually replaced session with no status responder can have inherited unseen work', () => {
   const f = fixture(['subagents_enable']);

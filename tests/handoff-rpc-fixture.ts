@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { ownTeam, root, scopedTeams, teams } from '../registry.ts';
 import { status } from '../board.ts';
 import { send } from '../mailbox.ts';
+import { pruneMainTeams } from '../main-team.ts';
+import { HANDOFF_STATUS, type HandoffStatus } from '../handoff.ts';
 import { saveOutcome, savePage, writeData } from '../decision-store.ts';
 
 export default function fixture(pi: ExtensionAPI) {
@@ -23,6 +25,19 @@ export default function fixture(pi: ExtensionAPI) {
     pi.sendMessage({ customType: 'fixture-lesson', content: 'Synthetic lesson', display: false }, { triggerTurn: true });
   });
   if (scenario === 'duplicate') pi.registerCommand('handoff', { async handler() {} });
+  if (scenario === 'repeat') {
+    // An installed pi-subagents tool, but no upstream status responder.
+    pi.registerTool({ name: 'subagents_enable', label: 'Fixture subagents', description: 'Signals subagents availability.',
+      parameters: Type.Object({}), async execute() { throw new Error('Not expected to run'); } });
+    pi.registerCommand('fixture-work-status', { async handler(_args, ctx) {
+      const probe: { version: 1; sessionId: string; status?: HandoffStatus } = { version: 1, sessionId: ctx.sessionManager.getSessionId() };
+      pi.events.emit(HANDOFF_STATUS, probe);
+      trace(`work-status ${probe.status?.noRun} ${probe.status?.clear}`);
+    } });
+    pi.registerCommand('fixture-hold', { async handler(_args, ctx) {
+      pi.events.emit('subagent:async-started', { id: 'fixture-run', sessionId: ctx.sessionManager.getSessionId() });
+    } });
+  }
   const main = scenario?.startsWith('main-');
   if (main) {
     const slug = '0123456789abcdef0123456789abcdef';
@@ -47,6 +62,15 @@ export default function fixture(pi: ExtensionAPI) {
     pi.on('session_start', (e, ctx) => {
       if (e.reason === 'startup') pi.appendEntry('pi-team-main', { preset: 'claude' });
       if (e.reason === 'new') {
+        if (scenario === 'main-slow') {
+          // Advance past the former lease deadline without making the test wait a minute.
+          const now = Date.now;
+          Date.now = () => now() + 61_000;
+          setTimeout(() => { Date.now = now; }, 20).unref();
+          // Simulate pruning before claim, with no members or mail to keep the old team alive.
+          pruneMainTeams(ctx.sessionManager.getSessionId());
+          trace('pruned during delayed transfer');
+        }
         stage('during'); // Old runtime is gone; the new main listener has not started.
         setTimeout(() => {
           stage('after');

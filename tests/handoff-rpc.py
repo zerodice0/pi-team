@@ -11,12 +11,14 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLI = ROOT / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
-CASES = ('settled', 'midrun', 'running', 'supervisor', 'notice', 'fallback', 'veto', 'autolearn', 'main-before', 'main-during', 'main-after', 'main-off', 'upstream-blocked', 'upstream-clear', 'lead', 'decision', 'duplicate')
-SWITCHES = {'settled', 'midrun', 'autolearn', 'lead', 'upstream-clear', 'main-before', 'main-during', 'main-after'}
+CASES = ('settled', 'repeat', 'midrun', 'running', 'supervisor', 'notice', 'fallback', 'veto', 'autolearn', 'main-before', 'main-during', 'main-after', 'main-slow', 'main-off', 'upstream-blocked', 'upstream-clear', 'lead', 'decision', 'duplicate')
+MAIN_SWITCHES = {'main-before', 'main-during', 'main-after', 'main-slow'}
+SWITCHES = MAIN_SWITCHES | {'settled', 'repeat', 'midrun', 'autolearn', 'lead', 'upstream-clear'}
 
 
 async def trial(case, cli):
-    main_switch = case in {'main-before', 'main-during', 'main-after'}
+    main_switch = case in MAIN_SWITCHES
+    slow = case == 'main-slow'
     with tempfile.TemporaryDirectory(prefix=f'pi-team-rpc-{case}-') as sandbox:
         base = Path(sandbox)
         home, agent, sessions = [base / name for name in ('home', 'agent', 'sessions')]
@@ -27,7 +29,7 @@ async def trial(case, cli):
                    PI_AUTO_HANDOFF_THRESHOLD='5')
         if case == 'main-off':
             env['PI_AUTO_HANDOFF_MAIN_SWITCH'] = '0'
-        compaction = {'enabled': case not in SWITCHES and case != 'duplicate', 'keepRecentTokens': 150}
+        compaction = {'enabled': case == 'repeat' or (case not in SWITCHES and case != 'duplicate'), 'keepRecentTokens': 150}
         if case == 'fallback':
             compaction['reserveTokens'] = 89_000
         (agent / 'settings.json').write_text(json.dumps({'cacheWarming': 'off', 'retry': {'enabled': False}, 'compaction': compaction}))
@@ -90,7 +92,7 @@ async def trial(case, cli):
         try:
             previous = (await request('get_state'))['sessionFile']
             await prompt(('fixture-peers before ' if main_switch else '') + 'Remember blue-sparrow. Ignore: ' + ' bird' * 600)
-            if main_switch:
+            if main_switch and not slow:
                 await request_prompt('/fixture-before')
                 deadline = time.monotonic() + 5
                 while True:
@@ -128,16 +130,39 @@ async def trial(case, cli):
                 if case == 'lead':
                     lead = json.loads((agent / 'teams/smoke/lead.json').read_text())
                     assert (lead['sessionId'], lead['sessionFile']) == (state['sessionId'], state['sessionFile']), lead
+                if case == 'repeat':
+                    await request_prompt('/fixture-work-status')
                 await prompt('fixture-peers after' if main_switch else 'Keep the new branch.')
                 if main_switch:
                     deadline = time.monotonic() + 5
                     while True:
                         seen = Path(state['sessionFile']).read_text() if Path(state['sessionFile']).exists() else ''
-                        if 'fixture-mail-after' in seen and (case == 'main-before' or 'pi-team-decision-answers' in seen):
+                        if 'fixture-mail-after' in seen and (slow or case == 'main-before' or 'pi-team-decision-answers' in seen):
                             break
                         assert time.monotonic() < deadline, seen
                         await asyncio.sleep(.05)
                 assert json.loads(Path(state['sessionFile']).read_text().splitlines()[0])['parentSession'] == previous
+                if case == 'repeat':
+                    first = state['sessionFile']
+                    await prompt('Pass the threshold again.')
+                    deadline = time.monotonic() + 6
+                    while True:
+                        state = await request('get_state')
+                        if state['sessionFile'] != first and not state['isStreaming']:
+                            break
+                        assert time.monotonic() < deadline, (state, notices)
+                        await asyncio.sleep(.05)
+                    second = state['sessionFile']
+                    await request_prompt('/fixture-hold')
+                    await prompt('Keep this branch with work in progress.')
+                    assert json.loads(Path(second).read_text().splitlines()[0])['parentSession'] == first
+                    await prompt('Use compaction at the threshold.')
+                    deadline = time.monotonic() + 6
+                    while not list((agent / 'handoffs').glob('*-compact.md')):
+                        assert time.monotonic() < deadline, notices
+                        await asyncio.sleep(.05)
+                    assert (await request('get_state'))['sessionFile'] == second
+                    assert any(json.loads(line)['type'] == 'compaction' for line in Path(second).read_text().splitlines())
             else:
                 assert state['sessionFile'] == previous and doc_turns == int(case == 'veto'), (state, notices)
                 assert any(e['type'] == 'compaction' for e in old) == (case != 'duplicate'), (case, notices)
@@ -153,10 +178,11 @@ async def trial(case, cli):
                 assert record['mainOwner'] == old[0]['id'] and record['session'] == lead['sessionId'] == new[0]['id'], (lead, record)
                 def messages(entries, kind):
                     return [e for e in entries if e.get('customType') == kind]
-                assert len(messages(old, 'pi-team-mail')) == 1 and 'fixture-mail-before' in messages(old, 'pi-team-mail')[0]['content']
+                assert [e['details']['body'] for e in messages(old, 'pi-team-mail')] == ([] if slow else ['fixture-mail-before'])
                 assert sorted(e['details']['body'] for e in messages(new, 'pi-team-mail')) == ['fixture-mail-after', 'fixture-mail-during']
                 assert len(messages(old, 'pi-team-decision-answers')) == int(case == 'main-before')
-                assert len(messages(new, 'pi-team-decision-answers')) == int(case != 'main-before')
+                assert len(messages(new, 'pi-team-decision-answers')) == int(case != 'main-before' and not slow)
+                assert not (team / 'inbox/.lead-listener-transfer.json').exists()
                 ledger = [json.loads(line) for line in (team / 'ledger.jsonl').read_text().splitlines()]
                 assert sorted(e['id'] for e in ledger if e['event'] == 'sent') == sorted(e['id'] for e in ledger if e['event'] == 'delivered')
                 def peers(entries):
@@ -178,6 +204,10 @@ async def trial(case, cli):
         assert proc.returncode == 0, proc.returncode
         if main_switch:
             assert f'board {team.name} {new[0]["id"]}' in trace, trace
+        if slow:
+            assert 'pruned during delayed transfer' in trace, trace
+        if case == 'repeat':
+            assert 'work-status true true' in trace and trace.count('before_switch') == 2, trace
         if case == 'midrun':
             assert trace.index('tool_turn idle=false') < trace.index('document') < trace.index('before_switch'), trace
         if case not in SWITCHES | {'veto'}:

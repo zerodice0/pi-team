@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Catalog, type Presets, type Role } from './presets.ts';
 import { clipText, getLead, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamTitle, text, type Participant } from './registry.ts';
-import { mailboxReceiver } from './mailbox.ts';
+import { mailboxReceiver, releaseMainInboxTransfer } from './mailbox.ts';
 import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
 import { mainState, optionLetter, type MainQuestion, type MainState } from './main-state.ts';
 import { mainHerdrState } from './herdr-status.ts';
@@ -50,6 +50,14 @@ export function prepareMainHandoff(sessionFile: string | undefined, team: string
   transfer.claim?.();
   return () => transfer.claimed === true;
 }
+
+export function discardMainHandoff(sessionFile: string, previousSessionFile: string) {
+  const transfer = shared[TRANSFERS]?.get(sessionFile);
+  if (!transfer || transfer.from.sessionFile !== previousSessionFile) return;
+  shared[TRANSFERS]?.delete(sessionFile);
+  releaseMainInboxTransfer(transfer.team, transfer.token);
+}
+
 export function occupiedSlots(role: string, rows: readonly Pick<Participant, 'role' | 'sessionFile' | 'key' | 'pid' | 'state'>[],
   reservations: readonly LaunchReservation[], live = isLive) {
   const registered = rows.filter(r => r.role === role);
@@ -365,6 +373,8 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       lead.start(ctx, team, () => saveMainTeam(team, paneLocation?.ready, transfer?.from));
       if (preset && preset !== name) roleSkills?.clear(preset);
       setPreset(name);
+      // Do not publish an active main mode until the incoming inbox owns the handoff token.
+      if (transfer) inbox.start(ctx, transfer.token);
       mailMode(true);
       enableCoordinatorTools();
       enableRoleSkills(ctx, restoring);
@@ -387,10 +397,20 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       } else tick(false);
       timer ??= setInterval(() => tick(), 1000).unref();
       if (!restoring) decision.refresh();
-    } catch (e) { inbox.stop(); unregister(); stopState(); setPreset(); mailMode(false); throw e; }
-    try { inbox.start(ctx, transfer?.token); }
+    } catch (e) {
+      try { inbox.stop(); }
+      finally {
+        if (transfer) {
+          lead.stop();
+          process.env.PI_TEAM_MAIN_SCOPE = scope = key;
+        }
+        unregister(); stopState(); setPreset(); mailMode(false);
+      }
+      throw e;
+    }
+    if (transfer) return;
+    try { inbox.start(ctx); }
     catch (e) {
-      if (transfer) throw e;
       const message = `pi-team: cannot open the main team's inbox: ${String(e)}`;
       if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`);
     }
@@ -466,9 +486,9 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         // Some runtimes bind the incoming extension context before setup; others do so
         // afterwards. Claim only once setup has reserved this exact destination and team.
         const claim = () => {
-          shared[TRANSFERS]?.delete(file!);
           activate(presetOf(transfer.preset), transfer.preset, ctx, true, undefined, transfer);
           transfer.claimed = true;
+          shared[TRANSFERS]?.delete(file!);
         };
         if (transfer.ready) claim();
         else transfer.claim = claim;
