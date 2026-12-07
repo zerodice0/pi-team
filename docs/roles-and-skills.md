@@ -4,7 +4,7 @@
 
 ## 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `video-edit-process`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `video-edit-process`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
 역할 전용 스킬은 팀원의 `skillPath`로 전달되며 메인 세션과 팀장의 기본 스킬 목록에는 들어가지 않습니다. 메인 모드와 팀장은 `team_role_skills`로 자기 세션에 필요한 역할의 스킬만 잠시 불러올 수 있습니다. 팀장은 `team_skills`로 검색한 스킬을 필요한 팀원에게 따로 줄 수도 있습니다.
 
@@ -36,6 +36,8 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 `game-dev`는 모든 기본 preset에서 [`game-randomness`](../role-skills/game-randomness/SKILL.md)를 핵심 스킬이 아닌 `skills` 목록으로 받습니다. 치명타나 아이템 드롭처럼 확률이 개입하는 기능을 추가하거나 변경할 때 읽습니다. 원하는 플레이 경험에 맞춰 분포를 고르고, 시드를 고정한 시뮬레이션에서 독립 추첨과 비교한 뒤 실제 성공률과 연속 성공·실패 기록을 보고합니다.
 
 `game-dev`는 모든 기본 preset에서 [`game-hud-feedback`](../role-skills/game-hud-feedback/SKILL.md)도 핵심 스킬이 아닌 `skills` 목록으로 받습니다. 현재 값을 즉시 표시하면서 직전에 줄어든 양을 잠시 남기는 고스트 게이지 패턴을 다룹니다. 연속 공격, 큰 피해, 회복, 사망 시의 동작을 프레임 스트립과 정상 속도 영상으로 확인합니다.
+
+[`pixel-art-procedure`](../role-skills/pixel-art-procedure/SKILL.md)는 기본 preset의 `game-dev`, `animator`, `image`에 핵심 스킬이 아닌 `skills` 항목으로 등록됩니다. `image`가 없는 `claude` 계열에서는 앞의 두 역할만 받습니다. 사용자가 픽셀 아트를 요청했을 때만 읽습니다. 작업 전에 셀 크기, 피벗과 발 기준선, 알파, 프레임 순서와 표시 시간, 실제 표시 배율을 정하고, 기존 엔진과 아틀라스 형식을 유지한 채 같은 카메라와 재생 시점에서 결과를 확인합니다.
 
 `video-editor`는 모든 기본 preset에서 `@deep` 슬롯을 쓰고, [핵심 편집 절차](../role-skills/video-edit-process/SKILL.md)와 필수 스킬 `fluent-korean`을 받습니다. `optionalSkills`에 지정한 `shorts`는 설치되어 있고 모델이 호출할 수 있을 때만 목록에 추가합니다. 없어도 핵심 절차로 편집할 수 있습니다. MCP는 사용하지 않습니다.
 

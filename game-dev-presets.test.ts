@@ -16,20 +16,28 @@ after(() => {
 });
 const { presetCatalog, roleAgent } = await import('./presets.ts');
 const { roleSkillsDir } = await import('./skills.ts');
-for (const name of ['game-randomness', 'game-hud-feedback']) {
-  test(`built-in presets list ${name} only for game-dev and never inline it`, () => {
+for (const [name, listedRoles] of [
+  ['game-randomness', ['game-dev']],
+  ['game-hud-feedback', ['game-dev']],
+  ['pixel-art-procedure', ['game-dev', 'animator', 'image']],
+] as const) {
+  const allowed = new Set<string>(listedRoles);
+  test(`built-in presets list ${name} only for ${listedRoles.join(', ')} and never inline it`, () => {
     const { presets, problems } = presetCatalog(temp);
     assert.deepEqual(problems, {});
     const concrete = Object.entries(defaults.presets).filter(([, def]) => !('abstract' in def && def.abstract));
     assert.deepEqual(Object.keys(presets).sort(), concrete.map(([preset]) => preset).sort());
-    assert.ok(Object.values(presets).some(roles => roles['game-dev']));
     for (const [preset, roles] of Object.entries(presets)) {
+      for (const role of listedRoles) {
+        const removed = role === 'image' && (preset === 'claude' || preset === 'claude-advanced');
+        assert.equal(Object.hasOwn(roles, role), !removed, `${preset}.${role}`);
+      }
       for (const [role, item] of Object.entries(roles)) {
         const key = `${preset}.${role}`;
-        assert.equal(item.skills?.filter(skill => skill === name).length ?? 0, role === 'game-dev' ? 1 : 0, key);
+        assert.equal(item.skills?.filter(skill => skill === name).length ?? 0, allowed.has(role) ? 1 : 0, key);
         assert.ok(!item.core?.includes(name), key);
         assert.ok(!item.optionalSkills?.includes(name), key);
-        if (role !== 'game-dev') continue;
+        if (!allowed.has(role)) continue;
         for (const mode of ['team', 'main'] as const) {
           const agent = roleAgent(preset, role, item, mode);
           assert.ok(agent.skills.includes(name), key);
