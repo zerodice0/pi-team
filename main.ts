@@ -16,7 +16,7 @@ import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
 import { addedConditions, attentionGuide, delegateCommandsGuide, delegatedReportGuide, routingGuide, scoutGuide } from './lifecycle.ts';
-import { isRepoSkill, repoSkills, repoSkillsForRole, roleSkillCatalog, scopedRepoSkill, type SkillAssignments } from './skills.ts';
+import { isRepoSkill, leadSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, type SkillAssignments } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { directMemberCall, hasWorkflow, launchGroups, resolveLaunchOutput, runHasSession, teamRunHint, type Launch } from './subagents.ts';
 import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
@@ -461,11 +461,16 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     const { current, assignments, problem } = livePresets(ctx);
     syncRoles(current ?? {}, preset, assignments);
     const available = Object.fromEntries(Object.entries(current ?? {}).filter(([role]) => active.has(role)));
-    if (assignments && Object.keys(assignments).length && event.systemPromptOptions.skills?.length) {
-      const skills = event.systemPromptOptions.skills;
-      const repo = { root: cwd, dirs: [], names: skills.filter(s => isRepoSkill(cwd, s.filePath)).map(s => s.name) };
+    const skills = event.systemPromptOptions.skills;
+    if (skills?.length) {
+      const roleNames = new Set(Object.values(available).flatMap(role => [...(role.skills ?? []), ...(role.optionalSkills ?? []), ...(role.core ?? [])]));
+      for (const name of leadSkills) roleNames.delete(name);
+      // Keep repository skills under their existing assignment rules, even when a host skill shares their name.
+      const project = new Set(skills.filter(s => isRepoSkill(cwd, s.filePath)));
+      const repo = { root: cwd, dirs: [], names: [...project].map(s => s.name) };
       const scoped = repoSkillsForRole(repo, assignments, 'orchestrator');
-      if (repo.names.length !== scoped.names.length) event.systemPromptOptions.skills = skills.filter(s => scopedRepoSkill(repo, scoped, s));
+      const filtered = skills.filter(s => project.has(s) ? !scoped.excluded?.includes(s.name) : !roleNames.has(s.name));
+      if (filtered.length !== skills.length) event.systemPromptOptions.skills = filtered;
     }
     const registered = new Set(pi.getAllTools().map(t => t.name));
     const missing = [...(active.size ? delegationTools : []), askTool, decideTool, roleSkillsTool, mainQualityTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));

@@ -9,7 +9,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { visibleWidth, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import type { MainState } from './main-state.ts';
 import { after, test, type TestContext } from 'node:test';
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, Skill } from '@earendil-works/pi-coding-agent';
 import type { Participant, Team } from './registry.ts';
 import type { Catalog, Presets } from './presets.ts';
 import type { RunStat } from './stats.ts';
@@ -28,6 +28,7 @@ const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
 const { presetCatalog } = await import('./presets.ts');
+const { formatSkillsForPrompt, loadSkills } = await import('@earendil-works/pi-coding-agent');
 const { guardDelegation, registerTeamReport } = await import('./index.ts');
 const { teamRunHint } = await import('./subagents.ts');
 const { closeGuide, closeTeam, leadPrompt } = await import('./lifecycle.ts');
@@ -193,7 +194,7 @@ const sessionPresets: Presets = { test: {
 } };
 function session(cwd: string, key: string, installMain = true,
   load: () => Pick<Catalog, 'presets' | 'problems' | 'warnings' | 'dropped'> = () => ({ presets: sessionPresets, problems: {}, warnings: {}, dropped: {} }),
-  preset = 'test') {
+  preset: string | null = 'test') {
   const handlers = new Map<string, ((event: any, context: ExtensionContext) => unknown)[]>();
   const listeners = new Map<string, (event: unknown) => void>();
   const blocked: unknown[] = [];
@@ -232,7 +233,7 @@ function session(cwd: string, key: string, installMain = true,
     cwd, hasUI: false, isIdle: () => idle,
     ui: { notify: (message: string, level: string) => notices.push([message, level]) },
     sessionManager: { getSessionId: () => key, getSessionFile: () => undefined, getEntries: () => [],
-      getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset } }] },
+      getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset } }], buildSessionProjection: () => ({ messages: [] }) },
   } as unknown as ExtensionContext;
   const main = mainMode(pi as unknown as ExtensionAPI, load, cwd, () => {}, () => {});
   registerHandlers = true;
@@ -345,7 +346,79 @@ test('main mode refuses a formerly registered role when a live preset edit drops
   assert.deepEqual(notices, [[`Warning: ${reason}`, 'warning']]);
 });
 
-test('main mode keeps unassigned repo overrides and never applies repository scoping to host skills', async t => {
+test('main mode hides host skills from the active preset only in the prompt', async t => {
+  const cwd = checkout('host-skill-filter');
+  const hostFile = join(root, 'presets.json');
+  const projectFile = join(cwd, '.pi/teams/presets.json');
+  const names = ['cloudflare', 'reference-to-3d', 'host-optional-fixture', 'host-core-fixture', 'other-preset-fixture',
+    'lead-only-fixture', 'herdr-agent-messenger', 'fluent-korean', 'pi-subagents', 'bitwarden-agent', 'remote-adb', 'report-page', 'herdr-gpui-browser'];
+  const home = checkout('host-skill-filter-home');
+  const previousHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
+    rmSync(hostFile, { force: true });
+  });
+  const skillDir = join(home, '.agents/skills');
+  for (const name of names) {
+    const dir = join(skillDir, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Fixture ${name}.\n---\nWorkflow for ${name}.\n`);
+  }
+  writeJson(hostFile, { version: 2, presets: {
+    mix: { roles: { orchestrator: { skills: ['lead-only-fixture'] }, 'cloud-dev': { optionalSkills: ['host-optional-fixture', 'pi-subagents'] } } },
+    other: { extends: 'mix', roles: { 'cloud-dev': { skills: ['other-preset-fixture'] } } },
+  } });
+  const writeRoles = (roles: object) => writeJson(projectFile, { version: 2, presets: { mix: { roles } } });
+  writeRoles({ 'cloud-dev': { core: ['host-core-fixture'] } });
+  const load = () => presetCatalog(cwd);
+  const runtime = session(cwd, 'host-skill-filter-owner', true, load, 'mix');
+  const ordinary = session(cwd, 'no-skill-filter-owner', true, load, null);
+  const original = loadSkills({ cwd, agentDir: join(temp, 'agent'), skillPaths: [skillDir], includeDefaults: false }).skills;
+  Object.freeze(original);
+  const turn = async ({ emit }: typeof runtime, skills: Skill[] = original) => {
+    const options = { sections: {}, skills };
+    await emit('before_agent_start', { systemPromptOptions: options });
+    return { skills: options.skills, text: formatSkillsForPrompt(options.skills) };
+  };
+  t.after(async () => {
+    await runtime.emit('session_shutdown', { reason: 'quit' });
+    await ordinary.emit('session_shutdown', { reason: 'quit' });
+  });
+  await ordinary.emit('session_start', { reason: 'startup' });
+  assert.equal((await turn(ordinary)).skills, original);
+  await runtime.emit('session_start', { reason: 'startup' });
+  const hidden = ['cloudflare', 'reference-to-3d', 'host-optional-fixture', 'host-core-fixture'];
+  const first = await turn(runtime);
+  assert.match(first.text, /<available_skills>/);
+  assert.deepEqual(first.skills, original.filter(skill => !hidden.includes(skill.name)));
+  assert.deepEqual([...first.text.matchAll(/<name>([^<]+)<\/name>/g)].map(match => match[1]), first.skills.map(skill => skill.name));
+  assert.equal((await turn(runtime)).text, first.text);
+
+  const cloud = runtime.agents.get('pi-team.cloud-dev')!;
+  for (const name of ['cloudflare', 'host-optional-fixture', 'pi-subagents']) assert.ok(cloud.skills.includes(name));
+  assert.match(cloud.systemPrompt, /Core skill host-core-fixture:.*\n\nWorkflow for host-core-fixture\./);
+  assert.ok(runtime.agents.get('pi-team.modeler')!.skills.includes('reference-to-3d'));
+  const loaded = await runtime.tools.get('team_role_skills')!.execute('load-cloud', { action: 'load', role: 'cloud-dev' });
+  assert.match(loaded.content[0].text, /Loaded cloud-dev skills:/);
+  assert.match(loaded.content[0].text, /Core skill host-core-fixture/);
+  assert.match(loaded.content[0].text, /- cloudflare: Fixture cloudflare\./);
+  assert.match(loaded.content[0].text, /- host-optional-fixture: Fixture host-optional-fixture\./);
+  assert.equal((await turn(runtime)).text, first.text);
+
+  writeRoles({ 'cloud-dev': { description: 'Updated description.', core: ['host-core-fixture'] } });
+  assert.equal((await turn(runtime)).text, first.text);
+  writeRoles({});
+  const changed = await turn(runtime);
+  assert.deepEqual(changed.skills, original.filter(skill => !hidden.slice(0, 3).includes(skill.name)));
+  assert.equal((await turn(runtime)).text, changed.text);
+  writeRoles({ 'cloud-dev': null });
+  assert.deepEqual((await turn(runtime)).skills, original.filter(skill => skill.name !== 'reference-to-3d'));
+  await runtime.main.command('off', runtime.ctx);
+  assert.equal((await turn(runtime)).skills, original);
+});
+
+test('main mode keeps repository skill scoping and treats skills at home as host skills', async t => {
   const name = 'team-retro-review'; // The shipped preset assigns this name to task, not reviewer.
   const hostName = 'host-assigned-fixture';
   const hostPresetFile = join(root, 'presets.json');
@@ -372,7 +445,7 @@ test('main mode keeps unassigned repo overrides and never applies repository sco
       return options.skills.map(s => s.name);
     };
     await emit('session_start', { reason: 'startup' });
-    assert.deepEqual(await promptSkills(), [name, hostName]);
+    assert.deepEqual(await promptSkills(), isHome ? [] : [name, hostName]);
     assert.ok(agents.get('pi-team.reviewer')?.skills.includes(name));
     assert.ok(agents.get('pi-team.reviewer')?.skills.includes(hostName));
     const localPresetFile = join(cwd, '.pi/teams/presets.json');
@@ -384,7 +457,7 @@ test('main mode keeps unassigned repo overrides and never applies repository sco
       rmSync(localPresetFile);
     }
     writeJson(localPresetFile, { version: 2, presets: { mix: { roles: { task: { skills: [name] } } } } });
-    assert.deepEqual(await promptSkills(), isHome ? [name, hostName] : [hostName]);
+    assert.deepEqual(await promptSkills(), isHome ? [] : [hostName]);
     assert.equal(agents.get('pi-team.reviewer')?.skills.includes(name), isHome);
     assert.ok(agents.get('pi-team.reviewer')?.skills.includes(hostName));
     assert.ok(agents.get('pi-team.task')?.skills.includes(name));
