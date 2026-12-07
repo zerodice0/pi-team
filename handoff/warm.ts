@@ -7,7 +7,8 @@ import { IDLE_LIMIT, planIdle } from './policy.ts';
 
 type AnthropicModel = Model<'anthropic-messages'>;
 type Body = Record<string, unknown> & { model: string; messages: unknown[]; stream: true; max_tokens: number };
-type Capture = { body: Body; model: AnthropicModel; retention: 'long'; cacheAt: number };
+type Retention = 'long' | 'short';
+type Capture = { body: Body; model: AnthropicModel; retention: Retention; cacheAt: number };
 type Active = Capture & {
   ctx: ExtensionContext;
   ttl: number;
@@ -28,7 +29,7 @@ function isDirectAnthropic(model: ExtensionContext['model']): model is Anthropic
 const isObject = (x: unknown): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x);
 
 // Check the retention of the serialized breakpoints, not the current environment preference.
-function inferRetention(body: Body): 'long' | undefined {
+function inferRetention(body: Body): Retention | undefined {
   const tiers = new Set<string>();
   for (const group of [body, body.system, body.tools, ...body.messages]) {
     const blocks = Array.isArray(group) ? group : [group];
@@ -41,7 +42,7 @@ function inferRetention(body: Body): 'long' | undefined {
       else return;
     }
   }
-  return tiers.size === 1 && tiers.has('long') ? 'long' : undefined;
+  return tiers.size === 1 ? (tiers.has('long') ? 'long' : 'short') : undefined;
 }
 
 function bodyIsReplayable(body: unknown, model: AnthropicModel): body is Body {
@@ -58,10 +59,11 @@ function bodyIsReplayable(body: unknown, model: AnthropicModel): body is Body {
 export function registerWarmer(pi: ExtensionAPI, options: {
   enabled: (ctx: ExtensionContext) => boolean;
   noRun: (ctx: ExtensionContext) => boolean;
+  refreshWork?: (ctx: ExtensionContext) => Promise<void>;
   editorClear: (ctx: ExtensionContext) => boolean;
   activity: () => number | undefined;
   handoff: (ctx: ExtensionContext, validUntil: number) => void;
-}) {
+}, policy: { retention: Retention; delay?: number } = { retention: 'long' }) {
   // Older pi releases cannot record provider usage from extension-initiated requests.
   const appendUsage = (pi as ExtensionAPI & { appendUsage?: (entry: {
     kind: string; provider: string; model: string; usage: Usage; note: string;
@@ -96,6 +98,7 @@ export function registerWarmer(pi: ExtensionAPI, options: {
   }
   async function wake(run: Active, plan: ReturnType<typeof planIdle>) {
     try {
+      if (options.refreshWork) await options.refreshWork(run.ctx);
       if (!current(run)) {
         if (active === run) cancel();
         return;
@@ -169,17 +172,20 @@ export function registerWarmer(pi: ExtensionAPI, options: {
   pi.on('session_before_fork', cancel);
   pi.on('session_shutdown', () => { closed = true; cancel(); });
   // Leave pi's short-tier warmer untouched. Only claim a verified long-tier replay.
-  pi.on('cache_warming_decision', (_event, ctx) => options.enabled(ctx) && (active || capture) ? { action: 'stop' } : undefined);
+  pi.on('cache_warming_decision', (_event, ctx) => options.enabled(ctx) && active ? { action: 'stop' } : undefined);
   pi.on('before_provider_request', (event, ctx) => {
     capture = undefined;
     if (!appendUsage || !options.enabled(ctx) || ctx.isIdle() || !isDirectAnthropic(ctx.model) || !bodyIsReplayable(event.payload, ctx.model)) return;
     const retention = inferRetention(event.payload);
-    if (retention) capture = { model: ctx.model, body: structuredClone(event.payload), retention, cacheAt: Date.now() };
+    if (retention === policy.retention) capture = { model: ctx.model, body: structuredClone(event.payload), retention, cacheAt: Date.now() };
   });
-  pi.on('agent_settled', (event, ctx) => {
+  pi.on('agent_settled', async (event, ctx) => {
     const last = capture;
     cancel();
-    if (!last || event.aborted || !options.enabled(ctx) || !options.noRun(ctx) || !ctx.isIdle() || ctx.signal || ctx.hasPendingMessages() ||
+    if (!last || event.aborted || !options.enabled(ctx)) return;
+    const leaf = ctx.sessionManager.getLeafId();
+    if (options.refreshWork) await options.refreshWork(ctx);
+    if (closed || leaf !== ctx.sessionManager.getLeafId() || !options.enabled(ctx) || !options.noRun(ctx) || !ctx.isIdle() || ctx.signal || ctx.hasPendingMessages() ||
         !isDirectAnthropic(ctx.model) || ctx.model.id !== last.model.id) return;
     const branch = ctx.sessionManager.getBranch();
     const final = branch.findLast(entry => entry.type === 'message' && entry.message.role === 'assistant');
@@ -189,7 +195,7 @@ export function registerWarmer(pi: ExtensionAPI, options: {
         (msg.responseModel !== undefined && msg.responseModel !== last.model.id) ||
         (msg.stopReason !== 'stop' && msg.stopReason !== 'length') || msg.usage.cacheRead + msg.usage.cacheWrite === 0) return;
     const ttl = getPromptCacheTtlMs(last.model, { cacheRetention: last.retention });
-    const delay = ttl === undefined ? undefined : getCacheWarmingDelayMs(ttl);
+    const delay = ttl === undefined ? undefined : (policy.delay ?? getCacheWarmingDelayMs(ttl));
     const now = Date.now();
     const activity = options.activity();
     if (activity === undefined || activity === stoppedAt) return;

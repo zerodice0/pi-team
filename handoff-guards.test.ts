@@ -5,7 +5,7 @@ import { registerGuards } from './handoff/guards.ts';
 import { trackHandoffWork } from './handoff/work.ts';
 import { registerHandoffStatus } from './handoff.ts';
 
-function fixture() {
+function fixture(toolNames: string[] = []) {
   type Handlers = Map<string, ((...args: any[]) => unknown)[]>;
   const hooks: Handlers = new Map(), events: Handlers = new Map();
   const add = (map: Handlers, name: string, handler: (...args: any[]) => unknown) => {
@@ -13,12 +13,12 @@ function fixture() {
     return () => map.set(name, (map.get(name) ?? []).filter(h => h !== handler));
   };
   const emit = (map: Handlers, name: string, ...args: unknown[]) => { for (const run of map.get(name) ?? []) run(...args); };
-  const pi = { on: add.bind(null, hooks), events: { on: add.bind(null, events), emit: emit.bind(null, events) }, getAllTools: () => [] } as unknown as ExtensionAPI;
+  const pi = { on: add.bind(null, hooks), events: { on: add.bind(null, events), emit: emit.bind(null, events) }, getAllTools: () => toolNames.map(name => ({ name })) } as unknown as ExtensionAPI;
   const entries: SessionEntry[] = [];
   let draft = '', pending = false, idle = true;
   const ctx = { mode: 'tui', isIdle: () => idle, hasPendingMessages: () => pending, ui: { getEditorText: () => draft },
     sessionManager: { getSessionId: () => 'fixture', getBranch: () => entries, getEntries: () => entries } } as unknown as ExtensionContext;
-  const hook = (key: string) => emit(hooks, key, {}, ctx);
+  const hook = (key: string, data: unknown = {}) => emit(hooks, key, data, ctx);
   const event = (key: string, value: unknown) => emit(events, key, value);
   const work = trackHandoffWork(pi);
   registerHandoffStatus(pi, () => ({ kind: 'ordinary', clear: work.clear(ctx), noRun: work.noRun() }));
@@ -65,6 +65,22 @@ test('foreground work and observed unresolved nested work hold switching', () =>
   f.event('task:subagent:lifecycle', { id: 'front', status: 'completed' });
   assert.equal(f.guards.clear(f.ctx)?.clear, true);
   f.event('subagent:async-complete', { runId: 'parent', sessionId: 'fixture', nestedChildren: [{ state: 'running' }] });
+  assert.equal(f.guards.noRun(f.ctx), false);
+  assert.equal(f.guards.clear(f.ctx), undefined);
+});
+
+test('intercom-delivered completions do not require a duplicate session notice', () => {
+  const f = fixture();
+  f.event('subagent:async-started', { id: 'run' });
+  f.event('subagent:async-complete', { id: 'run', intercomDelivered: true });
+  assert.equal(f.guards.clear(f.ctx)?.clear, true);
+});
+
+
+test('a manually replaced session with no status responder can have inherited unseen work', () => {
+  const f = fixture(['subagents_enable']);
+  assert.equal(f.guards.noRun(f.ctx), true);
+  f.hook('session_start', { reason: 'new' });
   assert.equal(f.guards.noRun(f.ctx), false);
   assert.equal(f.guards.clear(f.ctx), undefined);
 });

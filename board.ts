@@ -56,7 +56,8 @@ export function status(t: Team) {
   const state = lead?.state === 'done' && isLive(lead) && (pending.length || rows.some(p => live.has(p.state))) ? 'working' : leadPhase;
   // A stopped lead may miss its last write under contention although its Pi process stays open.
   const mainOnline = t.kind === 'main' && leadPhase !== 'stale' && mainLeadLive(lead, t.session);
-  const decision = t.kind === 'main' ? t.session && pendingDecisionLink(`main:${t.session}`) || undefined : pendingDecisionLink(`lead:${t.id}`);
+  const mainOwner = t.mainOwner ?? t.session;
+  const decision = t.kind === 'main' ? (mainOwner ? pendingDecisionLink(`main:${mainOwner}`) : undefined) : pendingDecisionLink(`lead:${t.id}`);
   return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, decision };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;

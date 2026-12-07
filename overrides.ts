@@ -15,7 +15,7 @@ export const scopePath = (s: Scope) => 'team' in s ? join(teamDir(s.team), 'over
 // The router's own scope: a team process (lead or member) or a child delegated in main mode.
 export function ambientScope(): Scope | undefined {
   if (process.env.PI_TEAM_ID) return { team: process.env.PI_TEAM_ID };
-  if (process.env.PI_TEAM_MAIN_KEY) return { main: process.env.PI_TEAM_MAIN_KEY };
+  if (process.env.PI_TEAM_MAIN_KEY) return { main: process.env.PI_TEAM_MAIN_SCOPE ?? process.env.PI_TEAM_MAIN_KEY };
 }
 export function readOverrides(scope?: Scope): Overrides {
   if (!scope) return {};

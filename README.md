@@ -122,3 +122,5 @@ env -u HERDR_PANE_ID -u HERDR_WORKSPACE_ID -u HERDR_SOCKET \
 rm -rf "$scratch"
 python3 tests/handoff-rpc.py
 ```
+
+설치된 Pi로 확인할 때는 `python3 tests/handoff-rpc.py --cli /path/to/pi/dist/bundle/cli.js`를 실행합니다. `pi.appendUsage`를 쓰는 워밍은 Pi 1.8.0 이상에서 확인할 수 있습니다. `tests/handoff-cache.py --help`에 실제 Anthropic 요청을 2회 보내는 별도 확인 방법이 있습니다. 이 확인은 비용이 들며, 격리된 임시 에이전트 디렉터리에 필요한 Anthropic 인증 정보만 복사합니다.

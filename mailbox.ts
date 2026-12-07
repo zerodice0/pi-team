@@ -3,7 +3,7 @@ import { Type } from 'typebox';
 import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
 import { join } from 'node:path';
-import { mainLeadLive } from './main-team.ts';
+import { mainLeadLive, processIdentity } from './main-team.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 import { formatProgress } from './progress.ts';
 import { addressPattern, exists, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, participantProgress, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type CheckpointMail, type ToolReply } from './registry.ts';
@@ -88,10 +88,18 @@ export function teamMailCount(events: readonly Pick<LedgerEntry, 'event' | 'at'>
 }
 interface MainListener { token: string; pid: number; startedAt: number }
 const mailLock = join(root, '.mail.lock');
+type MailTransfer = MainListener & { processIdentity: string; expires: number };
+const transferPath = (team: string) => join(teamDir(team), 'inbox', '.lead-listener-transfer.json');
+function mailTransfer(team: string) {
+  const row = readJson<MailTransfer>(transferPath(team));
+  return row && row.expires > Date.now() && row.processIdentity && processIdentity(row.pid) === row.processIdentity ? row : undefined;
+}
 const listenerPath = (team: string, lead: Pick<Participant, 'pid' | 'startedAt'>) =>
   join(teamDir(team), 'inbox', `.lead-listener-${lead.pid}-${lead.startedAt}.json`);
 function listenerFor(team: string, session?: string) {
   const lead = getLead(team);
+  const transfer = mailTransfer(team);
+  if (transfer && lead?.pid === transfer.pid && lead.processIdentity === transfer.processIdentity) return transfer;
   if (!lead || !Number.isSafeInteger(lead.pid) || !Number.isSafeInteger(lead.startedAt) || lead.state === 'stopped') return;
   const listener = readJson<MainListener>(listenerPath(team, lead));
   return listener && lead.pid === listener.pid && lead.startedAt === listener.startedAt && mainLeadLive(lead, session) ? listener : undefined;
@@ -212,7 +220,7 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
     lease = listeningTeam = undefined;
     cleanup?.();
   };
-  const start = (ctx: ExtensionContext) => {
+  const start = (ctx: ExtensionContext, transferToken?: string) => {
     const a = getOwner();
     const lead = mainLead?.();
     if (a && lease && listeningTeam === a.team && lease.startedAt === lead?.startedAt) return;
@@ -223,15 +231,19 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
     const listener = mainLead ? locked(mailLock, () => {
       const row = getLead(a.team);
       if (!row || row.pid !== process.pid || row.startedAt === undefined || row.startedAt !== lead?.startedAt) return;
-      const next = { token: randomBytes(16).toString('hex'), pid: row.pid, startedAt: row.startedAt };
+      const transfer = transferToken ? mailTransfer(a.team) : undefined;
+      if (transferToken && (transfer?.token !== transferToken || transfer.pid !== process.pid ||
+          exists(listenerPath(a.team, transfer)))) return;
+      const next = { token: transfer?.token ?? randomBytes(16).toString('hex'), pid: row.pid, startedAt: row.startedAt };
       const path = listenerPath(a.team, next);
       writeJson(path, next, false);
+      if (transfer) remove(transferPath(a.team));
       // Other leases belong to older owners. Their filename cannot name the new lease.
       const inbox = join(teamDir(a.team), 'inbox');
       for (const name of names(inbox)) if (/^\.lead-listener-\d+-\d+\.json$/.test(name) && join(inbox, name) !== path) remove(join(inbox, name));
       return next;
     }) : undefined;
-    if (mainLead && !listener) return;
+    if (mainLead && !listener) { if (transferToken) throw new Error('The main inbox transfer reservation was lost.'); return; }
     lease = listener;
     listeningTeam = a.team;
     const ownsListener = () => {
@@ -298,17 +310,28 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
     const initial = setTimeout(safeDrain, 0).unref();
     close = () => {
       watcher?.close(); clearInterval(timer); clearTimeout(initial);
-      // Unpublish immediately even if the shared mail lock is busy. A newer process has
-      // a different filename, and pending mail cannot move between listener tokens.
-      if (listener) remove(listenerPath(a.team, listener));
+      // An ordinary close invalidates the lease immediately. During handoff, keep the
+      // token reserved and remove the old listener under the same lock used to claim it.
+      if (listener) {
+        const removeOwned = () => {
+          const path = listenerPath(a.team, listener);
+          if (readJson<MainListener>(path)?.token === listener.token) remove(path);
+        };
+        if (paused) locked(mailLock, removeOwned); else removeOwned();
+      }
     };
   };
   pi.on('turn_end', () => { drain?.(); });
   pi.on('agent_settled', e => { reconcile?.(e.aborted); });
   pi.on('session_shutdown', stop);
   const handoff = (action: 'check' | 'freeze' | 'release') => {
-    if (action === 'release') { paused = false; drain?.(); return true; }
     const a = getOwner();
+    if (action === 'release') {
+      if (paused && a && lease) locked(mailLock, () => {
+        if (mailTransfer(a.team)?.token === lease?.token) remove(transferPath(a.team));
+      });
+      paused = false; drain?.(); return true;
+    }
     if (!a || !drain) return false;
     return locked(mailLock, () => {
       const { states, delivered } = history(a.team);
@@ -323,11 +346,19 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
         const state = states.get(id)?.event;
         if (message?.id !== id || (!delivered.has(id) && state !== 'undelivered' && state !== 'closed')) return false;
       }
-      if (action === 'freeze') paused = true;
+      if (mainLead && (!lease || listenerFor(a.team, getTeam(a.team)?.session)?.token !== lease.token)) return false;
+      if (action === 'freeze') {
+        if (lease) {
+          const identity = processIdentity(lease.pid);
+          if (!identity) return false;
+          writeJson(transferPath(a.team), { ...lease, processIdentity: identity, expires: Date.now() + 60_000 } satisfies MailTransfer, false);
+        }
+        paused = true;
+      }
       return true;
     });
   };
-  return { start, stop, drain: () => drain?.(), handoff };
+  return { start, stop, drain: () => drain?.(), handoff, transferToken: () => paused ? lease?.token : undefined };
 }
 
 function requireOwner(getOwner: () => Address | undefined) {

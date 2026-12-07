@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 export const HANDOFF_STATUS = 'pi-team:handoff:status:v1';
 const CLAIM = 'pi-handoff:lead:claim:v1';
 export type HandoffAction = 'check' | 'freeze' | 'release';
-export type HandoffStatus = { kind: 'ordinary' | 'lead' | 'main'; clear: boolean; noRun: boolean; switchReady?: boolean; preset?: string; leadModel?: { model: string; level: string } };
+export type HandoffStatus = { kind: 'ordinary' | 'lead' | 'main'; clear: boolean; noRun: boolean; switchReady?: boolean; teamId?: string; preset?: string; leadModel?: { model: string; level: string } };
 
 export function handoffClaimed(pi: ExtensionAPI, ctx: ExtensionContext) {
   const claim = { version: 1, sessionId: ctx.sessionManager.getSessionId(), claimed: false };

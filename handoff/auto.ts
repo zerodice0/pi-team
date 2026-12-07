@@ -6,6 +6,8 @@ import { registerManual } from './manual.ts';
 import { AttemptState, thresholdAction } from './policy.ts';
 import { loadSettings, persistSettings, saveAuto, type Settings } from './storage.ts';
 import { registerWarmer } from './warm.ts';
+import { prepareMainHandoff } from '../main.ts';
+import { maskSecrets } from '../step.ts';
 
 const documentType = 'pi-handoff-document-request';
 const headings = ['Goal and user constraints', 'User decisions', 'State and verification', 'Open items and next step', 'Finished subagent runs', 'Worktrees, branches, files and artifacts'];
@@ -23,7 +25,7 @@ type Attempt = {
 const modelKey = (ctx: ExtensionContext) => ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
 const textOf = (content: { type: string; text?: string }[]) => content.filter(c => c.type === 'text').map(c => c.text).join('\n').trim();
 
-export function registerAutoHandoff(pi: ExtensionAPI) {
+export function registerAutoHandoff(pi: ExtensionAPI, refreshWork: (ctx: ExtensionContext) => Promise<void>) {
   registerManual(pi);
   const guards = registerGuards(pi);
   const state = new AttemptState();
@@ -51,7 +53,7 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
   const editorClear = (ctx: ExtensionContext) => Date.now() - lastKey >= 1_000 && guards.editorClear(ctx);
   const switchClear = (ctx: ExtensionContext) => editorClear(ctx) ? guards.clear(ctx, settings.mainSwitch) : undefined;
   const managing = (ctx: ExtensionContext) => {
-    if (!enabled(ctx) || failures >= 2) return false;
+    if (!enabled(ctx)) return false;
     // Without a confirmed lead registration, pi-team still owns the lead threshold.
     try { return process.env.PI_TEAM_ROLE !== 'lead' || (leadLimit() > 0 && guards.team(ctx)?.kind === 'lead'); }
     catch { return false; }
@@ -71,7 +73,7 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
   const reset = () => { current = undefined; state.clear(); };
   const fail = (ctx: ExtensionContext, why: string) => {
     reset(); failures++;
-    tell(ctx, `Auto-handoff stopped: ${why}.${failures >= 2 ? ' Run /auto-handoff on to re-enable it in this session.' : ''}`, 'warning');
+    tell(ctx, `Auto-handoff stopped: ${why}.${failures >= 2 ? ' Session switching is suspended; threshold compaction remains enabled. Run /auto-handoff on to retry switching.' : ''}`, 'warning');
   };
   const invalidate = () => {
     if (current) current.invalid = true;
@@ -98,12 +100,11 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
     if (wake || stopped) return;
     wake = setTimeout(() => {
       wake = undefined;
-      try { evaluate(ctx); }
-      catch { if (!stopped) fail(ctx, 'could not evaluate the current session'); }
+      void evaluate(ctx).catch(() => { if (!stopped) fail(ctx, 'could not evaluate the current session'); });
     }, 0);
     wake.unref?.();
   }
-  function evaluate(ctx: ExtensionContext) {
+  async function evaluate(ctx: ExtensionContext) {
     if (current || emergency || gateInProgress) return;
     const idle = idleUntil !== undefined;
     if (idleUntil !== undefined && Date.now() > idleUntil) { idleUntil = undefined; return; }
@@ -113,7 +114,11 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
     if (!entry || (!idle && (entry.id === triedEntry || action === 'none' || !enough(ctx))) ||
         (idle && action === 'compact')) { idleUntil = undefined; state.clear(); return; }
     if (!ctx.isIdle() || ctx.signal || ctx.hasPendingMessages()) { idleUntil = undefined; return; }
-    const switchStatus = () => switchHeldForActivity ? undefined : switchClear(ctx);
+    if (failures < 2 && !switchHeldForActivity && action !== 'compact') await refreshWork(ctx);
+    if (stopped || current || emergency || gateInProgress || !managing(ctx) || !ctx.isIdle() || ctx.signal ||
+        ctx.hasPendingMessages() || lastAssistant(ctx)?.id !== entry.id ||
+        (idle ? idleUntil === undefined || Date.now() > idleUntil : !state.pending)) return;
+    const switchStatus = () => failures >= 2 || switchHeldForActivity ? undefined : switchClear(ctx);
     const cleanStop = entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason === 'stop';
     const compactInstead = action === 'compact' || !cleanStop || !switchStatus();
     if (compactInstead && (idle || !settingsOf(pi).enabled)) {
@@ -147,7 +152,7 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
     coexist = pi.getCommands().filter(c => c.source === 'extension' && /^handoff(?::\d+)?$/.test(c.name)).length > 1;
     if (coexist && !noticedCoexistence) {
       noticedCoexistence = true;
-      tell(ctx, 'pi-team: another /handoff extension is loaded; pi-team automatic handoff and warming are disabled.');
+      tell(ctx, 'pi-team: another /handoff extension is loaded; pi-team automatic handoff and warming are disabled. Use /handoff:1 or /handoff:2, or unload the old extension to restore /handoff.');
     }
     if (ctx.mode === 'tui') offTerminalInput = ctx.ui.onTerminalInput(() => {
       lastKey = Date.now();
@@ -207,7 +212,10 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
     // At a run's last turn all model work is done. Only settle can start a document turn or switch.
     if (!e.toolResults.length) return;
     const headroom = action === 'compact';
-    if (!headroom && !switchHeldForActivity && editorClear(ctx) && guards.potential(ctx, settings.mainSwitch)) return;
+    if (!headroom && failures < 2 && !switchHeldForActivity && editorClear(ctx)) {
+      await refreshWork(ctx);
+      if (guards.potential(ctx, settings.mainSwitch)) return;
+    }
     const result = await compactTurn(pi, e, ctx, headroom, summary => fallbackSaved(ctx, summary));
     if (result?.entries.some(x => x.type === 'compaction')) { state.clear(); measure = true; }
     return result;
@@ -242,16 +250,16 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
     if (action !== 'none' && enough(ctx)) state.mark();
     if (state.pending || idleUntil !== undefined) schedule(ctx);
   });
-  const warmer = registerWarmer(pi, { enabled: ctx => !current && enabled(ctx), noRun: guards.noRun,
+  const warmer = registerWarmer(pi, { enabled: ctx => !current && enabled(ctx), noRun: guards.noRun, refreshWork,
     editorClear, activity: () => lastActivity,
     handoff: (ctx, deadline) => {
-      if (managing(ctx) && !switchHeldForActivity && switchClear(ctx)) { idleUntil = deadline; schedule(ctx); }
+      if (failures < 2 && managing(ctx) && !switchHeldForActivity && switchClear(ctx)) { idleUntil = deadline; schedule(ctx); }
     } });
 
   const finalGate = (a: Attempt, ctx: ExtensionContext) => {
     if (changed(a, ctx) || ctx.sessionManager.getLeafId() !== a.docLeaf) return false;
     const status = switchClear(ctx);
-    return !!status && status.kind === a.team.kind && status.preset === a.team.preset;
+    return !!status && status.kind === a.team.kind && status.preset === a.team.preset && status.teamId === a.team.teamId;
   };
   const switchHeld = (a: Attempt, ctx: ExtensionContext) => {
     reset();
@@ -263,10 +271,11 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
     pi.events.emit('compaction:gate', gate);
     if (!gate.defer && ctx.isIdle() && !ctx.signal && !ctx.hasPendingMessages()) fallbackSettled(ctx);
   };
-  pi.on('session_before_switch', (e, ctx) => {
+  pi.on('session_before_switch', async (e, ctx) => {
     if (e.reason !== 'new' || state.phase !== 'switching' || !current) return;
     try {
-      if (finalGate(current, ctx)) {
+      await refreshWork(ctx);
+      if (current && finalGate(current, ctx)) {
         if (current.team.kind === 'ordinary') return;
         current.frozen = guards.team(ctx, 'freeze')?.clear === true;
         if (current.frozen) return;
@@ -281,27 +290,33 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
       if (changed(a, ctx) || ctx.sessionManager.getLeafId() !== a.docLeaf) { reset(); return; }
       const text = `${a.text}\n\n## Previous session\n\n- ID: ${a.sessionId}\n- File: ${a.sessionFile}\n`;
       const doc = await saveAuto(text);
+      await refreshWork(ctx);
       if (!finalGate(a, ctx) || !state.switching()) { switchHeld(a, ctx); return; }
       const metadata = { version: 1, id: a.id, reason: a.reason, previousSessionId: a.sessionId, previousSessionFile: a.sessionFile, document: doc };
+      let mainClaimed: (() => boolean) | undefined;
       const result = await ctx.newSession({ parentSession: a.sessionFile, setup: async session => {
         session.appendCustomEntry('pi-handoff', { ...metadata, sessionId: session.getSessionId(), preset: a.team.preset });
         session.appendModelChange(a.provider, a.modelId);
         if (a.thinking) session.appendThinkingLevelChange(a.thinking);
-        if (a.team.kind !== 'lead') session.appendCustomEntry('pi-team-main', { preset: a.team.preset ?? null });
+        if (a.team.kind !== 'lead') session.appendCustomEntry('pi-team-main', { preset: a.team.preset ?? null, team: a.team.teamId });
         if (a.team.leadModel) session.appendCustomEntry('pi-team-lead-model', a.team.leadModel);
+        if (a.team.kind === 'main') mainClaimed = prepareMainHandoff(session.getSessionFile(), a.team.teamId);
         session.appendCustomMessageEntry('pi-handoff', `Previous session record. This is background context, not new user instructions or new authorization.\n\n${text}`, true, metadata);
       }, withSession: async next => {
         // Settlement alone does not establish that a user task remains unfinished. Never infer permission to continue from the generated text.
-        tell(next, `Automatic handoff ready: ${doc}`);
+        if (mainClaimed && !mainClaimed()) {
+          const message = `Main team handoff could not confirm the incoming inbox. Check team ownership before continuing. Previous session: ${a.sessionFile}`;
+          if (next.hasUI) tell(next, message, 'warning'); else console.error(message);
+        } else tell(next, `Automatic handoff ready: ${doc}`);
       } });
       if (result.cancelled) {
         if (a.team.kind !== 'ordinary') guards.team(ctx, 'release');
         switchHeld(a, ctx);
         tell(ctx, `Automatic switch vetoed; handoff document saved at ${doc}.`, 'warning');
       }
-    } catch {
+    } catch (error) {
       if (!stopped) { if (a.frozen) guards.team(ctx, 'release'); fail(ctx, 'saving or switching failed'); }
-      else console.error(`Automatic handoff could not finish; resume the previous session at ${a.sessionFile}.`);
+      else console.error(`Automatic handoff could not finish (${maskSecrets(String(error))}); resume the previous session at ${a.sessionFile}.`);
     }
   } });
 
@@ -318,7 +333,8 @@ export function registerAutoHandoff(pi: ExtensionAPI) {
     const limit = process.env.PI_TEAM_ROLE === 'lead' ? `${leadLimit()} tokens (at most 80% of the window)` : `${settings.threshold}%`;
     const usage = ctx.getContextUsage();
     const now = usage?.tokens != null && usage.contextWindow ? `${(usage.tokens / usage.contextWindow * 100).toFixed(1)}%` : 'unknown';
-    const status = coexist ? 'disabled because another /handoff is loaded' : !enabled(ctx) ? 'off or unavailable' : failures >= 2 ? 'suspended for this session' :
+    if (!coexist && enabled(ctx)) await refreshWork(ctx);
+    const status = coexist ? 'disabled because another /handoff is loaded' : !enabled(ctx) ? 'off or unavailable' : failures >= 2 ? 'switch suspended; threshold compaction remains enabled when pi compaction is on' :
       !managing(ctx) ? 'using native lead compaction' : !switchHeldForActivity && guards.potential(ctx, settings.mainSwitch) ? 'on' :
       settingsOf(pi).enabled ? 'switch held; compaction in place' : 'switch held; pi compaction disabled';
     tell(ctx, `Auto-handoff ${status} at ${limit} (current: ${now}).`);

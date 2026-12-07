@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { querySwitchBlockers } from './subagent-status.ts';
 
 type RecordValue = Record<string, unknown>;
 const record = (raw: unknown): RecordValue => raw !== null && typeof raw === 'object' ? raw as RecordValue : {};
@@ -11,6 +12,9 @@ export function trackHandoffWork(pi: ExtensionAPI) {
   let untracked = false;
   let existing = false;
   let unresolvedNested = false;
+  let revision = 0;
+  let snapshot: Awaited<ReturnType<typeof querySwitchBlockers>>;
+  const changed = () => { revision++; snapshot = undefined; };
   const checkNested = (children: unknown) => {
     if (children === undefined) return;
     if (!Array.isArray(children) || children.some(raw => {
@@ -21,13 +25,16 @@ export function trackHandoffWork(pi: ExtensionAPI) {
   };
   const owned = (owner: unknown) => owner === undefined || owner === current?.sessionManager.getSessionId() ||
     owner === current?.sessionManager.getSessionFile();
-  pi.on('session_start', (_event, ctx) => {
+  pi.on('session_start', (event, ctx) => {
     current = ctx;
-    existing = ctx.sessionManager.getEntries().some(e => e.type === 'message' ||
+    changed();
+    // A manual replacement can inherit runs before the new runtime sees launch events.
+    existing = (event.reason !== undefined && event.reason !== 'startup') || ctx.sessionManager.getEntries().some(e => e.type === 'message' ||
       (e.type === 'custom_message' && e.customType !== 'pi-handoff'));
   });
   const off = [
     pi.events.on('task:subagent:lifecycle', raw => {
+      changed();
       const { id, status } = record(raw);
       const key = text(id);
       if (!key) { untracked = true; return; }
@@ -38,29 +45,39 @@ export function trackHandoffWork(pi: ExtensionAPI) {
     pi.events.on('subagent:async-started', raw => {
       const { id, runId, sessionId } = record(raw);
       if (!owned(sessionId)) return;
+      changed();
       const key = text(runId) ?? text(id);
       if (key) background.add(key); else untracked = true;
     }),
     pi.events.on('subagent:async-complete', raw => {
-      const { id, runId, sessionId, awaitedByWorkflow, nestedChildren } = record(raw);
+      const { id, runId, sessionId, awaitedByWorkflow, intercomDelivered, nestedChildren } = record(raw);
       const key = text(runId) ?? text(id);
       if (!owned(sessionId) && !(key && background.has(key))) return;
+      changed();
       if (!key) { untracked = true; return; }
       background.delete(key);
       checkNested(nestedChildren);
-      if (awaitedByWorkflow !== true) notices.add(key);
+      if (awaitedByWorkflow !== true && intercomDelivered !== true) notices.add(key);
     }),
     pi.events.on('subagent:foreground-complete', raw => {
       const { id, runId, sessionId } = record(raw);
       if (!owned(sessionId)) return;
+      changed();
       const key = text(runId) ?? text(id);
       if (key) notices.add(key); else untracked = true;
     }),
   ];
-  pi.on('session_shutdown', () => { for (const dispose of off) dispose?.(); current = undefined; });
-  const noRun = () => !untracked && !unresolvedNested && foreground.size === 0 && background.size === 0 &&
-    // After restart/reload we might have missed launch events belonging to this session.
-    !(existing && pi.getAllTools().some(t => t.name === 'subagent' || t.name === 'subagents_enable'));
+  pi.on('tool_call', e => { if (e.toolName === 'subagent' || e.toolName === 'subagent_supervisor') changed(); });
+  pi.on('session_shutdown', () => { changed(); for (const dispose of off) dispose?.(); current = undefined; });
+  const available = () => pi.getAllTools().some(t => t.name === 'subagent' || t.name === 'subagents_enable');
+  const refresh = async (ctx: ExtensionContext) => {
+    const generation = ++revision;
+    snapshot = undefined;
+    const reply = await querySwitchBlockers(pi, ctx, available() ? 125 : 15);
+    if (current && generation === revision) snapshot = reply;
+  };
+  const noRun = () => foreground.size === 0 && background.size === 0 &&
+    (snapshot?.noRun ?? (!untracked && !unresolvedNested && !(existing && available())));
   const clear = (ctx: ExtensionContext) => {
     if (!noRun()) return false;
     const pending = new Set<string>(), entered = new Set<string>(), delivered = new Set<string>();
@@ -83,12 +100,14 @@ export function trackHandoffWork(pi: ExtensionAPI) {
         if (id) pending.delete(id);
       }
     }
-    if (pending.size || [...notices].some(id => !delivered.has(id))) return false;
+    if (pending.size) return false;
+    if (snapshot) return snapshot.clear;
+    if ([...notices].some(id => !delivered.has(id))) return false;
     return !ctx.sessionManager.getBranch().some(e => {
       if (e.type !== 'custom' || e.customType !== 'subagent-notify-pending') return false;
       const content = record(record(e.data).message).content;
       return typeof content !== 'string' || !entered.has(content);
     });
   };
-  return { noRun, clear };
+  return { noRun, clear, refresh };
 }

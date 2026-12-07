@@ -10,12 +10,13 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
-CASES = ('settled', 'midrun', 'running', 'supervisor', 'notice', 'fallback', 'veto', 'autolearn', 'main', 'lead', 'decision', 'duplicate')
-SWITCHES = {'settled', 'midrun', 'autolearn', 'lead'}
+DEFAULT_CLI = ROOT / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
+CASES = ('settled', 'midrun', 'running', 'supervisor', 'notice', 'fallback', 'veto', 'autolearn', 'main-before', 'main-during', 'main-after', 'main-off', 'upstream-blocked', 'upstream-clear', 'lead', 'decision', 'duplicate')
+SWITCHES = {'settled', 'midrun', 'autolearn', 'lead', 'upstream-clear', 'main-before', 'main-during', 'main-after'}
 
 
-async def trial(case):
+async def trial(case, cli):
+    main_switch = case in {'main-before', 'main-during', 'main-after'}
     with tempfile.TemporaryDirectory(prefix=f'pi-team-rpc-{case}-') as sandbox:
         base = Path(sandbox)
         home, agent, sessions = [base / name for name in ('home', 'agent', 'sessions')]
@@ -23,7 +24,9 @@ async def trial(case):
             directory.mkdir(mode=0o700)
         env = {k: os.environ[k] for k in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR') if k in os.environ}
         env.update(HOME=str(home), USERPROFILE=str(home), PI_CODING_AGENT_DIR=str(agent), HANDOFF_RPC_CASE=case,
-                   PI_AUTO_HANDOFF_THRESHOLD='5', PI_AUTO_HANDOFF_MAIN_SWITCH='1' if case == 'main' else '0')
+                   PI_AUTO_HANDOFF_THRESHOLD='5')
+        if case == 'main-off':
+            env['PI_AUTO_HANDOFF_MAIN_SWITCH'] = '0'
         compaction = {'enabled': case not in SWITCHES and case != 'duplicate', 'keepRecentTokens': 150}
         if case == 'fallback':
             compaction['reserveTokens'] = 89_000
@@ -43,7 +46,7 @@ async def trial(case):
             owners = agent / 'teams/decision-pages/owners'
             owners.mkdir(parents=True)
             (owners / f"{sha256(b'lead:smoke').hexdigest()}.json").write_text('"0123456789abcdef0123456789abcdef"')
-        proc = await asyncio.create_subprocess_exec('node', str(CLI), '--session-dir', str(sessions),
+        proc = await asyncio.create_subprocess_exec('node', str(cli), '--session-dir', str(sessions),
             '--mode', 'rpc', '--model', 'handoff-fixture/mock', '--thinking', 'off', '--no-approve', '--no-extensions', '--no-mcp',
             '--no-skills', '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-builtin-tools',
             '-e', str(ROOT / 'tests/handoff-rpc-fixture.ts'), '-e', str(ROOT / 'index.ts'), cwd=base, env=env,
@@ -75,13 +78,28 @@ async def trial(case):
             ident = await send(command)
             return (await until(lambda e: e['type'] == 'response' and e.get('id') == ident))['data']
 
+        async def request_prompt(text):
+            ident = await send('prompt', message=text)
+            response = await until(lambda e: e['type'] == 'response' and e.get('id') == ident)
+            assert response['success'], response
+
         async def prompt(text):
             await send('prompt', message=text)
             await until(lambda e: e['type'] == 'agent_end')
 
         try:
             previous = (await request('get_state'))['sessionFile']
-            await prompt('Remember blue-sparrow. Ignore: ' + ' bird' * 600)
+            await prompt(('fixture-peers before ' if main_switch else '') + 'Remember blue-sparrow. Ignore: ' + ' bird' * 600)
+            if main_switch:
+                await request_prompt('/fixture-before')
+                deadline = time.monotonic() + 5
+                while True:
+                    seen = Path(previous).read_text()
+                    if 'fixture-mail-before' in seen and (case != 'main-before' or 'pi-team-decision-answers' in seen and
+                        (agent / 'teams/decision-pages/pages/0123456789abcdef0123456789abcdef/finished.json').exists()):
+                        break
+                    assert time.monotonic() < deadline, seen
+                    await asyncio.sleep(.05)
             await prompt(('use-fixture-tool ' if case in {'midrun', 'fallback'} else '') + 'Reply OK. Ignore: ' + ' sea' * 600)
             deadline = time.monotonic() + 6
             while True:
@@ -110,13 +128,41 @@ async def trial(case):
                 if case == 'lead':
                     lead = json.loads((agent / 'teams/smoke/lead.json').read_text())
                     assert (lead['sessionId'], lead['sessionFile']) == (state['sessionId'], state['sessionFile']), lead
-                await prompt('Keep the new branch.')
+                await prompt('fixture-peers after' if main_switch else 'Keep the new branch.')
+                if main_switch:
+                    deadline = time.monotonic() + 5
+                    while True:
+                        seen = Path(state['sessionFile']).read_text() if Path(state['sessionFile']).exists() else ''
+                        if 'fixture-mail-after' in seen and (case == 'main-before' or 'pi-team-decision-answers' in seen):
+                            break
+                        assert time.monotonic() < deadline, seen
+                        await asyncio.sleep(.05)
                 assert json.loads(Path(state['sessionFile']).read_text().splitlines()[0])['parentSession'] == previous
             else:
                 assert state['sessionFile'] == previous and doc_turns == int(case == 'veto'), (state, notices)
                 assert any(e['type'] == 'compaction' for e in old) == (case != 'duplicate'), (case, notices)
-                if case == 'main':
-                    assert any(p.name.startswith('m-') for p in (agent / 'teams').iterdir()), notices
+                if case == 'main-off':
+                    team, = (agent / 'teams').glob('m-*/team.json')
+                    assert json.loads(team.read_text())['session'] == state['sessionId']
+            if main_switch:
+                old = [json.loads(line) for line in Path(previous).read_text().splitlines()]
+                new = [json.loads(line) for line in Path(state['sessionFile']).read_text().splitlines()]
+                team, = [p for p in (agent / 'teams').iterdir() if p.name.startswith('m-')]
+                lead = json.loads((team / 'lead.json').read_text())
+                record = json.loads((team / 'team.json').read_text())
+                assert record['mainOwner'] == old[0]['id'] and record['session'] == lead['sessionId'] == new[0]['id'], (lead, record)
+                def messages(entries, kind):
+                    return [e for e in entries if e.get('customType') == kind]
+                assert len(messages(old, 'pi-team-mail')) == 1 and 'fixture-mail-before' in messages(old, 'pi-team-mail')[0]['content']
+                assert sorted(e['details']['body'] for e in messages(new, 'pi-team-mail')) == ['fixture-mail-after', 'fixture-mail-during']
+                assert len(messages(old, 'pi-team-decision-answers')) == int(case == 'main-before')
+                assert len(messages(new, 'pi-team-decision-answers')) == int(case != 'main-before')
+                ledger = [json.loads(line) for line in (team / 'ledger.jsonl').read_text().splitlines()]
+                assert sorted(e['id'] for e in ledger if e['event'] == 'sent') == sorted(e['id'] for e in ledger if e['event'] == 'delivered')
+                def peers(entries):
+                    return [json.loads(m['content'][0]['text']) for e in entries if (m := e.get('message', {})).get('toolName') == 'team_peers']
+                assert peers(old)[0]['team'] == peers(new)[0]['team'] == team.name
+                assert any(e.get('customType') == 'pi-team-main' and e.get('data', {}).get('team') == team.name for e in new)
         finally:
             proc.stdin.close()
             try:
@@ -130,6 +176,8 @@ async def trial(case):
             for notice in notices:
                 print(f'ui: {notice}')
         assert proc.returncode == 0, proc.returncode
+        if main_switch:
+            assert f'board {team.name} {new[0]["id"]}' in trace, trace
         if case == 'midrun':
             assert trace.index('tool_turn idle=false') < trace.index('document') < trace.index('before_switch'), trace
         if case not in SWITCHES | {'veto'}:
@@ -137,13 +185,20 @@ async def trial(case):
         print(f'{case}: PASS', flush=True)
 
 
-async def main(cases):
+async def main(cases, cli):
+    with tempfile.TemporaryDirectory(prefix='pi-team-rpc-version-') as base:
+        env = {'HOME': base, 'USERPROFILE': base, 'PI_CODING_AGENT_DIR': base, 'PATH': os.environ['PATH']}
+        proc = await asyncio.create_subprocess_exec('node', str(cli), '--version', cwd=base, env=env, stdout=asyncio.subprocess.PIPE)
+        stdout, _ = await proc.communicate()
+        assert proc.returncode == 0, proc.returncode
+        print(f'Pi {stdout.decode().strip()} ({cli})', flush=True)
     for case in cases:
-        await trial(case)
+        await trial(case, cli)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cli', type=lambda p: Path(p).resolve(), default=DEFAULT_CLI)
     parser.add_argument('cases', nargs='*', choices=CASES)
     args = parser.parse_args()
-    asyncio.run(main(args.cases or CASES))
+    asyncio.run(main(args.cases or CASES, args.cli))

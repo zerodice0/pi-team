@@ -19,7 +19,7 @@ export type Settings = { enabled: boolean; threshold: number; mainSwitch: boolea
 export async function loadSettings(): Promise<Settings> {
   const raw = Number(process.env.PI_AUTO_HANDOFF_THRESHOLD ?? 50);
   const env = Number.isFinite(raw) && raw >= 0 && raw < 100 && process.env.PI_AUTO_HANDOFF_THRESHOLD?.trim() !== '' ? raw : 50;
-  const result = { enabled: env > 0, threshold: env || 50, mainSwitch: process.env.PI_AUTO_HANDOFF_MAIN_SWITCH === '1' };
+  const result = { enabled: env > 0, threshold: env || 50, mainSwitch: process.env.PI_AUTO_HANDOFF_MAIN_SWITCH !== '0' };
   try {
     const saved = JSON.parse(await readFile(statePath(), 'utf8'));
     if (typeof saved.enabled === 'boolean') result.enabled = saved.enabled;

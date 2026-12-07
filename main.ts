@@ -38,7 +38,18 @@ interface LaunchReservation { counts: Map<string, number>; runId?: string; dir?:
 interface MainReload { background: Map<string, LaunchReservation>; question?: MainQuestion; usedMembers: boolean; count: number; warned: Set<string> }
 // /reload replaces extension instances without exiting Pi; only the matching session takes this handoff.
 const RELOAD = Symbol.for('pi-team.main-reload');
-const shared = globalThis as { [RELOAD]?: Map<string, MainReload> };
+const TRANSFERS = Symbol.for('pi-team.main-transfer');
+type MainTransfer = { team: string; preset: string; from: Participant; scope: string; token: string;
+  ready?: true; claimed?: true; claim?: () => void };
+const shared = globalThis as { [RELOAD]?: Map<string, MainReload>; [TRANSFERS]?: Map<string, MainTransfer> };
+
+export function prepareMainHandoff(sessionFile: string | undefined, team: string | undefined) {
+  const transfer = sessionFile && shared[TRANSFERS]?.get(sessionFile);
+  if (!transfer || team !== transfer.team) throw new Error('Missing or mismatched main team handoff reservation.');
+  transfer.ready = true;
+  transfer.claim?.();
+  return () => transfer.claimed === true;
+}
 export function occupiedSlots(role: string, rows: readonly Pick<Participant, 'role' | 'sessionFile' | 'key' | 'pid' | 'state'>[],
   reservations: readonly LaunchReservation[], live = isLive) {
   const registered = rows.filter(r => r.role === role);
@@ -128,6 +139,10 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     if (preset && event.reason === 'reload') {
       (shared[RELOAD] ??= new Map()).set(key, { background: new Map(background), question, usedMembers, count, warned });
     }
+    const claim = lead.row(), token = inbox.transferToken(), team = owner()?.team;
+    if (event.reason === 'new' && event.targetSessionFile && preset && claim && token && team) {
+      (shared[TRANSFERS] ??= new Map()).set(event.targetSessionFile, { team, preset, from: { ...claim }, scope, token });
+    }
     clearStateRecord(question);
     paneLocation = undefined; stopState(); unregister(); setPreset(); mailMode(false);
     launching.clear(); background.clear();
@@ -137,6 +152,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
   const inbox = mailboxReceiver(pi, owner, undefined, lead.row);
   // Children inherit this, so their routers read this session's overrides (/team effort, /team model).
   let key = '';
+  let scope = '';
   const setPreset = (next?: string) => {
     preset = next;
     setMainDisplaySession(next ? key : undefined);
@@ -331,14 +347,22 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     warnPreset(catalog, preset, ctx);
     return { presets, current: presets[preset], assignments: catalog.repositorySkills?.[preset], dropped: catalog.dropped[preset] };
   };
-  function activate(catalog: MainCatalog, name: string, ctx: ExtensionContext, restoring = false, reload?: MainReload) {
+  function activate(catalog: MainCatalog, name: string, ctx: ExtensionContext, restoring = false, reload?: MainReload, transfer?: MainTransfer) {
     warnPreset(catalog, name, ctx);
     unregister();
     try { syncRoles(catalog.presets[name], name, catalog.repositorySkills?.[name], true); }
     catch (e) { unregister(); throw e; }
     try {
       const team = mainRecord(key, ctx.cwd, name, paneLocation?.value);
-      lead.start(ctx, team, () => saveMainTeam(team, paneLocation?.ready));
+      const restored = transfer ? getTeam(transfer.team) : findMainTeam(key);
+      if (transfer && !restored) throw new Error('Main team was closed during handoff.');
+      if (restored) {
+        team.id = restored.id;
+        team.mainOwner = transfer?.scope ?? restored.mainOwner;
+      }
+      scope = team.mainOwner ?? key;
+      process.env.PI_TEAM_MAIN_SCOPE = scope;
+      lead.start(ctx, team, () => saveMainTeam(team, paneLocation?.ready, transfer?.from));
       if (preset && preset !== name) roleSkills?.clear(preset);
       setPreset(name);
       mailMode(true);
@@ -364,8 +388,9 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       timer ??= setInterval(() => tick(), 1000).unref();
       if (!restoring) decision.refresh();
     } catch (e) { inbox.stop(); unregister(); stopState(); setPreset(); mailMode(false); throw e; }
-    try { inbox.start(ctx); }
+    try { inbox.start(ctx, transfer?.token); }
     catch (e) {
+      if (transfer) throw e;
       const message = `pi-team: cannot open the main team's inbox: ${String(e)}`;
       if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`);
     }
@@ -388,13 +413,13 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
   // Where each role routes now; the orchestrator line shows the main model itself.
   function table(presets: Presets, ctx: ExtensionContext) {
     if (!preset || !presets[preset]) return '';
-    return routeTable(presets[preset], ctx.modelRegistry, readOverrides({ main: key }),
+    return routeTable(presets[preset], ctx.modelRegistry, readOverrides({ main: scope }),
       { role: 'orchestrator', model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, level: pi.getThinkingLevel() });
   }
   function off() {
     if (preset) roleSkills?.clear(preset);
     unregister();
-    try { remove(scopePath({ main: key })); } catch { /* nothing to drop */ }
+    try { remove(scopePath({ main: scope })); } catch { /* nothing to drop */ }
     if (preset) pi.appendEntry(entryType, { preset: null });
     clearStateRecord(undefined, true);
     stopState();
@@ -411,9 +436,10 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     const session = ctx.sessionManager.getSessionId();
     const reload = event.reason === 'reload' ? shared[RELOAD]?.get(session) : undefined;
     if (session !== key) warned = reload?.warned ?? new Set();
-    key = session;
+    key = scope = session;
     shared[RELOAD]?.delete(key);
     process.env.PI_TEAM_MAIN_KEY = key;
+    process.env.PI_TEAM_MAIN_SCOPE = scope;
     const herdr = herdrEnvironment();
     const lookup: NonNullable<typeof paneLocation> = { ready: false, value: { pane: herdr?.pane } };
     paneLocation = lookup;
@@ -427,13 +453,26 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       if (id && claim && refreshMainTeamPane(id, claim, value)) refresh();
     }).catch(() => { /* A display name must not prevent main mode from starting. */ });
     pruneOverrides();
+    const file = ctx.sessionManager.getSessionFile();
+    const candidate = file && event.reason === 'new' ? shared[TRANSFERS]?.get(file) : undefined;
+    const transfer = candidate && event.previousSessionFile === candidate.from.sessionFile ? candidate : undefined;
     let saved: string | null | undefined;
     for (const entry of ctx.sessionManager.getBranch() as { type: string; customType?: string; data?: { preset?: string | null } }[]) {
       if (entry.type === 'custom' && entry.customType === entryType) saved = entry.data?.preset ?? null;
     }
     const notify = (message: string, kind: 'info' | 'warning') => { if (ctx.hasUI) ctx.ui.notify(message, kind); else process.stderr.write(`${message}\n`); };
     try {
-      if (saved) activate(presetOf(saved), saved, ctx, true, reload); // the session restores its own model
+      if (transfer) {
+        // Some runtimes bind the incoming extension context before setup; others do so
+        // afterwards. Claim only once setup has reserved this exact destination and team.
+        const claim = () => {
+          shared[TRANSFERS]?.delete(file!);
+          activate(presetOf(transfer.preset), transfer.preset, ctx, true, undefined, transfer);
+          transfer.claimed = true;
+        };
+        if (transfer.ready) claim();
+        else transfer.claim = claim;
+      } else if (saved) activate(presetOf(saved), saved, ctx, true, reload); // the session restores its own model
       else if (saved !== null && (event.reason === 'startup' || event.reason === 'new')) {
         const host = hostPreset();
         if (host && !process.argv.some(a => a === '--model' || a.startsWith('--model='))) notify(await use(host, ctx), 'info');
@@ -551,7 +590,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       for (const [role, n] of inGroup) counts.set(role, Math.max(counts.get(role) ?? 0, n));
     }
     if (!counts.size) return;
-    const rows = members(mainTeamId(key));
+    const rows = members(owner()?.team ?? mainTeamId(key));
     const pending = pendingRuns().map(({ pending }) => pending);
     for (const [role, n] of counts) {
       const max = current?.[role]?.max;
@@ -586,7 +625,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       const team = owner(), claim = lead.row();
       if (!team || !claim || ctx.sessionManager.getSessionId() !== key) return;
       const registered = getLead(team.team);
-      if (registered?.pid === claim.pid && registered?.startedAt === claim.startedAt) return `main:${key}`;
+      if (registered?.pid === claim.pid && registered?.startedAt === claim.startedAt) return `main:${scope}`;
     },
     changed(link, restoring) {
       if (link) question = undefined;
@@ -599,17 +638,22 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     owner,
     state: () => state,
     progress: lead.progress,
-    // Only a future lease-preserving implementation can acknowledge a main-mode freeze.
-    handoffNoRun: () => !working && !launching.size && !pendingRuns().length,
-    handoffClear: (ctx: ExtensionContext) => !!preset && !question && !working && !launching.size &&
-      !pendingRuns().length && decision.handoffClear(ctx) && inbox.handoff('check'),
+    handoffNoRun: () => !working && !launching.size && !pendingRuns().length && !members(owner()?.team ?? mainTeamId(key)).some(isLive),
+    handoff: (ctx: ExtensionContext, action: 'check' | 'freeze' | 'release') => {
+      if (action === 'release') { decision.handoff(ctx, action); return inbox.handoff(action); }
+      if (!preset || question || working || launching.size || pendingRuns().length || !ctx.sessionManager.getSessionFile() ||
+          members(owner()?.team ?? mainTeamId(key)).some(isLive) || !decision.handoff(ctx, 'check')) return false;
+      if (!inbox.handoff(action)) return false;
+      if (action === 'freeze' && !decision.handoff(ctx, action)) { inbox.handoff('release'); return false; }
+      return true;
+    },
     decisionCommand: decision.command,
     decisionSetup: decision.configure,
     target(cwd: string): RouteTarget | undefined {
       if (!preset) return undefined;
       const { presets } = load();
       const team = findMainTeam(key);
-      return { scope: { main: key }, roles: presets[preset], cwd, label: team ? teamTitle(team) : `main mode ${preset}`, self: 'main' };
+      return { scope: { main: scope }, roles: presets[preset], cwd, label: team ? teamTitle(team) : `main mode ${preset}`, self: 'main' };
     },
     current(ctx: ExtensionContext) { return { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, level: pi.getThinkingLevel() }; },
     async command(args: string, ctx: ExtensionContext) {

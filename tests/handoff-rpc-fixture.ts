@@ -1,11 +1,18 @@
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { ownTeam, root, scopedTeams, teams } from '../registry.ts';
+import { status } from '../board.ts';
+import { send } from '../mailbox.ts';
+import { saveOutcome, savePage, writeData } from '../decision-store.ts';
 
 export default function fixture(pi: ExtensionAPI) {
   const scenario = process.env.HANDOFF_RPC_CASE;
   const trace = (message: string) => process.stderr.write(`fixture: ${message}\n`);
   let toolRan = false;
+  let peersTurn: string | undefined;
   let users = 0;
   let lesson = false;
   if (scenario === 'autolearn') pi.events.on('compaction:gate', raw => {
@@ -16,7 +23,53 @@ export default function fixture(pi: ExtensionAPI) {
     pi.sendMessage({ customType: 'fixture-lesson', content: 'Synthetic lesson', display: false }, { triggerTurn: true });
   });
   if (scenario === 'duplicate') pi.registerCommand('handoff', { async handler() {} });
-  if (scenario === 'main') pi.on('session_start', () => { pi.appendEntry('pi-team-main', { preset: 'claude' }); });
+  const main = scenario?.startsWith('main-');
+  if (main) {
+    const slug = '0123456789abcdef0123456789abcdef';
+    const dir = join(root, 'decision-pages');
+    const stage = (when: string) => {
+      const [team] = teams().filter(t => t.kind === 'main');
+      if (!team) throw new Error('Fixture has no main team');
+      const result = send(undefined, { to: `lead@${team.id}`, body: `fixture-mail-${when}` }, true);
+      if (result[0]?.state !== 'sent') throw new Error(`Mail ${when} was not accepted: ${JSON.stringify(result)}`);
+      if (when === 'before') {
+        const owner = `main:${team.session}` as const;
+        savePage(dir, { slug, owner, published: Date.now(), url: 'https://example.invalid/decision/',
+          transport: { answersUrl: 'data:application/json,%7B%7D' }, page: { title: 'Fixture decision', language: 'en',
+            questions: [{ id: 'pick', title: 'Pick one', context: '', visuals: [], options: [{ value: 'yes', label: 'Yes' }], freeText: false, note: false }] } });
+        writeData(join(dir, 'owners', `${createHash('sha256').update(owner).digest('hex')}.json`), slug);
+      }
+      if (scenario === `main-${when}`) {
+        if (!saveOutcome(dir, slug, { submittedAt: Date.now(), answers: { q1: 'yes' } })) throw new Error('Answer not accepted');
+      }
+      trace(`mail-${when} ${team.session}`);
+    };
+    pi.on('session_start', (e, ctx) => {
+      if (e.reason === 'startup') pi.appendEntry('pi-team-main', { preset: 'claude' });
+      if (e.reason === 'new') {
+        stage('during'); // Old runtime is gone; the new main listener has not started.
+        setTimeout(() => {
+          stage('after');
+          const viewer = { session: ctx.sessionManager.getSessionId() };
+          const team = scopedTeams(ctx.cwd, viewer).here.find(t => t.kind === 'main' && ownTeam(t, viewer));
+          trace(`board ${team?.id} ${team && status(team).lead?.sessionId}`);
+        }, 20).unref();
+      }
+    });
+    pi.registerCommand('fixture-before', { async handler() { stage('before'); } });
+  }
+  if (scenario === 'upstream-blocked' || scenario === 'upstream-clear') {
+    let session: string | undefined;
+    pi.on('session_start', (_event, ctx) => { session = ctx.sessionManager.getSessionFile() ?? ctx.sessionManager.getSessionId(); });
+    pi.events.on('subagents:rpc:v1:request', raw => {
+      const { requestId, method, params } = raw as { requestId: string; method: string; params: { includeSessionSwitchBlockers?: boolean } };
+      if (method !== 'status' || !params.includeSessionSwitchBlockers) return;
+      pi.events.emit(`subagents:rpc:v1:reply:${requestId}`, { version: 1, requestId, success: true, data: {
+        sessionSwitchBlockers: { version: 1, sessionId: session, activeRunCount: 0, hasNestedWork: false,
+          hasPendingResults: scenario === 'upstream-blocked', hasPendingSupervisorRequest: false },
+      } });
+    });
+  }
   pi.events.on('pi-subagents:runtime-agent-register:v1', raw => {
     (raw as { result?: unknown }).result = { ok: true, registration: { dispose() {} } };
   });
@@ -25,7 +78,7 @@ export default function fixture(pi: ExtensionAPI) {
     if (++users !== 2) return;
     if (scenario === 'running') pi.events.emit('subagent:async-started', { id: 'fixture-run', sessionId: ctx.sessionManager.getSessionId() });
     if (scenario === 'supervisor') pi.sendMessage({ customType: 'subagent_supervisor_request', content: 'Synthetic question', display: false, details: { requestId: 'fixture-question' } });
-    if (scenario === 'notice') pi.events.emit('subagent:async-complete', { runId: 'fixture-run', sessionId: ctx.sessionManager.getSessionId() });
+    if (scenario === 'notice' || scenario === 'upstream-clear') pi.events.emit('subagent:async-complete', { runId: 'fixture-run', sessionId: ctx.sessionManager.getSessionId() });
   });
   pi.on('session_before_switch', () => {
     trace('before_switch');
@@ -45,15 +98,17 @@ export default function fixture(pi: ExtensionAPI) {
       const prompt = JSON.stringify(context.messages.at(-1));
       const doc = prompt.includes('Write a Markdown handoff record');
       const tool = !toolRan && prompt.includes('use-fixture-tool');
+      const peer = main && prompt.includes('fixture-peers') && prompt !== peersTurn;
+      if (peer) peersTurn = prompt;
       if (doc) trace('document');
-      const content = tool ? [{ type: 'toolCall' as const, id: 'fixture-tool', name: 'handoff_fixture', arguments: {} }] : [{
+      const content = tool || peer ? [{ type: 'toolCall' as const, id: 'fixture-tool', name: peer ? 'team_peers' : 'handoff_fixture', arguments: {} }] : [{
         type: 'text' as const,
         text: doc ? ['Goal and user constraints', 'User decisions', 'State and verification', 'Open items and next step', 'Finished subagent runs', 'Worktrees, branches, files and artifacts']
           .map(h => `## ${h}\n\nSynthetic blue-sparrow.`).join('\n\n') : 'Synthetic blue-sparrow.',
       }];
-      const input = 10_000;
+      const input = main && !doc && !prompt.includes('Reply OK') ? 1_000 : 10_000;
       const message: AssistantMessage = { role: 'assistant', api: model.api, model: model.id, provider: model.provider, timestamp: Date.now(), content,
-        stopReason: tool ? 'toolUse' : 'stop', usage: { input, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: input + 20,
+        stopReason: tool || peer ? 'toolUse' : 'stop', usage: { input, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: input + 20,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
       queueMicrotask(() => { stream.push({ type: 'done', reason: message.stopReason as 'stop' | 'toolUse', message }); stream.end(); });
       return stream;

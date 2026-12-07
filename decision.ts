@@ -102,6 +102,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
   let active: { ctx: ExtensionContext; signal: AbortSignal; stop: () => void } | undefined;
   let timer: NodeJS.Timeout | undefined;
   let publishing = false;
+  let frozen = false;
   let checking = false;
   let current: DecisionLink | undefined;
   let queued: { slug: string; at: number } | undefined;
@@ -131,7 +132,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
   };
   const poll = async (restoring = false) => {
     const run = active;
-    if (!run || publishing || checking) return;
+    if (!run || publishing || checking || frozen) return;
     checking = true;
     try {
       const owner = options.owner(run.ctx);
@@ -304,5 +305,13 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
     const owner = options.owner(ctx);
     return !!owner && !publishing && !checking && !queued && !current && !exists(indexFor(dir, owner));
   };
-  return { command: handleCommand, configure, refresh: (restoring = true) => void poll(restoring), handoffClear };
+  const handoff = (ctx: ExtensionContext, action: 'check' | 'freeze' | 'release') => {
+    if (action === 'release') { frozen = false; void poll(); return true; }
+    // Main-mode transfers keep the same durable owner index. Only an in-flight write to
+    // the outgoing session (or an in-flight publication/check) makes that unsafe.
+    if (!options.owner(ctx) || publishing || checking || queued) return false;
+    if (action === 'freeze') frozen = true;
+    return true;
+  };
+  return { command: handleCommand, configure, refresh: (restoring = true) => void poll(restoring), handoffClear, handoff };
 }

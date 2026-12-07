@@ -16,7 +16,7 @@ export function findMainTeam(session?: string) {
   const id = session && mainTeamId(session);
   const team = id ? getTeam(id) : undefined;
   // The shortened ID is a storage key, not proof that the record belongs to this session.
-  return team?.kind === 'main' && team.session === session ? team : undefined;
+  return team?.kind === 'main' && team.session === session ? team : session ? teams().find(t => t.kind === 'main' && t.session === session) : undefined;
 }
 
 // A main team stores its pane for focusing but never a workspace: pi-team versions that predate main
@@ -30,16 +30,19 @@ export function mainRecord(session: string, cwd: string, preset: string, locatio
 
 // The lead's participant lock protects restored fields; the shared registry lock serializes icon
 // allocation with other main teams and worktree starts.
-export function saveMainTeam(team: Team, paneReady?: boolean) {
+export function saveMainTeam(team: Team, paneReady?: boolean, previous?: Pick<Participant, 'pid' | 'startedAt' | 'sessionId'>) {
   withTeamRegistryLock(() => {
     // A worktree start can replace its reservation with a record while we hold the registry lock.
     const reserved = reservedTeamIcon(team.id);
     const existing = getTeam(team.id);
-    if (existing ? existing.kind !== 'main' || existing.session !== team.session : reserved) {
+    const row = previous && getLead(team.id);
+    const transferring = previous && row?.pid === previous.pid && row?.startedAt === previous.startedAt &&
+      row?.sessionId === previous.sessionId && existing?.session === previous.sessionId;
+    if (existing ? existing.kind !== 'main' || (existing.session !== team.session && !transferring) : reserved || previous) {
       throw new Error(`Team ID ${team.id} is already in use.`);
     }
     writeTeam({
-      ...team, sessionName: paneReady ? team.sessionName : existing?.sessionName,
+      ...team, mainOwner: existing?.mainOwner ?? team.mainOwner, sessionName: paneReady ? team.sessionName : existing?.sessionName,
       icon: existing ? teamIcon(existing) : team.icon ?? unusedTeamIcon(team.id),
       createdAt: existing?.createdAt ?? team.createdAt, mainState: existing?.mainState,
       mainResumeQuestion: existing?.mainResumeQuestion,

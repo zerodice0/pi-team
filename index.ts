@@ -486,9 +486,8 @@ export default async function piTeam(pi: ExtensionAPI) {
   if (!team) registerHandoffStatus(pi, (ctx, action) => {
     const preset = main?.preset();
     const noRun = handoffWork.noRun();
-    // Main mail leases and decision ownership do not yet transfer. Do not advertise switchReady.
-    return preset ? { kind: 'main', preset, noRun: noRun && main!.handoffNoRun(),
-      clear: action === 'check' && handoffWork.clear(ctx) && main!.handoffClear(ctx) }
+    return preset ? { kind: 'main', preset, teamId: main!.owner()?.team, switchReady: true, noRun: noRun && main!.handoffNoRun(),
+      clear: action === 'release' ? main!.handoff(ctx, action) : handoffWork.clear(ctx) && main!.handoff(ctx, action) }
       : { kind: 'ordinary', noRun, clear: action === 'check' && handoffWork.clear(ctx) };
   });
   // Main mode restores its preset in its own session_start, which runs before this one.
@@ -646,7 +645,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     registerTeamSkills(pi, presets[team.preset], team.worktree, team.preset);
     registerTeamReport(pi, team, () => lead.update('done'));
   }
-  registerAutoHandoff(pi);
+  registerAutoHandoff(pi, handoffWork.refresh);
   const show = (ctx: ExtensionContext, output: string) => { if (ctx.hasUI) ctx.ui.notify(output, 'info'); else process.stdout.write(`${output}\n`); };
   pi.registerCommand('team', { description: 'Start, inspect, message or close a Pi team',
     getArgumentCompletions: prefix => teamCompletions(prefix, !!team, configCwd),
