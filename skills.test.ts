@@ -90,6 +90,28 @@ test('only the built-in modeler gets the reconstruction bundle and resolves it w
   }
 });
 
+test('reconstruction guidance and the quality planner name available modeler skills', () => {
+  const names = new Set([...item.skills ?? [], ...item.core ?? []]);
+  const skillDocs = reconstruction.map(name => join(reconstructionDir, name, 'SKILL.md'));
+  const compat = join(reconstructionDir, '..', 'references', 'blender-version-compat.md');
+  for (const path of [...skillDocs, compat]) {
+    const content = readFileSync(path, 'utf8');
+    for (const [, name] of content.matchAll(/`(blender-[a-z0-9-]+)(?:`| Recipe \d)/g)) {
+      assert.ok(names.has(name), `${path} routes to unavailable skill ${name}`);
+    }
+  }
+  const planner = join(reconstructionDir, 'quality-refinement-autoloop', 'scripts', 'ralph_autoloop_plan.py');
+  const source = readFileSync(planner, 'utf8');
+  const hints = source.match(/^SKILL_HINTS = \{\n([\s\S]*?)^\}/m)?.[1];
+  assert.ok(hints);
+  const candidates = [...hints.matchAll(/'([a-z][a-z0-9]*(?:-[a-z0-9]+)+)'/g)].map(([, name]) => name);
+  for (const required of ['blender-pbr-materials', 'blender-lighting-lookdev', 'blender-export-pipelines']) {
+    assert.ok(candidates.includes(required), `planner is missing ${required}`);
+  }
+  for (const name of candidates) assert.ok(names.has(name), `planner routes to unavailable skill ${name}`);
+  assert.doesNotMatch(source, /patch_skill_if_needed|release_prep_if_requested/);
+});
+
 test('lead and main mode route character and machine work to modeler when the role is present', () => {
   const presets = { mix: defaults.presets.base.roles };
   for (const prefix of ['pi-team.mix-', 'pi-team.']) {

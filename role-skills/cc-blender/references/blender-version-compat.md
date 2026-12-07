@@ -1,16 +1,16 @@
 # Blender Version Compatibility Matrix
 
-This plugin is developed against **Blender 5.1.1** (validated end-to-end on macOS). Most patches include forward/backward compatibility for **Blender 4.x** users.
+These are upstream CC Blender compatibility notes. The upstream plugin was validated on **Blender 5.1.1** on macOS; its patches include compatibility paths for **Blender 4.x**. This is not a support matrix for the pi-team Blender bundle. In pi-team, consult `blender-core` for the supported version and recipes.
 
-## Compat-critical patches in this plugin
+## Compatibility-sensitive Blender APIs
 
 | Patch | Blender 4.x behaviour | Blender 5.x behaviour | Strategy |
 |-------|----------------------|----------------------|----------|
-| EEVEE engine name (`blender-rendering` Recipe 3) | `BLENDER_EEVEE` (4.0–4.1) or `BLENDER_EEVEE_NEXT` (4.2+) | `BLENDER_EEVEE` (5.x renamed back) | `try`/`except` with fallback — works on every version |
-| Action F-curve access (`blender-animation` Recipe 3) | `action.fcurves` (legacy actions) | `action.layers[].strips[].channelbags[].fcurves` (layered actions only) | `get_fcurves_compat()` helper: tries `.fcurves` first, falls back to walking layers |
+| EEVEE engine name | `BLENDER_EEVEE` (4.0–4.1) or `BLENDER_EEVEE_NEXT` (4.2+) | `BLENDER_EEVEE` (5.x renamed back) | Try the available engine names with a fallback. |
+| Action F-curve access | `action.fcurves` (legacy actions) | `action.layers[].strips[].channelbags[].fcurves` (layered actions only) | Try `.fcurves` first, then walk layers if needed. |
 | `Mesh.use_auto_smooth` attribute | exists | **REMOVED** | Code wraps in `hasattr(mesh, 'use_auto_smooth')` or simply uses `bpy.ops.object.shade_smooth()` instead |
-| `Subsurface IOR` and `Weight` BSDF inputs (`blender-materials` Recipe 9) | Reachable by string-key lookup | `enabled=False` flag blocks string-key lookup | `set_input(node, name, value)` helper iterates inputs to find by name |
-| Coloured-glass volume density (`blender-materials` Recipe 6b) | Same physics — recipe values are version-agnostic | Same | No special handling needed |
+| `Subsurface IOR` and `Weight` BSDF inputs | Reachable by string-key lookup | `enabled=False` flag blocks string-key lookup | Iterate the inputs to find the socket by name. |
+| Coloured-glass volume density | Same physics — values are version-agnostic | Same | No special handling needed. For pi-team material guidance, use `blender-pbr-materials`. |
 
 ## What's NOT cross-tested
 

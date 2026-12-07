@@ -1,12 +1,12 @@
 ---
 name: blender-uv-texturing
-description: UV unwrap, atlas-map, project textures, use alpha decals, bake maps/lightmaps, and prepare texture-driven Blender assets for glTF/GLB export. Use whenever the user provides texture packs, texture atlases, decals, UV layouts, lightmaps, wants a texture to fit a mesh 1:1, or reports stretched/off textures. Pairs with reference-to-3d for template-accurate reconstruction and blender-pbr-materials for PBR values.
+description: Fit supplied textures to a reference-locked Blender model. Use when reconstructing an asset from a texture atlas, projecting source art from a reference view, mapping an alpha decal to match the source, or repairing a texture that does not line up with its template. Pairs with reference-to-3d and atlas-uv-fitting.
 ---
 
 
 ## MCP backend
 
-Use when: Texture atlas/UV/baking/lightmap/decal work in Blender; any request involving texture fit, UV islands, project-from-view, texture packs, alpha decals, or baked maps.
+Use this skill for reference-locked texture fit. For general unwrapping, baking, or texture setup without a source to match, use `blender-retopology-uv`, `blender-texture-baking`, or `blender-texturing`, respectively.
 
 Before the first Blender call, read the [pi-team Blender backend guide](../../references/mcp-backends.md). Use your role’s private headless Blender and resolve script paths relative to this skill’s `SKILL.md`.
 

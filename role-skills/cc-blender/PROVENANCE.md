@@ -62,8 +62,14 @@ assumes no triangle or file-size cap unless the brief sets one.
 The harmonizer's graph audit can read the bundled directories without the
 upstream plugin manifest. The quality and repair guidance diagnoses and reports
 skill gaps rather than patching or publishing the installed bundle during model
-work. The release checker and sanitizer are retained as upstream maintenance
-helpers, not part of a pi-team model run.
+work. The autoloop planner emits the mapped pi-team skill names and uses the
+same report-and-validate workflow. The release checker and sanitizer are
+retained as upstream maintenance helpers, not part of a pi-team model run.
+
+The compatibility notes distinguish upstream validation from pi-team support and
+no longer cite recipe numbers from excluded skills. The standalone installation
+notes are labelled as not applicable to pi-team. `blender-uv-texturing` now
+advertises source-locked texture fitting, not general unwrap, baking or setup.
 
 To update, compare the new upstream revision to these paths before replacing
 files. Keep the MIT notice, reapply the local routing changes, and update the

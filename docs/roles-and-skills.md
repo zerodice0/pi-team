@@ -6,6 +6,8 @@
 
 pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `video-edit-process`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
+기준 이미지에서 에셋을 재현하는 `cc-blender` 묶음에는 [RobLe3/cc-blender-skill](https://github.com/RobLe3/cc-blender-skill)의 스킬 21개가 들어 있습니다. [MIT 라이선스](../role-skills/cc-blender/LICENSE)를 따릅니다. 가져온 커밋과 pi-team에 맞게 바꾼 내용은 [출처 및 갱신 안내](../role-skills/cc-blender/PROVENANCE.md)에 기록했습니다.
+
 역할 전용 스킬은 팀원의 `skillPath`로 전달되며 메인 세션과 팀장의 기본 스킬 목록에는 들어가지 않습니다. 메인 모드와 팀장은 `team_role_skills`로 자기 세션에 필요한 역할의 스킬만 잠시 불러올 수 있습니다. 팀장은 `team_skills`로 검색한 스킬을 필요한 팀원에게 따로 줄 수도 있습니다.
 
 ## 위임과 보고

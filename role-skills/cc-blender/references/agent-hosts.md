@@ -1,6 +1,10 @@
-# Agent host capabilities and installation
+# Standalone CC Blender: agent host capabilities and installation
 
-These 30 `SKILL.md` folders are one shared source for Codex, Claude Code, and other
+This is upstream guidance for standalone installs, not pi-team. In pi-team, the
+`modeler` role already discovers its bundled skills. Do not run the install commands
+below; use the [pi-team backend guide](mcp-backends.md) instead.
+
+The upstream plugin's 30 `SKILL.md` folders are one shared source for Codex, Claude Code, and other
 skill-capable agents. Blender operations depend on the selected MCP backend, not on
 the model provider. Client compatibility still needs actual discovery and workflow
 tests; a generic MCP connection alone does not verify agent behavior.

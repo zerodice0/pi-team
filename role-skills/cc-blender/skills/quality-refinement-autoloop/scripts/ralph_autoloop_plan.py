@@ -16,9 +16,9 @@ SKILL_HINTS = {
     'multiview_depth': ['orthographic-registration','multiview-constraint-solver','multiview-fit-loop'],
     'uv_texture': ['blender-uv-texturing','atlas-uv-fitting'],
     'surface_coverage': ['closed-surface-uv-coverage','blender-uv-texturing'],
-    'look_lighting': ['reference-look-calibration','blender-materials','blender-lighting'],
+    'look_lighting': ['reference-look-calibration','blender-pbr-materials','blender-lighting-lookdev'],
     'animation': ['texture-state-animation','orbital-hud-motion','animation-quality-gate'],
-    'export_truth': ['blender-export','animation-quality-gate'],
+    'export_truth': ['blender-export-pipelines','animation-quality-gate'],
     'orchestration': ['blender-skill-harmonizer','quality-refinement-autoloop'],
 }
 
@@ -39,7 +39,7 @@ def main():
         'primary_failure':ranked[0],
         'failure_dimensions':ranked,
         'candidate_skills':sorted({s for d in ranked for s in SKILL_HINTS[d]}),
-        'phases':['freeze_baseline','capture_evidence','diagnose','decide_skill_gap','sanitize_lesson','patch_skill_if_needed','validate_skill','repair_product','release_prep_if_requested'],
+        'phases':['freeze_baseline','capture_evidence','diagnose','decide_skill_gap','report_skill_gap_if_needed','repair_product_if_supported','validate_repair'],
         'hard_gates':['do_not_rebuild_before_skill_gap_decision','do_not_publish_project_specific_terms','run_validation_report_before_final']
     }
     txt=json.dumps(plan,indent=2)
