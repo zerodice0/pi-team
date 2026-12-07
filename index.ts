@@ -9,7 +9,7 @@ import { createWriteStream, realpathSync } from 'node:fs';
 import { finished } from 'node:stream/promises';
 import { aliasHints, defaultTarget, delegate, readTargets, resolveTarget, showAliases, startNamed, type TeamTargets } from './aliases.ts';
 import { board, status, widget } from './board.ts';
-import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, setGoal, roleList, splitGoal, syncHerdrLabel } from './lifecycle.ts';
+import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, goalProbe, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, setGoal, roleList, splitGoal, syncHerdrLabel } from './lifecycle.ts';
 import { applyMainCache, cacheNotice, cacheReport, shellCache } from './cache.ts';
 import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTeams, usageLine } from './disk.ts';
 import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
@@ -516,6 +516,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     void ensureEmbeddingChoice(ctx, EMBEDDING_PROMPTER);
   });
   let leadLevelRef: (() => ThinkingLevel | undefined) | undefined;
+  let probeGoal: ((latest: Team, ctx: ExtensionContext) => void) | undefined;
   let decisionCommand = main?.decisionCommand;
   if (team) {
     if (realpathSync(process.cwd()) !== realpathSync(team.worktree)) throw new Error(`Launch the lead from its worktree: ${team.worktree}`);
@@ -525,6 +526,19 @@ export default async function piTeam(pi: ExtensionAPI) {
     try { if (refreshLeadPrompt(team, presets)) promptNote = 'pi-team: updated this team\'s lead prompt to the current guidance.'; }
     catch (e) { promptNote = `pi-team: could not update the lead prompt: ${e instanceof Error ? e.message : String(e)}`; }
     if (promptNote) pi.on('session_start', (_e, ctx) => { if (ctx.hasUI) ctx.ui.notify(promptNote, promptNote.includes('could not') ? 'warning' : 'info'); });
+    // ctx-probe record of the goal this lead's prompt carries; again when /team goal changes it. A record
+    // equal to the session's latest one is skipped, so a reload does not repeat it.
+    probeGoal = (latest: Team, ctx: ExtensionContext) => {
+      try {
+        const probe = goalProbe(latest);
+        if (!probe) return;
+        const last = ctx.sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === 'ctx-probe' && (e.data as { item?: string } | undefined)?.item === 'team-goal');
+        const before = last?.type === 'custom' ? last.data as typeof probe : undefined;
+        if (before && before.fullChars === probe.fullChars && before.injectedChars === probe.injectedChars && before.goalFile === probe.goalFile) return;
+        pi.appendEntry('ctx-probe', probe);
+      } catch { /* measurement only */ }
+    };
+    pi.on('session_start', (_e, ctx) => probeGoal?.(team, ctx));
     const required = await requiredExtensions();
     let registration: Registration | undefined;
     const orchestrator = presets[team.preset].orchestrator;
@@ -659,6 +673,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         if (!m) throw new Error(`Usage: /team ${verb} ${team ? '' : '<team> '}<${verb === 'title' ? 'title' : 'text'}>`);
         const change = verb === 'title' ? retitle : setGoal;
         const output = team ? change(team.id, m[1]) : change(m[1], m[2]);
+        if (team && verb === 'goal') { const latest = getTeam(team.id); if (latest) probeGoal?.(latest, ctx); }
         refresh(); return show(ctx, output);
       }
       if (verb === 'send') {

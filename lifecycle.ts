@@ -177,10 +177,60 @@ export function routingGuide(presets: Presets, preset: string, prefix = `pi-team
 }
 // Where and how a team is closed; a lead pane cannot do it, so leads must not tell the user to type it there.
 export const closeGuide = (id: string) => `Closing team ${id} happens in the main session (a pi in the repository that is not this lead), not in this lead pane: the user runs /team close ${id}, or asks the main session to close it. Add --confirm-lead while this lead still runs, --confirm-unmerged when the branch is not merged, or --keep-worktree to archive the team and keep its worktree and branch for the repository's own cleanup.`;
+// The lead prompt is sent with every request, so a long goal is cut to a short one plus the path of a
+// file holding the whole text. The lead also gets the full goal as its first message when the team
+// starts, and compaction keeps it verbatim; the file covers the rest (a resumed lead, a changed goal).
+// PI_CTX_TEAM_GOAL_CHARS sets the limit (default 1500); 0 injects the full goal as before.
+const defaultGoalChars = 1500;
+export function teamGoalChars() {
+  const raw = process.env.PI_CTX_TEAM_GOAL_CHARS;
+  const n = raw === undefined || !raw.trim() ? defaultGoalChars : Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : defaultGoalChars;
+}
+export const goalPath = (id: string) => join(teamDir(id), 'goal.md');
+// Cut at a paragraph end, else a sentence end, else a space, else (no break at all) at the limit.
+export function shortenGoal(goal: string, max: number) {
+  if (goal.length <= max) return goal;
+  const head = goal.slice(0, max);
+  const floor = Math.floor(max / 2);
+  const paragraph = head.lastIndexOf('\n\n');
+  if (paragraph >= floor) return head.slice(0, paragraph).trimEnd();
+  const ends = [...head.matchAll(/[.!?。！？…](?:["'”’)\]]*)(?=\s|$)|\n/gu)];
+  const sentence = ends.at(-1);
+  if (sentence && sentence.index + sentence[0].length >= floor) return head.slice(0, sentence.index + sentence[0].length).trimEnd();
+  const space = head.search(/\s\S*$/u);
+  if (space >= floor) return head.slice(0, space).trimEnd();
+  const last = head.charCodeAt(head.length - 1);
+  return (last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head).trimEnd();
+}
+// The goal as the lead prompt carries it. `file` is set when the goal was cut.
+export function goalSection(team: Team) {
+  const goal = team.goal, limit = teamGoalChars();
+  if (!(limit > 0) || goal.length <= limit) return { text: `Team goal:\n${goal}`, file: undefined };
+  const file = goalPath(team.id);
+  const note = `The goal above is cut to fit; the full ${goal.length}-character goal is in ${file}. Read that file when the full goal matters (scope, constraints, done criteria) and after the context is compacted.`;
+  // The whole section, note included, stays within the limit unless the limit is smaller than the note.
+  const short = shortenGoal(goal, Math.max(limit - note.length - 'Team goal (shortened):\n\n[...]\n\n'.length, Math.floor(limit / 2)));
+  return { text: `Team goal (shortened):\n${short}\n[...]\n\n${note}`, file };
+}
+// Keeps goal.md in step with the goal: written when the prompt cuts the goal, removed when it no longer does.
+function syncGoalFile(team: Team) {
+  const { file } = goalSection(team);
+  const path = goalPath(team.id);
+  if (!file) { rmSync(path, { force: true }); return; }
+  const text = `${team.goal}\n`;
+  if (readText(path) !== text) writeAtomic(path, text);
+}
+// The ctx-probe record for the goal this team's lead prompt carries, or undefined when the cap is off.
+export function goalProbe(team: Team) {
+  if (!(teamGoalChars() > 0)) return undefined;
+  const { text, file } = goalSection(team);
+  return { v: 1, item: 'team-goal', teamId: team.id, fullChars: team.goal.length, injectedChars: text.length, goalFile: file ?? null };
+}
 export function leadPrompt(team: Team, presets: Presets) {
   return [
     `You lead pi-team ${team.id} ("${teamTitle(team)}") in ${team.worktree}. Talk directly to the user. If the work changes course, the user can update the team goal with /team goal or retitle the team with /team title.`,
-    `Team goal:\n${team.goal}`,
+    goalSection(team).text,
     `Delegate with the subagent tool only to these member agents, using the exact names. Pick the member whose description fits the work:\n${roleList(presets, team.preset).map(r => `- ${r}`).join('\n')}\nNever pass model, cwd, worktree, an external runner, or a script workflow. Use async children when members must exchange mail.`,
     'To change which model or effort a role runs on, or to route the team through another preset\'s models, use team_route (action show lists the current routes; do not read preset files). When the user asks for a change, pass their words as approval and do it in the same turn. On your own you may only lower a role\'s effort or put a model already in its candidates first; propose anything else to the user.',
     routingGuide(presets, team.preset),
@@ -201,6 +251,7 @@ export const leadPromptPath = (id: string) => join(teamDir(id), 'lead-prompt.md'
 export function refreshLeadPrompt(team: Team, presets: Presets) {
   const path = leadPromptPath(team.id);
   const next = leadPrompt(team, presets);
+  syncGoalFile(team);
   if (readText(path) === next) return false;
   writeAtomic(path, next);
   return true;
@@ -351,6 +402,7 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
     mkdir(join(dir, 'inbox', 'lead'));
     mkdir(join(dir, 'members'));
     const promptPath = leadPromptPath(id);
+    syncGoalFile(team);
     writeAtomic(promptPath, leadPrompt(team, captured));
     writeTeam(team);
     const command = leadCommand(team, captured, ['--', p.goal]);
@@ -411,7 +463,9 @@ export function setGoal(id: string, goal: string) {
       if (latest?.workspace === next.workspace && herdrLabel(latest) === herdrLabel(next)) herdr(next.repo, 'workspace', 'rename', next.workspace, herdrLabel(next));
     } catch (e) { notes.push(`Herdr workspace label unchanged: ${e instanceof Error ? e.message : String(e)}`); }
   }
-  return [`Goal updated for ${id}. A running lead keeps its old system prompt until restarted.`, ...notes].join('\n');
+  const { file } = goalSection(next);
+  const where = file ? ` The full goal is saved in ${file}; the lead prompt carries only a shortened copy, so a running lead can read the file for the new goal.` : '';
+  return [`Goal updated for ${id}. A running lead keeps its old system prompt until restarted.${where}`, ...notes].join('\n');
 }
 // What closing a team would do, for a confirmation before anything changes.
 export function closePlan(id: string, keepWorktree = false) {
