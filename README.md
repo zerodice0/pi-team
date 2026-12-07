@@ -106,3 +106,14 @@ pi가 제공하는 패키지(`@earendil-works/*`, `typebox`)는 `peerDependencie
 ## 라이선스
 
 MIT
+
+## Tests
+
+Run Bun tests one file at a time, with a fresh agent directory beneath the system temp directory for each process. The test preload rejects the host agent directory; registry fixtures also reject a cached registry from another file.
+
+```sh
+scratch=$(mktemp -d)
+PI_CODING_AGENT_DIR="$scratch" bun test ./team-surfaces.test.ts
+```
+
+Remove the temporary directory after the test exits.

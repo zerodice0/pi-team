@@ -1,3 +1,4 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,7 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 mkdirSync(project);
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { modelsEntry, presetCatalog, roleAgent } = await import('./presets.ts');
 const { routingGuide } = await import('./lifecycle.ts');
 const { registerTeamSkills } = await import('./index.ts');

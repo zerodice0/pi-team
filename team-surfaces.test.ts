@@ -1,3 +1,4 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -22,6 +23,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
   rmSync(temp, { recursive: true, force: true });
 });
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { displayTeams, getTeam, ledger, locked, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
 const { headline, row } = await import('./frame.ts');
 const { mainHerdrState, nowToken } = await import('./herdr-status.ts');

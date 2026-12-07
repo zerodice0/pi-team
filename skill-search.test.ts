@@ -1,3 +1,4 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -25,6 +26,7 @@ after(async () => {
   }
   rmSync(temp, { recursive: true, force: true });
 });
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { presetCatalog } = await import('./presets.ts');
 const { registerTeamSkills } = await import('./index.ts');
 const { searchSkills, pendingSkillIndex } = await import('./skill-search.ts');

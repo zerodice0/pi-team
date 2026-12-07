@@ -1,3 +1,4 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
   rmSync(temp, { recursive: true, force: true });
 });
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { presetCatalog, roleAgent } = await import('./presets.ts');
 const { roleSkillCatalog, roleSkillsDir } = await import('./skills.ts');
 

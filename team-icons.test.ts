@@ -1,3 +1,4 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -18,6 +19,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
   rmSync(temp, { recursive: true, force: true });
 });
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { defaultIcons, getTeam, pickTeamIcon, root, teamDir, teamIcon, teamIconReservationPath, writeJson, writeTeam } = await import('./registry.ts');
 const { mainRecord, mainTeamId, saveMainTeam, writeMainState } = await import('./main-team.ts');
 const { writeLoadedRoleSkills } = await import('./role-skill-tool.ts');

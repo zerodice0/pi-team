@@ -1,3 +1,4 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,6 +25,7 @@ after(() => {
   }
   rmSync(temp, { recursive: true, force: true });
 });
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { default: piTeam } = await import('./index.ts');
 const { goalPath, goalProbe, goalSection, leadPrompt, leadPromptPath, refreshLeadPrompt, resumeCommand, setGoal, shortenGoal, teamGoalChars } = await import('./lifecycle.ts');
 const { getTeam, writeJson, writeTeam, teamDir } = await import('./registry.ts');

@@ -1,3 +1,4 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -16,6 +17,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
   rmSync(temp, { recursive: true, force: true });
 });
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { mainConfigPath, root, setHostPreset, updateMainConfig } = await import('./registry.ts');
 const { embeddingConfigPath, resetEmbeddingState } = await import('./embedding.ts');
 const { runSetup, setupHostOnly, setupSummary, setupVerb } = await import('./main-setup.ts');

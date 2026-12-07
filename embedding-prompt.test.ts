@@ -1,3 +1,4 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +21,7 @@ after(() => {
   }
   rmSync(temp, { recursive: true, force: true });
 });
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { default: piTeam } = await import('./index.ts');
 const { resetEmbeddingState, embeddingConfigPath, registerEmbeddingPrompter } = await import('./embedding.ts');
 const { writeTeam } = await import('./registry.ts');
