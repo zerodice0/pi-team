@@ -266,6 +266,8 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
   const { base, excludeTools } = memberTools(role, item);
   const mcp = item.mcp ?? [];
   const filesRequired = reportFilesRequired(role, item);
+  // A tool can save artifacts without being able to write a text report (for example image generation).
+  const canWriteReport = !item.readOnly && base.some(tool => tool === 'write' || tool === 'edit' || tool === 'bash');
   // Roles that only read and search are never held back by the skill choice, so they do not need its tool.
   const tools = base.some(gatedTool) ? [...base, skillSkipTool] : base;
   const gated = tools.includes(skillSkipTool);
@@ -283,8 +285,14 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     gated && skills.length ? `Your listed skills are how this role works, not optional reading. Before your first command, edit or other tool that changes anything, check them against the brief and the project rules and read the whole SKILL.md of each one that fits with the read tool (no offset or limit), starting with any skill the project rules or the brief name for this kind of work; if none fits, call ${skillSkipTool} with the reason. Other tools are refused until then.` : '',
     gated && (skills.length || core.found.length) ? 'A skill you follow sets the method; the brief\'s time box sets how much you do. When time is short, cut the scope of the work and report what is left; do not skip the steps or the documents the skill requires, and do not read them in part. A SKILL.md often sends you to documents in its own folder (references/…) for part of the work: read the ones it names for your task whole before that step. After your context is compacted the skill text is gone from it, so you will be asked to read again what your current step needs.' : '',
     'Follow the brief\'s Limits: append to the notes file after each step and stop to report before the time box ends, even if unfinished. If the brief leaves a choice open, take the safer option and state it.',
-    `Open with a Summary well under 1,500 characters: the short form of Result (1–2 sentences)${filesRequired ? ', Open issues, Changed files and Artifacts (paths)' : ' and Open issues'}. Give the verdict and remaining risks here. Say none where applicable.`,
-    `Then use Result; Checks (outcomes and not run); Open issues${filesRequired ? '; Changed files; Artifacts' : ''}. Show how you checked the result in the body; do not repeat the Summary at the end. Never report an unrun check as passed.${gated && (skills.length || core.found.length) ? ' Under Checks, name the skills you followed, or say that none applied, and name any part of a skill, or a document it points to, that you read only in part or skipped, with the reason.' : ''}`,
+    canWriteReport
+      ? `Save the full report before replying. Use the report path in the brief or, if the write scope allows it, a unique Markdown file under ${mode === 'main' ? '~/.cache/pi-team/reports/' : 'artifacts/'}. Do not use the launch output path, which stores your final answer. Keep writing any other reports and artifacts the work requires.`
+      : 'If you cannot write a text report, put the full report in your final answer, but keep it concise.',
+    canWriteReport
+      ? 'Keep the final answer short: give the outcome, only the facts, blockers or questions the coordinator needs for the next step or to tell the user, and a line "Full report: <path>" with the absolute path. If the brief does not permit a report file, give the full report in your final answer, but keep it concise.'
+      : '',
+    'For reviews, put the verdict and every P0 or P1 finding with its evidence in the final answer, not just in a file. Keep any required structured acceptance-report block in the final answer.',
+    `In the full report, use Result; Checks (outcomes and not run); Open issues${filesRequired ? '; Changed files; Artifacts' : ''}. Include evidence for the result, and say none where applicable. Never report an unrun check as passed.${gated && (skills.length || core.found.length) ? ' Under Checks, name the skills you followed, or say that none applied, and name any part of a skill, or a document it points to, that you read only in part or skipped, with the reason.' : ''}`,
     'Before polishing the report, identify which passages need a change and why. Change just those, or leave the report alone if none do. Compare the versions for numbers, paths, scope, conditions, negations, uncertainty and what was or was not verified. Keep required headings and structured acceptance-report blocks intact.',
     'Keep your context small; it is re-read on every turn. Read large files with line ranges or rg instead of printing whole files, except a skill you follow: read its SKILL.md whole, since the later sections carry the procedure and the documents to read next. Do not reread a file or image you already have unless it changed. When you are resumed for a follow-up, build on what you already read.',
     role === 'vision' ? 'Use `read` on the supplied image path and describe the actual visual content.' : '',

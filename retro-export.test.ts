@@ -38,6 +38,22 @@ const error = (hour: number, toolName: string, content: string) => entry(hour, {
 const compact = (hour: number) => ({ type: 'compaction', timestamp: new Date(at(hour)).toISOString() });
 const jsonl = (rows: object[]) => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
 
+test('retro export leaves referenced reports unavailable but keeps final-answer acceptance evidence', async t => {
+  const { write, exportJson } = fixture(t);
+  write('main/team.json', { id: 'main', kind: 'main', preset: 'mix' });
+  const evidence = { commandsRun: [{ command: 'test', result: 'failed', summary: 'fixture' }] };
+  const result = `Blocked.\nFull report: \`/never/open/private.md\`\n\n\`\`\`acceptance-report\n${JSON.stringify(evidence)}\n\`\`\``;
+  const sessionFile = write('task.jsonl', jsonl([{ ...turn(1, 1), message: { ...turn(1, 1).message, content: result } }]));
+  write('main/members/task.json', { sessionId: 'task', key: 'task', role: 'task', startedAt: at(1), at: at(2), state: 'done', sessionFile, result });
+  write('stats/task.json', { v: 1, team: 'main', teamKind: 'main', sessionId: 'task', key: 'task', role: 'task', state: 'done', startedAt: at(1), endedAt: at(2), turns: 1, cost: 1 });
+  const d = await exportJson();
+  assert.equal(d.checks.report.unavailable, 1);
+  assert.equal(d.checks.report.complete + d.checks.report.incomplete + d.checks.report.silent, 0);
+  assert.equal(d.checks.report.failed, 1);
+  assert.ok(d.checks.examples.items.some(example => example.kind === 'report:fileReference'));
+  assert.doesNotMatch(JSON.stringify(d), /private\.md/);
+});
+
 test('retro joins saved drafts, current measurements, run snapshots and local session evidence without sharing raw messages', async t => {
   const { write, draft, exportJson } = fixture(t);
   draft('work', ['Old signal.']);

@@ -15,7 +15,7 @@ import { herdrEnvironment } from './herdr-focus.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
-import { addedConditions, attentionGuide, routingGuide, scoutGuide } from './lifecycle.ts';
+import { addedConditions, attentionGuide, delegateCommandsGuide, delegatedReportGuide, routingGuide, scoutGuide } from './lifecycle.ts';
 import { isRepoSkill, repoSkills, repoSkillsForRole, roleSkillCatalog, scopedRepoSkill, type SkillAssignments } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { directMemberCall, hasWorkflow, launchGroups, resolveLaunchOutput, runHasSession, teamRunHint, type Launch } from './subagents.ts';
@@ -467,8 +467,10 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       ...Object.entries(available).map(([role, item]) => `- ${mainAgentName(role)}${item.description ? `: ${item.description}` : ''}`),
       [
         'Balance doing and delegating:',
-        '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single command.',
+        '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single short command with short output.',
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
+        delegateCommandsGuide,
+        delegatedReportGuide,
         scoutGuide,
         '- When the goal is unclear, ask the user before delegating.',
         '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session. The user can look up the URL with /team decision show. For a short decision in chat, use team_ask.',

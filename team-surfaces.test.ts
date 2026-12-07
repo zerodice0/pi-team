@@ -561,6 +561,25 @@ test('main and lead prompts treat a long-running tool notice as a status signal 
   assert.match(leadPrompt({ ...fixture('lead-attention', cwd), preset: 'test' }, sessionPresets), pattern);
 });
 
+test('both coordinator prompts delegate command-heavy work and consolidate user reports', async t => {
+  const cwd = checkout('command-work');
+  const { emit } = session(cwd, 'command-work-owner');
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  const sections: Record<string, string> = {};
+  await emit('before_agent_start', { systemPromptOptions: { sections } });
+  const main = sections['pi-team-main'];
+  const lead = leadPrompt({ ...fixture('lead-command-work', cwd), preset: 'test' }, sessionPresets);
+  assert.match(main, /Do it yourself when it is quick:[^\n]+single short command with short output/);
+  assert.match(lead, /Do it yourself when it is small:[^\n]+a git or file command with short output/);
+  assert.match(lead, /Always delegate builds, tests[^\n]+even a single command/);
+  for (const prompt of [main, lead]) {
+    assert.match(prompt, /Delegate work that needs several commands, such as host deploys or rollouts, usage or log analysis, build checks, or scripts across hosts\.[^\n]+task or the specialist[^\n]+keep the result, not the raw command output/);
+    assert.match(prompt, /use each result to move to the next step without reporting it to the user\. Report once at the end, summarizing from the members' report files or concise answers\./);
+    assert.match(prompt, /Report immediately if a step fails or blocks, the user must decide or approve something, or the user is giving feedback on drafts\./);
+  }
+});
+
 test('the lead prompt puts approved decisions and done criteria before editing guidance and the brief form', () => {
   const team = { ...fixture('lead-editing', checkout('lead-editing')), preset: 'test' };
   const prompt = leadPrompt(team, sessionPresets);

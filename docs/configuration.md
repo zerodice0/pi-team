@@ -23,6 +23,8 @@ pi-team을 고치며 쓰는 개발 기기에서는 저장소를 직접 받아 `p
 - 메인 세션: 셸 환경 변수 → `main.json`의 `cacheRetention`·`subagentCacheRetention` → pi 기본값(5분). `main.json`에 `cacheRetention`만 있으면 메인 세션의 서브에이전트는 `short`가 되며, `/team setup`도 이 경우 서브에이전트 값을 「지정 안 함 (cacheRetention이 있어 short)」로 보여 줍니다. `main.json`은 메인 모드를 켰는지와 관계없이 그 호스트의 모든 메인 세션에 적용됩니다.
 - 팀장과 구성원: 셸 환경 변수 → pi-team 기본값(팀장 `long`, 구성원 `short`). `main.json` 값은 팀장과 구성원에게 넘어가지 않습니다.
 
+역할별 캐시 보존은 지원하지 않습니다. pi-subagents는 실행을 요청한 프로세스의 `PI_SUBAGENT_CACHE_RETENTION`을 읽으며, 역할 설정이나 개별 실행 옵션으로 값을 받지 않습니다. `mobile-dev`, `modeler`, `qa-tester`만 따로 1시간으로 설정할 수는 없습니다. 셸에 `PI_SUBAGENT_CACHE_RETENTION=long`을 지정하면 기존 우선순위대로 해당 세션에서 시작하는 구성원 전체에 적용됩니다.
+
 ```sh
 # fish
 set -Ux PI_CACHE_RETENTION long

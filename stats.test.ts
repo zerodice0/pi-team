@@ -307,6 +307,23 @@ test('Korean briefs and file-only references are measured separately without ope
   assert.doesNotMatch(retro, /not in the standard form/);
 });
 
+test('a final answer pointing to a full report leaves its contents unchecked and preserves structured failures', () => {
+  const result = 'Request changes: P1 missing guard.\nFull report: `/never/exists/guide.md`';
+  for (const ref of [result, '수정 필요.\n- **전체 보고서:** `artifacts/review report.md`']) {
+    assert.deepEqual(reportCheck(ref, ['guide']), { chars: ref.length, missing: [], unchecked: 'file reference' });
+  }
+  assert.equal(reportCheck('Full report: none').unchecked, undefined);
+  const evidence = { criteriaSatisfied: [{ id: 'criterion-1', status: 'not-satisfied', evidence: 'P1' }],
+    commandsRun: [{ command: 'test', result: 'failed', summary: 'P1' }] };
+  const report = reportCheck(`${result}\n\n\`\`\`acceptance-report\n${JSON.stringify(evidence)}\n\`\`\``);
+  assert.deepEqual(report.structured, { failed: 1, notRun: 0, unmet: 1 });
+  const run = recordedRun('task-1', 'task', { report });
+  const retro = retroReport(run.team, [run]);
+  assert.match(retro, /report unchecked \(file reference\)/);
+  assert.doesNotMatch(retro, /reports? (were )?not in the standard form|no report/);
+  assert.match(retro, /Failed checks in structured reports: task-1 \(1\)/);
+});
+
 test('valid structured report evidence fills sections without concealing failed or unrun checks', () => {
   const body = { criteriaSatisfied: [{ id: 'criterion-1', status: 'not-satisfied', evidence: 'Fixture mismatch' }],
     changedFiles: [], residualRisks: [], commandsRun: [

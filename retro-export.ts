@@ -52,7 +52,7 @@ function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, limit: n
     const bKind = b?.unchecked ? 'fileReference' : !b ? 'unavailable' : !b.missing.length ? 'complete' : b.missing.length === briefHeadings.length ? 'notStandard' : 'partial';
     brief[bKind]++;
     for (const section of b?.missing ?? []) if (Object.hasOwn(brief.missing, section)) brief.missing[section]++;
-    const fKind = !finished(r.state) ? 'unfinished' : !f ? 'unavailable' : !f.missing.length ? 'complete' : f.chars < 80 ? 'silent' : 'incomplete';
+    const fKind = !finished(r.state) ? 'unfinished' : !f || f.unchecked ? 'unavailable' : !f.missing.length ? 'complete' : f.chars < 80 ? 'silent' : 'incomplete';
     report[fKind]++;
     if (f && fKind !== 'unfinished') {
       for (const section of f.missing) if (Object.hasOwn(report.missing, section)) report.missing[section]++;
@@ -63,7 +63,9 @@ function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, limit: n
     if (!s) continue;
     const point = { team: r.team, role: r.role, member: r.key, path: s.path };
     if (s.briefLine && (bKind === 'fileReference' || b?.missing.length)) examples.push({ ...point, line: s.briefLine, kind: `brief:${bKind}`, missing: b?.missing ?? [] });
-    if (s.reportLine && fKind !== 'complete' && fKind !== 'unfinished') examples.push({ ...point, line: s.reportLine, kind: `report:${fKind}`, missing: f?.missing ?? [] });
+    if (s.reportLine && fKind !== 'complete' && fKind !== 'unfinished') {
+      examples.push({ ...point, line: s.reportLine, kind: `report:${f?.unchecked ? 'fileReference' : fKind}`, missing: f?.missing ?? [] });
+    }
   }
   return { brief, report, examples: capped(examples, limit) };
 }

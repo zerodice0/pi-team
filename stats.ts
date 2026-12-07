@@ -59,7 +59,7 @@ export interface RunStat {
   // Members only: headings the lead's brief left out, and required content missing from the final report.
   brief?: { chars: number; missing: string[]; unchecked?: 'file reference' };
   // skills: listed skills the report's Checks section names, to compare with the reads on record.
-  report?: { chars: number; missing: string[]; skills?: string[]; structured?: { failed: number; notRun: number; unmet: number } };
+  report?: { chars: number; missing: string[]; unchecked?: 'file reference'; skills?: string[]; structured?: { failed: number; notRun: number; unmet: number } };
 }
 export const briefHeadings = ['Goal', 'Background', 'Read first', 'Do', 'Do not', 'Done when', 'Limits', 'Report'];
 export const reportHeadings = ['Result', 'Checks', 'Open issues', 'Changed files', 'Artifacts'];
@@ -130,6 +130,8 @@ function acceptanceReport(json: string): Acceptance | undefined {
   if (keys.length && keys.every(key => Object.hasOwn(fields, key) && fields[key as keyof Acceptance](data[key]))) return data as Acceptance;
 }
 
+// A file reference is not evidence of the report's contents. Never open paths supplied by a member here.
+const reportReference = new RegExp(String.raw`^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:Full report|전체 보고서)(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*${briefPath}[ \t]*$`, 'im');
 export const reportCheck = (result: string | undefined, skillNames: string[] = [], filesRequired = true): NonNullable<RunStat['report']> => {
   const sections = reportHeadings.map((): string[] => []);
   let evidence: Acceptance | undefined;
@@ -173,10 +175,11 @@ export const reportCheck = (result: string | undefined, skillNames: string[] = [
       unmet: (evidence.criteriaSatisfied ?? []).filter(c => c.status === 'not-satisfied').length };
   }
   // Names match as whole words, so blender-export is not found in blender-export-pipeline.
-  const checks = sections[1].length ? sections[1].join('\n') : text;
+  const reference = reportReference.test(text);
+  const checks = sections[1].length ? sections[1].join('\n') : reference ? '' : text;
   const skills = skillNames.filter(n => new RegExp(`(?<![\\w-])${escape(n)}(?![\\w-])`).test(checks));
-  return { chars: result?.length ?? 0, missing: reportHeadings.filter((_, i) => (filesRequired || i < 3) && !sections[i].length),
-    ...(skills.length ? { skills } : {}), ...(structured ? { structured } : {}) };
+  return { chars: result?.length ?? 0, missing: reference ? [] : reportHeadings.filter((_, i) => (filesRequired || i < 3) && !sections[i].length),
+    ...(reference ? { unchecked: 'file reference' } : {}), ...(skills.length ? { skills } : {}), ...(structured ? { structured } : {}) };
 };
 const ended = (state: string) => state === 'done' || state === 'failed' || state === 'stopped';
 // Briefs written before the standard form use other headings; judge missing headings only on briefs
@@ -184,7 +187,7 @@ const ended = (state: string) => state === 'done' || state === 'failed' || state
 const inForm = (b?: RunStat['brief']) => !!b && !b.unchecked && b.missing.length < briefHeadings.length;
 const recordedBrief = (r: Pick<RunStat, 'task' | 'brief'>) => isRevivalNotice(r.task) ? undefined : r.brief;
 const silentReport = (r?: { chars: number; missing: string[] }) => !!r && r.chars < 80 && r.missing.length > 0;
-const formalReport = (r?: { chars: number; missing: string[] }) => !!r && !silentReport(r) && r.missing.length === 0;
+const formalReport = (r?: RunStat['report']) => !!r && !r.unchecked && !silentReport(r) && r.missing.length === 0;
 // pi-subagents and pi both list skills as <skill><name/><description/><location/></skill>.
 export function listedSkills(prompt: string) {
   const block = /<available_skills>[\s\S]*?<\/available_skills>/.exec(prompt)?.[0] ?? '';
@@ -686,9 +689,11 @@ export function statsReport(stats: RunStat[], only?: string) {
     const gaps = formed.flatMap(r => r.brief!.missing).reduce<Record<string, number>>((m, h) => (m[h] = (m[h] ?? 0) + 1, m), {});
     if (checked.length) lines.push(`  briefs in the standard form: ${formed.length}/${checked.length}${Object.keys(gaps).length ? `; missing ${Object.entries(gaps).map(([h, n]) => `${h} ${n}/${formed.length}`).join(', ')}` : ''}`);
     if (briefed.length > checked.length) lines.push(`  briefs unchecked (file reference): ${briefed.length - checked.length}`);
-    const finished = runs.filter(r => r.report);
+    const finished = runs.filter(r => r.report && !r.report.unchecked);
     const silent = finished.filter(r => silentReport(r.report));
     if (finished.length) lines.push(`  reports in the standard form: ${finished.filter(r => formalReport(r.report)).length}/${finished.length}${silent.length ? `; ended without a report: ${silent.map(r => `${r.team}/${r.key} ${r.state}`).join(', ')}` : ''}`);
+    const referenced = runs.filter(r => r.report?.unchecked);
+    if (referenced.length) lines.push(`  reports unchecked (file reference): ${referenced.length}`);
     if (adopted.length) lines.push(`  adopted (used in half or more): ${adopted.join(', ')}`);
     if (retire.length) lines.push(`  retire candidates (listed ${MIN_RUNS}+ runs, never used): ${retire.length > 12 ? `${retire.slice(0, 12).join(', ')}, … (${retire.length})` : retire.join(', ')}`);
     if (assign.length) lines.push(`  assign candidates (used without being listed): ${assign.join(', ')}`);
@@ -883,7 +888,7 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
     const report = reportOf(r);
     const flags = [
       brief ? brief.unchecked ? `brief unchecked (${brief.unchecked})` : !inForm(brief) ? 'brief not in the standard form' : brief.missing.length ? `brief missing ${brief.missing.join(', ')}` : '' : '',
-      report ? silentReport(report) ? 'no report' : !formalReport(report) ? 'report not in the standard form' : '' : '',
+      report ? report.unchecked ? `report unchecked (${report.unchecked})` : silentReport(report) ? 'no report' : !formalReport(report) ? 'report not in the standard form' : '' : '',
       report?.structured ? `structured acceptance evidence (${report.structured.failed} failed checks, ${report.structured.notRun} checks not run, ${report.structured.unmet} unmet criteria)` : '',
       r.skills.extra?.length ? `read or ran scripts from unlisted skills: ${r.skills.extra.join(', ')}` : '',
       r.skills.skip ? `declared no skill fits: ${r.skills.skip}` : '',
@@ -943,7 +948,7 @@ export function retroSignals(teamId: string, runs: RunStat[], others: RunStat[],
   if (outside.length) notes.push(`${outside.length} of ${briefed.length} briefs were not in the standard form.`);
   const gaps = [...new Set(briefed.filter(r => inForm(r.brief)).flatMap(r => r.brief!.missing))];
   if (gaps.length) notes.push(`Standard-form briefs left out: ${gaps.join(', ')}.`);
-  const reported = runs.filter(r => r.report && !silentReport(reportOf(r)));
+  const reported = runs.filter(r => r.report && !r.report.unchecked && !silentReport(reportOf(r)));
   const loose = reported.filter(r => !formalReport(reportOf(r)));
   if (loose.length) notes.push(`${loose.length} of ${reported.length} reports were not in the standard form.`);
   for (const [field, label] of [['failed', 'Failed checks'], ['notRun', 'Checks not run'], ['unmet', 'Unmet criteria']] as const) {

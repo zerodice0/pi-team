@@ -38,6 +38,8 @@ npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
 
 preset을 생략하면 `/team main <preset> --default`로 저장한 기본 preset을 씁니다.
 
+두 모드 모두 여러 명령이 필요한 작업은 구성원에게 맡기고 결과만 받습니다. 여러 위임 단계가 이어지면 중간 결과는 다음 단계에 쓰고, 사용자에게는 마지막에 모아 보고합니다. 예외와 구성원 보고 방식은 [역할과 스킬](docs/roles-and-skills.md#위임과-보고)을 참고하세요.
+
 ## 주요 명령
 
 | 명령 | 설명 |

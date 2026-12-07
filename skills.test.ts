@@ -57,21 +57,30 @@ test('lead and main mode route character and machine work to modeler when the ro
 
 test('member report instructions follow their actual tool capabilities', () => {
   const base = defaults.presets.base.roles;
-  for (const role of ['scout', 'reviewer', 'vision', 'ux-reviewer', 'security-reviewer', 'art-reviewer'] as const) {
-    const item = { ...base[role], models: [] };
-    assert.equal(reportFilesRequired(role, item), false);
-    const prompt = roleAgent('mix', role, item).systemPrompt;
-    assert.match(prompt, /Open with a Summary[^\n]+Result \(1–2 sentences\) and Open issues\. Give the verdict and remaining risks here\./);
-    assert.match(prompt, /Then use Result; Checks \(outcomes and not run\); Open issues\. Show how you checked the result in the body; do not repeat the Summary at the end\./);
-    assert.doesNotMatch(prompt, /Changed files|Artifacts/);
+  for (const mode of ['team', 'main'] as const) {
+    for (const role of ['scout', 'reviewer', 'vision', 'ux-reviewer', 'security-reviewer', 'art-reviewer'] as const) {
+      const item = { ...base[role], models: [] };
+      assert.equal(reportFilesRequired(role, item), false);
+      const prompt = roleAgent('mix', role, item, mode).systemPrompt;
+      assert.match(prompt, /put the full report in your final answer, but keep it concise/);
+      assert.match(prompt, /In the full report, use Result; Checks \(outcomes and not run\); Open issues\./);
+      assert.match(prompt, /put the verdict and every P0 or P1 finding with its evidence in the final answer/);
+      assert.doesNotMatch(prompt, /Changed files|Artifacts|Full report: <path>/);
+    }
+    const image = roleAgent('mix', 'image', { ...base.image, models: [] }, mode).systemPrompt;
+    assert.match(image, /put the full report in your final answer, but keep it concise/);
+    assert.match(image, /Changed files; Artifacts\./);
+    assert.doesNotMatch(image, /Save the full report before replying/);
+    const prompt = roleAgent('mix', 'task', { ...base.task, models: [] }, mode).systemPrompt;
+    assert.match(prompt, /Save the full report before replying\.[^\n]+if the write scope allows it[^\n]+Do not use the launch output path/);
+    assert.ok(prompt.includes(`a unique Markdown file under ${mode === 'main' ? '~/.cache/pi-team/reports/' : 'artifacts/'}.`));
+    assert.match(prompt, /Keep the final answer short:[^\n]+facts, blockers or questions[^\n]+"Full report: <path>" with the absolute path/);
+    assert.match(prompt, /Keep any required structured acceptance-report block in the final answer\./);
+    assert.match(prompt, /In the full report, use Result; Checks \(outcomes and not run\); Open issues; Changed files; Artifacts\. Include evidence/);
   }
   assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'grep'] }), false);
   assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'bash'], readOnly: true }), false);
   assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'bash'] }), true);
-  const prompt = roleAgent('mix', 'task', { ...base.task, models: [] }).systemPrompt;
-  assert.match(prompt,
-    /Open with a Summary[^\n]+Changed files and Artifacts \(paths\)[^\n]*\n\nThen use Result; Checks.*Open issues; Changed files; Artifacts\. Show how you checked/);
-  assert.match(prompt, /Keep required headings and structured acceptance-report blocks intact\./);
 });
 
 test('default writing and review prompts limit prose changes to their role', () => {

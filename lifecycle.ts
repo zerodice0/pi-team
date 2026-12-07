@@ -98,6 +98,8 @@ export const cacheRetention = () => shellLead || 'long';
 export const memberCacheRetention = () => shellMember || 'short';
 export const attentionGuide = '- If a needs-attention notice only reports a long-running tool or no recent output, check status once if unsure; do not steer or tell the user unless the run is stuck or failed.';
 export const scoutGuide = '- For the same question, resume the earlier scout or pass its index instead of starting over. A different question or an independent review may start fresh.';
+export const delegateCommandsGuide = '- Delegate work that needs several commands, such as host deploys or rollouts, usage or log analysis, build checks, or scripts across hosts. Give it to task or the specialist whose role fits; keep the result, not the raw command output, in your context.';
+export const delegatedReportGuide = '- When work chains several delegated steps, use each result to move to the next step without reporting it to the user. Report once at the end, summarizing from the members\' report files or concise answers. Report immediately if a step fails or blocks, the user must decide or approve something, or the user is giving feedback on drafts.';
 
 // The lead works like main mode: small work itself, the rest to members. Each rule is one the lead
 // can check while working; a plain "delegate big work" let small jobs grow inside the lead (on
@@ -106,7 +108,9 @@ const balance = [
   'Do small work yourself and delegate the rest. Your context is re-read on every turn, so keep it for the user and for decisions:',
   '- Do it yourself when it is small: answering from what you know, reading one or two known files, an edit of a few lines in a file you already know, a git or file command with short output.',
   '- Delegate by field: when a member\'s description or skills cover the field of the work (for example 3D or Blender, 2D animation in OpenToonz, Flutter, Android or Kotlin, iOS or Swift, web UI, browser checks, images, security, reverse engineering), give it to that member. You do not carry those skills; the member does. The exception is an edit of a few lines in a file you already know.',
+  delegateCommandsGuide,
   '- Always delegate builds, tests, device or simulator runs, browser captures and long logs, even a single command: their output stays in your context. Review and verification go to reviewer, qa-tester or vision.',
+  delegatedReportGuide,
   '- Hand off midway: when work you started yourself has you reading more than 3-4 files, or fixing the same problem a third time, stop and brief a member with what you found so far (paths, findings, what failed).',
   '- Look at an image yourself only when you must judge it for the user, and not the same image twice.',
   '- For a follow-up on the same files, resume the member that did the previous round instead of starting a fresh one that has to reread everything: find its exact run id with subagent action "status" or "children.list" (a "Mission" id is not a run id), then call action "resume" with that id and a message. Start a fresh member only for a different role, when resume is rejected, or when the previous one has a very large context.',
@@ -151,7 +155,7 @@ export const briefForm = [
   '## Do not - write scope (which files or folders it may change), files to leave alone, invariants. Read-only roles: say so.',
   '## Done when - acceptance criteria and how to check them (commands, captures, numbers). For a prototype: the one question it answers, the one action it tests, and the observable signal that decides keep or drop; it stops at the time box with that verdict even when unfinished. For a generated asset: the pass or fail criteria the result is judged by.',
   '## Limits - a time box (default 30 minutes), a notes file to append after each step, and when to stop and report. The time box limits how much a member does, not how: it cuts scope rather than skip the steps or reading its skills require, so give modeling, animation and other skill-heavy work enough time or a narrower task. Keep notes, captures, evidence and other artifacts under artifacts/ in the team worktree; never in /tmp, the main checkout or another shared folder, which can be cleaned while the team runs. If the user or a document names another place, keep the originals under artifacts/ and copy them there when done.',
-  '## Report - what to return: the result, checks run and checks not run, open issues, changed files, artifact paths.',
+  '## Report - what outcome to return and what evidence belongs in the full report. If writes are restricted, name a permitted report path for a member that can write one.',
   'Add what the role needs: questions and evidence as path:line for investigation; findings P0-P2 with proof and a verdict for review; output paths for artifacts and captures.',
 ].join('\n');
 
