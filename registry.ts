@@ -1,5 +1,5 @@
-import { appendFileSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { appendFileSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { execFileSync } from 'node:child_process';
@@ -174,13 +174,42 @@ export function writeJson(path: string, value: unknown, createParent = true) { w
 export const mainConfigPath = join(root, 'main.json');
 export interface MainConfig { preset?: string; cacheRetention?: string; subagentCacheRetention?: string; retroHosts?: string[] }
 export const hostPreset = () => readJson<MainConfig>(mainConfigPath)?.preset || undefined;
-// Change only the preset, keeping the cache settings kept in the same file.
-export function setHostPreset(preset: string | undefined) {
-  locked(`${mainConfigPath}.lock`, () => {
-    const { preset: _old, ...rest } = readJson<MainConfig>(mainConfigPath) ?? {};
-    const next = preset ? { preset, ...rest } : rest;
-    if (Object.keys(next).length) writeJson(mainConfigPath, next); else remove(mainConfigPath);
+export type MainConfigObject = Record<string, unknown>;
+const notObject = () => new Error('Invalid Pi teams/main.json configuration.');
+// The file a path stands for. A symlink is followed, also a dangling one, so an edit never replaces the link itself.
+function realConfigPath(path: string) {
+  if (!exists(path)) return path;
+  try { return realpathSync(path); }
+  catch (e) {
+    if (errorCode(e) !== 'ENOENT') throw e;
+    return resolve(dirname(path), readlinkSync(path));
+  }
+}
+// The one safe way to edit main.json. Under main.json.lock it reads the current file, lets `change` edit a
+// copy (mutate it or return a new object), runs `validate` on the result and only then replaces the file
+// atomically. Unknown keys, their order, the indentation (compact stays compact) and CRLF line endings are
+// kept, and a symlinked main.json is edited at its target. A throwing `change` or `validate` leaves the file as
+// it was. An absent file is created only when the result is not empty. `path` exists for tests.
+export function updateMainConfig(change: (config: MainConfigObject) => MainConfigObject | void, validate?: (config: MainConfigObject) => void, path = mainConfigPath) {
+  locked(`${path}.lock`, () => {
+    const target = realConfigPath(path);
+    const text = readText(target);
+    const current: unknown = text === undefined ? {} : JSON.parse(text);
+    if (!current || typeof current !== 'object' || Array.isArray(current)) throw notObject();
+    const draft = structuredClone(current) as MainConfigObject;
+    const next = change(draft) ?? draft;
+    if (!next || typeof next !== 'object' || Array.isArray(next)) throw notObject();
+    validate?.(next);
+    if (text === undefined && !Object.keys(next).length) return;
+    const indent = text === undefined ? '  ' : text.match(/\r?\n([ \t]+)"/)?.[1] ?? '';
+    const newline = text?.includes('\r\n') ? '\r\n' : '\n';
+    const output = JSON.stringify(next, null, indent).replaceAll('\n', newline) + newline;
+    if (output !== text) writeAtomic(target, output);
   });
+}
+// Change only the preset, keeping every other key of the file.
+export function setHostPreset(preset: string | undefined) {
+  updateMainConfig(config => { if (preset) config.preset = preset; else delete config.preset; });
 }
 export function pidLive(pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;

@@ -288,5 +288,15 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
       }
     } catch (e) { notify(ctx, `pi-team decision page: ${String(e)}`, 'warning'); }
   }
-  return { command: handleCommand, refresh: (restoring = true) => void poll(restoring) };
+  // Access setup does not touch a page, so a main session can run it from /team setup without a decision run
+  // (main mode on) or an owner; it only needs the session this extension instance started in.
+  async function configure(ctx: ExtensionContext) {
+    const run = active;
+    if (!run) return notify(ctx, '결정 페이지 설정은 시작된 세션에서만 실행할 수 있습니다.', 'warning');
+    if (!ctx.hasUI) return notify(ctx, '결정 페이지 설정에는 대화형 화면이 필요합니다.', 'warning');
+    if (publishing) return notify(ctx, '결정 페이지를 게시하는 중입니다. 끝난 뒤에 다시 시도하세요.', 'warning');
+    try { await setup(ctx, run.signal, true); }
+    catch (e) { notify(ctx, `pi-team decision page: ${String(e)}`, 'warning'); }
+  }
+  return { command: handleCommand, configure, refresh: (restoring = true) => void poll(restoring) };
 }

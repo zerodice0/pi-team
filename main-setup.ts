@@ -1,0 +1,208 @@
+import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { checkpointLimits } from './checkpoint.ts';
+import { decisionConfig, external } from './decision-store.ts';
+import { mainConfigPath, readJson, updateMainConfig, type MainConfigObject } from './registry.ts';
+import { validateRetroHosts } from './retro-hosts.ts';
+
+export const setupCommand = '/team setup';
+export const setupHostOnly = `${setupCommand}은 이 호스트 전체에 적용되는 설정입니다. 팀장이나 구성원 세션이 아니라 메인 세션에서 실행하세요.`;
+
+export interface SetupOptions {
+  /** The settings file; tests point it at a temporary directory. */
+  path?: string;
+  presetNames(): string[];
+  /** Runs the decision page access setup. Left out when this session cannot run it. */
+  decisionSetup?(ctx: ExtensionContext): Promise<void>;
+}
+
+const cacheValues = ['long', 'short', 'none'];
+const unset = '지정 안 함';
+const none = '없음';
+const back = '← 뒤로';
+const close = '닫기';
+const cacheKeys = [
+  { key: 'cacheRetention', name: '메인 세션' },
+  { key: 'subagentCacheRetention', name: '서브에이전트' },
+] as const;
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+
+// Each reader turns the stored value into a short line for the menu; a value the extension would reject
+// is shown as invalid instead of hiding the problem.
+const invalid = '올바르지 않은 값';
+function presetLabel(config: MainConfigObject) {
+  return typeof config.preset === 'string' && config.preset ? config.preset : none;
+}
+function cacheLabel(config: MainConfigObject) {
+  const value = (key: (typeof cacheKeys)[number]['key']) => config[key] === undefined ? unset : cacheValues.includes(config[key] as string) ? String(config[key]) : invalid;
+  return cacheKeys.map(({ key, name }) => `${name} ${value(key)}`).join(', ');
+}
+function retroLabel(config: MainConfigObject) {
+  try { return validateRetroHosts(config.retroHosts).join(', ') || none; } catch { return invalid; }
+}
+function checkpointLabel(config: MainConfigObject) {
+  try {
+    const limits = checkpointLimits(config.checkpoint);
+    if (!limits) return '끔';
+    return `${config.checkpoint === undefined ? '기본값, ' : ''}비용 $${limits.cost}, 압축 ${limits.compactions}회`;
+  } catch { return invalid; }
+}
+function decisionLabel(config: MainConfigObject) {
+  try {
+    const value = decisionConfig(config.decisionPages);
+    if (external(value)) return '외부 게시 명령';
+    if (value.publicUrl) return `공개 주소 ${value.publicUrl}`;
+    return `${value.bind}:${value.port}`;
+  } catch { return invalid; }
+}
+
+function readConfig(path: string): MainConfigObject {
+  const config = readJson<unknown>(path);
+  if (config === undefined) return {};
+  if (!isRecord(config)) throw new Error('main.json은 JSON 객체여야 합니다.');
+  return config;
+}
+const lines = (config: MainConfigObject) => [
+  ['기본 preset', presetLabel(config)],
+  ['캐시 보존', cacheLabel(config)],
+  ['회고 호스트', retroLabel(config)],
+  ['장기 실행 알림', checkpointLabel(config)],
+  ['결정 페이지', decisionLabel(config)],
+];
+/** The current values and how to change them, for sessions without a screen. */
+export function setupSummary(path = mainConfigPath) {
+  let config: MainConfigObject;
+  try { config = readConfig(path); } catch (e) { return `${path}를 읽을 수 없습니다: ${message(e)}`; }
+  return [`pi-team 호스트 설정 (${path})`, ...lines(config).map(([name, value]) => `- ${name}: ${value}`),
+    `값을 바꾸려면 대화형 메인 세션에서 ${setupCommand}을 실행하세요.`].join('\n');
+}
+
+/**
+ * What `/team setup` does in a given session. Returns text to print, or nothing once the menu has run.
+ * A team lead gets an explanation, a session without a screen gets the current values.
+ */
+export async function setupVerb(ctx: ExtensionContext, options: SetupOptions & { lead: boolean }): Promise<string | undefined> {
+  if (options.lead) return setupHostOnly;
+  if (!ctx.hasUI) return setupSummary(options.path);
+  await runSetup(ctx, options);
+}
+
+/** The settings menu of a main session: pick an item, edit it, and come back to the list until it is closed. */
+export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
+  const path = options.path ?? mainConfigPath;
+  const { ui } = ctx;
+  const notify = (text: string, kind: 'info' | 'warning' | 'error' = 'info') => ui.notify(text, kind);
+  // Saving is the only place that writes; a rejected value or an unreadable file is reported and nothing changes.
+  const save = (change: (config: MainConfigObject) => void, validate: (config: MainConfigObject) => void, done: string) => {
+    try { updateMainConfig(config => { change(config); }, validate, path); }
+    catch (e) { notify(`저장하지 못했습니다: ${message(e)}`, 'error'); return false; }
+    notify(done);
+    return true;
+  };
+  const current = () => readConfig(path);
+  // Asks until the answer passes `check` or the user cancels, so a typo keeps the user on the same item.
+  async function ask<T>(title: string, placeholder: string, check: (text: string) => T): Promise<T | undefined> {
+    for (;;) {
+      const text = await ui.input(title, placeholder);
+      if (text === undefined) return;
+      try { return check(text); } catch (e) { notify(message(e), 'warning'); }
+    }
+  }
+
+  async function editPreset() {
+    const config = current();
+    const names = options.presetNames();
+    const clear = '기본 preset 지우기';
+    const choice = await ui.select(`기본 preset (현재: ${presetLabel(config)})`, [...names, clear, back]);
+    if (choice === undefined || choice === back) return;
+    if (choice === clear) {
+      save(c => { delete c.preset; }, () => {}, '기본 preset을 지웠습니다. 새로 시작하는 세션부터 적용됩니다.');
+      return;
+    }
+    if (!names.includes(choice)) return;
+    save(c => { c.preset = choice; }, c => { if (c.preset !== undefined && (typeof c.preset !== 'string' || !names.includes(c.preset))) throw new Error('알 수 없는 preset입니다.'); },
+      `기본 preset을 ${choice}(으)로 저장했습니다. 새로 시작하는 세션부터 적용됩니다.`);
+  }
+
+  async function editCache() {
+    for (;;) {
+      const config = current();
+      const rows = cacheKeys.map(({ key, name }) => `${name}: ${config[key] === undefined ? unset : String(config[key])}`);
+      const picked = await ui.select('캐시 보존', [...rows, back]);
+      const index = picked === undefined ? -1 : rows.indexOf(picked);
+      if (index < 0) return;
+      const { key, name } = cacheKeys[index];
+      const choice = await ui.select(`${name} 캐시 보존 (현재: ${rows[index].split(': ')[1]})`, [...cacheValues, unset, back]);
+      if (choice === undefined || choice === back) continue;
+      const value = choice === unset ? undefined : choice;
+      if (value !== undefined && !cacheValues.includes(value)) continue;
+      save(c => { if (value === undefined) delete c[key]; else c[key] = value; },
+        c => { if (c[key] !== undefined && !cacheValues.includes(c[key] as string)) throw new Error(`${key}는 long, short, none 중 하나여야 합니다.`); },
+        `${name} 캐시 보존을 ${value ?? unset}(으)로 저장했습니다. 새로 시작하는 세션부터 적용됩니다. 셸에 ${key === 'cacheRetention' ? 'PI_CACHE_RETENTION' : 'PI_SUBAGENT_CACHE_RETENTION'}이 지정되어 있으면 그 값이 우선합니다.`);
+    }
+  }
+
+  async function editRetroHosts() {
+    const config = current();
+    const hosts = await ask(`회고 호스트 (현재: ${retroLabel(config)})\n쉼표나 공백으로 구분해 SSH 대상을 입력하세요. 비워 두고 확인하면 목록을 지웁니다.`, 'review-box, reader@other-box', text => {
+      const list = text.split(/[\s,]+/).filter(Boolean);
+      try { return validateRetroHosts(list); } catch (e) { throw new Error(`입력을 저장하지 않았습니다. ${message(e)}`); }
+    });
+    if (hosts === undefined) return;
+    save(c => { if (hosts.length) c.retroHosts = hosts; else delete c.retroHosts; }, c => { validateRetroHosts(c.retroHosts); },
+      `${hosts.length ? `회고 호스트를 ${hosts.join(', ')}(으)로 저장했습니다.` : '회고 호스트를 지웠습니다.'} 다음 /team retro 실행부터 적용됩니다.`);
+  }
+
+  async function editCheckpoint() {
+    const config = current();
+    const off = '끄기', defaults = '기본값 사용 (비용 $20, 압축 5회)', custom = '직접 입력';
+    const choice = await ui.select(`장기 실행 알림 (현재: ${checkpointLabel(config)})`, [off, defaults, custom, back]);
+    const applied = '새로 시작하는 구성원부터 적용됩니다. 이미 실행 중인 구성원은 이전 값을 씁니다.';
+    const check = (c: MainConfigObject) => { checkpointLimits(c.checkpoint); };
+    if (choice === off) save(c => { c.checkpoint = false; }, check, `장기 실행 알림을 껐습니다. ${applied}`);
+    else if (choice === defaults) save(c => { delete c.checkpoint; }, check, `장기 실행 알림을 기본값으로 되돌렸습니다. ${applied}`);
+    else if (choice === custom) {
+      const limits = checkpointLimits(config.checkpoint) || undefined;
+      const cost = await ask('알림을 보낼 비용 간격(달러, 0보다 큰 숫자)', String(limits?.cost ?? 20), text => {
+        const value = Number(text.trim());
+        if (!text.trim()) throw new Error('비용을 입력하세요.');
+        try { checkpointLimits({ cost: value }); } catch { throw new Error('비용은 0보다 큰 숫자여야 합니다.'); }
+        return value;
+      });
+      if (cost === undefined) return;
+      const compactions = await ask('알림을 보낼 압축 횟수 간격(0보다 큰 정수)', String(limits?.compactions ?? 5), text => {
+        const value = Number(text.trim());
+        if (!text.trim()) throw new Error('압축 횟수를 입력하세요.');
+        try { checkpointLimits({ compactions: value }); } catch { throw new Error('압축 횟수는 0보다 큰 정수여야 합니다.'); }
+        return value;
+      });
+      if (compactions === undefined) return;
+      save(c => { c.checkpoint = { cost, compactions }; }, check, `장기 실행 알림을 비용 $${cost}, 압축 ${compactions}회로 저장했습니다. ${applied}`);
+    }
+  }
+
+  async function editDecisionPages() {
+    if (!options.decisionSetup) return notify(`이 세션에서는 결정 페이지 설정을 열 수 없습니다. 대신 /team decision setup을 실행하세요.`, 'warning');
+    await options.decisionSetup(ctx);
+  }
+
+  // The menu entries in display order. The embedding server settings entry belongs after the decision pages
+  // entry: the shared embedding settings screen is added here by a later change, so nothing is listed for it yet.
+  const items: { name: string; value(config: MainConfigObject): string; edit(): Promise<unknown> }[] = [
+    { name: '기본 preset', value: presetLabel, edit: editPreset },
+    { name: '캐시 보존', value: cacheLabel, edit: editCache },
+    { name: '회고 호스트', value: retroLabel, edit: editRetroHosts },
+    { name: '장기 실행 알림', value: checkpointLabel, edit: editCheckpoint },
+    { name: '결정 페이지', value: decisionLabel, edit: editDecisionPages },
+  ];
+  for (;;) {
+    let labels: string[];
+    try { const config = current(); labels = items.map(item => `${item.name}: ${item.value(config)}`); }
+    catch (e) { return notify(`${path}를 읽을 수 없습니다: ${message(e)} 파일을 고친 뒤 다시 실행하세요.`, 'error'); }
+    const choice = await ui.select('pi-team 설정', [...labels, close]);
+    const index = choice === undefined ? -1 : labels.indexOf(choice);
+    if (index < 0) return;
+    try { await items[index].edit(); }
+    catch (e) { notify(`설정을 처리하지 못했습니다: ${message(e)}`, 'error'); }
+  }
+}

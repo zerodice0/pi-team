@@ -15,6 +15,7 @@ import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTea
 import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
 import { teamPanel } from './panel.ts';
 import { herdrStatus, mainHerdrState } from './herdr-status.ts';
+import { setupVerb } from './main-setup.ts';
 import { decideTool, decisionActions, decisionUsage, registerDecisionSession } from './decision.ts';
 import { oneLine } from './frame.ts';
 import { maskSecrets } from './step.ts';
@@ -335,8 +336,8 @@ export function startNotes(ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>
 }
 const closeFlags = ['--confirm-lead', '--confirm-unmerged', '--keep-worktree'];
 // Completions for /team: the subcommand, then team IDs, presets or fixed words where an argument takes one.
-const leadVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'done', 'clean', 'cache', 'close'];
-const mainVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'clean', 'cache', 'main', 'start', 'delegate', 'alias', 'collect', 'resume', 'close'];
+const leadVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'done', 'clean', 'cache', 'setup', 'close'];
+const mainVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'clean', 'cache', 'setup', 'main', 'start', 'delegate', 'alias', 'collect', 'resume', 'close'];
 export function teamCompletions(prefix: string, lead: boolean, cwd: string): AutocompleteItem[] | null {
   const words = prefix.split(/\s+/);
   const last = words.pop() ?? '';
@@ -598,6 +599,11 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (verb === 'stats' && /^retro\s+\S+$/.test(args.trim())) return show(ctx, retroReport(args.trim().split(/\s+/)[1]));
       if (verb === 'stats') return show(ctx, statsReport(loadStats(), args.trim() || undefined));
       if (verb === 'retro') return await runRetroCommand(args, ctx);
+      if (verb === 'setup') {
+        const output = await setupVerb(ctx, { lead: !!team, presetNames: () => Object.keys(presetCatalog(configCwd).presets), decisionSetup: main?.decisionSetup });
+        if (output) show(ctx, output);
+        return;
+      }
       if (verb === 'decision') {
         if (!decisionCommand) return show(ctx, 'Decision page commands require a main session or team lead.');
         return decisionCommand(args, ctx);
@@ -698,7 +704,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }

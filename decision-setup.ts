@@ -1,10 +1,10 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { decisionConfig, external, type DecisionConfig } from './decision-store.ts';
-import { errorCode, exists, locked, mainConfigPath, pidLive, readJson, readText, writeAtomic, writeJson } from './registry.ts';
+import { errorCode, locked, mainConfigPath, pidLive, readJson, readText, updateMainConfig, writeJson } from './registry.ts';
 
 const setupTitle = 'Open pi-team decision pages on other devices?';
 const tailnet = 'Open on my tailnet with Tailscale (tailnet only)';
@@ -68,19 +68,11 @@ export function createDecisionSetup(configPath = mainConfigPath, run = createTai
   };
   const config = () => decisionConfig(parseMain(readText(configPath)).decisionPages);
   const readAccess = () => readJson<Access>(answerPath) ?? {};
-  const update = (expected: DecisionConfig, change: (raw: Json) => Json) => locked(`${configPath}.lock`, () => {
-    // Replace the target atomically without severing a user's config symlink.
-    const path = exists(configPath) ? realpathSync(configPath) : configPath;
-    const text = readText(path);
-    const main = parseMain(text);
+  const update = (expected: DecisionConfig, change: (raw: Json) => Json) => updateMainConfig(main => {
     if (JSON.stringify(decisionConfig(main.decisionPages)) !== JSON.stringify(expected)) throw new Error('Decision page configuration changed during setup.');
     const next = change(object(main.decisionPages) ?? {});
-    decisionConfig(next);
     if (Object.keys(next).length) main.decisionPages = next; else delete main.decisionPages;
-    const indent = text === undefined ? '  ' : text.match(/\r?\n([ \t]+)"/)?.[1] ?? '';
-    const newline = text?.includes('\r\n') ? '\r\n' : '\n';
-    writeAtomic(path, JSON.stringify(main, null, indent).replaceAll('\n', newline) + newline);
-  });
+  }, main => { decisionConfig(main.decisionPages); }, configPath);
   const dns = async (signal?: AbortSignal) => {
     try {
       const status = object(JSON.parse(await run(probe, signal)));

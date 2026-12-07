@@ -258,7 +258,7 @@ test('an embedded runtime without a Node CLI falls back to a server that does no
   await assert.rejects(raw(port, '/'), { code: 'ECONNREFUSED' });
 });
 
-function session(dir: string, owner: Owner, config: () => unknown, ensureServer?: Parameters<typeof registerDecisionSession>[1]['ensureServer'], access?: {
+function session(dir: string, owner: Owner | undefined, config: () => unknown, ensureServer?: Parameters<typeof registerDecisionSession>[1]['ensureServer'], access?: {
   hasUI?: boolean;
   run: TailscaleRunner;
   select?: (title: string, options: string[], dialog: { timeout: number; signal: AbortSignal }) => Promise<string | undefined>;
@@ -302,7 +302,7 @@ function session(dir: string, owner: Owner, config: () => unknown, ensureServer?
       herdr(link && { phase: 'needs-you', question: { summary: link.title, options: [], url: link.url } });
     } });
   return { start: () => hooks.get('session_start')?.({}, ctx), stop: () => hooks.get('session_shutdown')?.({}, ctx), sent, transitions, blocked, notices, refresh: runtime.refresh,
-    idle: (v: boolean) => { idle = v; }, publish: (input: unknown) => tool!.execute('call', input, undefined, undefined, ctx), command: (text: string) => runtime.command(text, ctx as unknown as ExtensionContext) };
+    idle: (v: boolean) => { idle = v; }, publish: (input: unknown) => tool!.execute('call', input, undefined, undefined, ctx), command: (text: string) => runtime.command(text, ctx as unknown as ExtensionContext), configure: () => runtime.configure(ctx as unknown as ExtensionContext) };
 }
 
 test('/team decision completes the verb and actions in main and lead sessions', () => {
@@ -605,6 +605,29 @@ test('setup and publication report malformed main.json without replacing it', as
   assert.equal(readFileSync(configFile(dir), 'utf8'), text);
   assert.equal(existsSync(accessFile(dir)), false);
   assert.deepEqual(fake.calls, []);
+});
+
+test('access setup can run from /team setup without a decision owner, while /team decision setup still needs one', async t => {
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  const asked: string[] = [];
+  const waiting = session(dir, undefined, () => ({}), async () => {}, { run: fake.run, select: async (title, choices) => {
+    asked.push(title);
+    assert.deepEqual(choices, [tailnet, local, later]);
+    return local;
+  } });
+  const before = readFileSync(configFile(dir), 'utf8');
+  await waiting.command('setup');
+  assert.equal(waiting.notices.at(-1), 'Decision page setup requires an active main session or team lead.');
+  assert.deepEqual(asked, []);
+  waiting.start();
+  t.after(() => waiting.stop());
+  await waiting.command('setup');
+  assert.deepEqual(asked, []);
+  await waiting.configure();
+  assert.deepEqual(asked, [accessTitle]);
+  assert.equal(savedJson(accessFile(dir)).answer, 'local');
+  assert.equal(readFileSync(configFile(dir), 'utf8'), before);
 });
 
 test('setup switches links to local and removes only the confirmed rule pi-team added', async t => {

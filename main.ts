@@ -578,6 +578,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     state: () => state,
     progress: lead.progress,
     decisionCommand: decision.command,
+    decisionSetup: decision.configure,
     target(cwd: string): RouteTarget | undefined {
       if (!preset) return undefined;
       const { presets } = load();

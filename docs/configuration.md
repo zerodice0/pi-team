@@ -32,8 +32,18 @@ export PI_CACHE_RETENTION=long
 
 ## 설정 파일
 
+`~/.pi/agent/teams/main.json`의 값은 `/team setup`(메인 세션)으로 바꿀 수 있습니다. 항목마다 현재 값을 보여 주고, 저장하기 전에 값을 검사하며, 잘못된 값은 파일에 쓰지 않습니다. 이 파일을 직접 고쳐도 됩니다. `/team setup`은 모르는 키, 들여쓰기, 줄바꿈 형식(CRLF 포함)을 그대로 두고, 심볼릭 링크로 연결한 파일은 링크가 가리키는 파일을 고칩니다.
+
+| 키 | 값 | `/team setup` 항목 | 적용 시점 |
+|---|---|---|---|
+| `preset` | preset 이름 | 기본 preset | 새로 시작하는 세션 |
+| `cacheRetention`, `subagentCacheRetention` | `long`, `short`, `none` | 캐시 보존 | 새로 시작하는 세션(셸 환경 변수가 우선) |
+| `retroHosts` | SSH 대상 배열 | 회고 호스트 | 다음 `/team retro` 실행 |
+| `checkpoint` | `false` 또는 `{ "cost", "compactions" }` | 장기 실행 알림 | 새로 시작하는 구성원 |
+| `decisionPages` | [결정 페이지](decision-pages.md) 참고 | 결정 페이지 | 이후 게시하는 페이지 |
+
 - preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 [preset 구조](#preset-구조)).
-- 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`로 만듭니다)
+- 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`나 `/team setup`으로 만듭니다)
 - 장기 실행 알림: 같은 파일의 `"checkpoint": { "cost": 20, "compactions": 5 }`가 기본값입니다. `cost`는 양의 유한한 달러 금액, `compactions`는 양의 정수입니다. 한쪽만 적으면 다른 쪽은 기본값을 사용합니다. `"checkpoint": false`로 끄며, 잘못된 값은 경고를 표시하고 알림을 끕니다. 새로 시작하거나 재개하는 구성원 세션부터 적용합니다.
 - 별칭: `~/.pi/agent/teams/aliases.json`, 또는 `<repo>/.pi/teams/aliases.json`
 - 시작 제외 목록: `~/.pi/agent/teams/start-ignore`, 또는 `<repo>/.pi/teams/start-ignore`(gitignore 문법)

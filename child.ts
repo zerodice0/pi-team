@@ -9,6 +9,7 @@ import { board, widget } from './board.ts';
 import { trackRun } from './stats.ts';
 import { memberCompaction } from './compact.ts';
 import { skillGate } from './skill-gate.ts';
+import { setupHostOnly } from './main-setup.ts';
 
 export default function child(pi: ExtensionAPI) {
   const id = process.env.PI_TEAM_ID;
@@ -54,6 +55,7 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
   skillGate(pi);
   pi.registerCommand('team', { description: 'Open the team board', async handler(args, ctx) {
     if (args.trim() === 'board') await board(ctx, team.id, state.owner());
+    else if (args.trim() === 'setup') ctx.ui.notify(setupHostOnly, 'info');
     else ctx.ui.notify('Usage: /team board', 'info');
   } });
   pi.on('tool_call', (e, ctx) => {

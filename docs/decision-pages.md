@@ -18,7 +18,7 @@ pi-team에 답변이 저장되지 않은 페이지는 게시 후 7일이 지나�
 
 원격 설정 없이 대화형 세션에서 처음 게시할 때, Tailscale에 로그인되어 있으면 다른 기기에서 페이지를 열지 묻습니다. 사용자가 동의하면 내장 서버의 `127.0.0.1` 주소로 연결하는 **tailnet 전용** Tailscale Serve 규칙을 추가하고, 확인한 HTTPS 주소를 `~/.pi/agent/teams/main.json`의 `decisionPages.publicUrl`에 저장합니다. Funnel을 켜거나 인터넷에 공개하지 않습니다. Serve 설정이 실패하면 로컬 링크를 사용하고 재시도 방법과 수동 설정 명령을 안내합니다. Tailscale을 사용할 수 없으면 프로그램을 실행하고 로그인한 뒤 `/team decision setup`으로 다시 시도할 수 있습니다. 대화형 UI가 없거나 이미 원격 설정(`publicUrl`, 루프백이 아닌 `bind` 또는 외부 게시 서비스)이 있으면 묻지 않습니다.
 
-첫 질문에서 이 컴퓨터에서만 열기를 선택해도 `main.json`은 바뀌지 않습니다. 선택한 결과와 수동 설정 안내 여부는 `~/.pi/agent/teams/decision-access.json`에 저장합니다. 나중에 묻기를 선택하면 다음 게시 때 다시 묻습니다. `/team decision setup`으로 다시 설정하거나 이후 링크를 로컬로 바꿀 수 있습니다. 이미 외부 게시 서비스를 사용하고 있다면 로컬 전환을 명시적으로 확인한 뒤 `decisionPages`에서 `publishCommand`와 `answersUrl`을 삭제합니다. pi-team이 추가한 Serve 규칙이 있으면 삭제할지 별도로 확인합니다. 규칙을 남기면 링크가 로컬로 바뀌어도 Tailscale의 포워딩은 유지됩니다.
+첫 질문에서 이 컴퓨터에서만 열기를 선택해도 `main.json`은 바뀌지 않습니다. 선택한 결과와 수동 설정 안내 여부는 `~/.pi/agent/teams/decision-access.json`에 저장합니다. 나중에 묻기를 선택하면 다음 게시 때 다시 묻습니다. `/team decision setup`으로 다시 설정하거나 이후 링크를 로컬로 바꿀 수 있습니다. `/team setup` 메뉴의 결정 페이지 항목도 같은 설정을 엽니다. 이 경로는 메인 모드를 켜지 않은 메인 세션에서도 쓸 수 있고, `/team decision setup`은 메인 모드를 켠 세션이나 팀장에서만 실행됩니다. 이미 외부 게시 서비스를 사용하고 있다면 로컬 전환을 명시적으로 확인한 뒤 `decisionPages`에서 `publishCommand`와 `answersUrl`을 삭제합니다. pi-team이 추가한 Serve 규칙이 있으면 삭제할지 별도로 확인합니다. 규칙을 남기면 링크가 로컬로 바뀌어도 Tailscale의 포워딩은 유지됩니다.
 
 직접 마련한 프록시나 터널을 쓰려면 `~/.pi/agent/teams/main.json`에 다음처럼 `decisionPages`를 추가하세요. pi-team은 링크를 만들 때 `publicUrl`을 사용합니다. `bind`는 IP 주소입니다. 프록시는 뒤에 붙는 `/<slug>/` 경로와 GET·POST 요청을 내장 서버에 전달해야 합니다. 링크를 아는 사람은 자료를 보거나 답변을 제출할 수 있으므로, 외부에 공개할 때는 프록시에서 접근을 제한하세요.
 
