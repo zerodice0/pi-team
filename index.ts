@@ -29,6 +29,8 @@ import { effectiveModels, readOverrides } from './overrides.ts';
 import { registerLeadRoute } from './lead-route.ts';
 import { leadCompaction } from './compact.ts';
 import { handoffClaimed, registerHandoffStatus } from './handoff.ts';
+import { registerAutoHandoff } from './handoff/auto.ts';
+import { trackHandoffWork } from './handoff/work.ts';
 import { asker, holdClose, lostCloses, releaseClose } from './requests.ts';
 import { routeCommand, teamTarget, type RouteTarget } from './routing.ts';
 import { routesView } from './routes-view.ts';
@@ -480,10 +482,14 @@ export default async function piTeam(pi: ExtensionAPI) {
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
   const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, mainMail.mode, refresh);
+  const handoffWork = trackHandoffWork(pi);
   if (!team) registerHandoffStatus(pi, (ctx, action) => {
     const preset = main?.preset();
-    return preset ? { kind: 'main', preset, clear: action === 'check' && main!.handoffClear(ctx) }
-      : { kind: 'ordinary', clear: true };
+    const noRun = handoffWork.noRun();
+    // Main mail leases and decision ownership do not yet transfer. Do not advertise switchReady.
+    return preset ? { kind: 'main', preset, noRun: noRun && main!.handoffNoRun(),
+      clear: action === 'check' && handoffWork.clear(ctx) && main!.handoffClear(ctx) }
+      : { kind: 'ordinary', noRun, clear: action === 'check' && handoffWork.clear(ctx) };
   });
   // Main mode restores its preset in its own session_start, which runs before this one.
   if (main) {
@@ -617,14 +623,15 @@ export default async function piTeam(pi: ExtensionAPI) {
     });
     decisionCommand = leadDecision.command;
     registerHandoffStatus(pi, (ctx, action) => {
-      if (action === 'release') { handoffMail(action); return { kind: 'lead', clear: true }; }
+      if (action === 'release') { handoffMail(action); return { kind: 'lead', clear: true, noRun: false }; }
       const row = getLead(team.id), claim = lead.row();
       const registered = !!claim && row?.pid === claim.pid && row?.startedAt === claim.startedAt &&
         row?.sessionId === ctx.sessionManager.getSessionId() && row?.sessionFile === ctx.sessionManager.getSessionFile();
       if (!registered) return undefined;
-      const clear = !members(team.id).some(isLive) && leadDecision.handoffClear(ctx) && handoffMail(action);
+      const noRun = !members(team.id).some(isLive) && handoffWork.noRun();
+      const clear = noRun && handoffWork.clear(ctx) && leadDecision.handoffClear(ctx) && handoffMail(action);
       const model = ctx.model && leadLevel ? { model: `${ctx.model.provider}/${ctx.model.id}`, level: ctx.thinkingLevel ?? leadLevel } : undefined;
-      return { kind: 'lead', clear, leadModel: model };
+      return { kind: 'lead', clear, noRun, leadModel: model };
     });
     pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
     guardDelegation(pi, team, presets, registerRoleAgents(pi, team, presets), lead.reopened);
@@ -639,6 +646,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     registerTeamSkills(pi, presets[team.preset], team.worktree, team.preset);
     registerTeamReport(pi, team, () => lead.update('done'));
   }
+  registerAutoHandoff(pi);
   const show = (ctx: ExtensionContext, output: string) => { if (ctx.hasUI) ctx.ui.notify(output, 'info'); else process.stdout.write(`${output}\n`); };
   pi.registerCommand('team', { description: 'Start, inspect, message or close a Pi team',
     getArgumentCompletions: prefix => teamCompletions(prefix, !!team, configCwd),

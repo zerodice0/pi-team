@@ -54,8 +54,10 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | `/team resume <team>` · `/team close <team>` | 꺼진 팀장을 다시 띄우거나 팀을 닫습니다. |
 | `/team decision <show\|cancel\|republish\|setup>` | 결정 페이지를 확인·취소·재게시하거나 접근 방식을 설정합니다. |
 | `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, 회고 호스트, 장기 실행 알림, 결정 페이지 접근, 임베딩 검색)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. |
+| `/handoff [목표]` | TUI에서 인계 초안을 작성하고 편집한 뒤 새 세션을 엽니다. |
+| `/auto-handoff on\|off\|<퍼센트>\|status` | 자동 인계와 1시간 캐시 워밍을 켜거나 끄고, 임계값이나 상태를 확인합니다. [동작과 제한](docs/configuration.md#세션-인계와-유휴-캐시-워밍) |
 
-모든 명령과 옵션은 [사용 안내의 명령](docs/usage.md#명령)에 있습니다.
+팀 명령과 옵션은 [사용 안내의 명령](docs/usage.md#명령)에 있습니다.
 
 ## 역할
 
@@ -109,11 +111,14 @@ MIT
 
 ## Tests
 
-Run Bun tests one file at a time, with a fresh agent directory beneath the system temp directory for each process. The test preload rejects the host agent directory; registry fixtures also reject a cached registry from another file.
+Node 테스트는 격리된 홈과 agent 디렉터리에서 실행합니다. 테스트 preload는 호스트 agent 디렉터리를 거부합니다. RPC 테스트는 시나리오마다 임시 홈과 agent 디렉터리, 별도 Pi 프로세스, 합성 모델을 사용합니다. API 키는 필요하지 않습니다.
 
 ```sh
-scratch=$(mktemp -d)
-PI_CODING_AGENT_DIR="$scratch" bun test ./team-surfaces.test.ts
+scratch=$(node -p 'require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "pi-team-test-"))')
+mkdir "$scratch/home" "$scratch/agent"
+env -u HERDR_PANE_ID -u HERDR_WORKSPACE_ID -u HERDR_SOCKET \
+  HOME="$scratch/home" USERPROFILE="$scratch/home" PI_CODING_AGENT_DIR="$scratch/agent" \
+  node --import ./test-preload.ts --test *.test.ts
+rm -rf "$scratch"
+python3 tests/handoff-rpc.py
 ```
-
-Remove the temporary directory after the test exits.

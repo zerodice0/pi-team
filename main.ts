@@ -600,6 +600,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     state: () => state,
     progress: lead.progress,
     // Only a future lease-preserving implementation can acknowledge a main-mode freeze.
+    handoffNoRun: () => !working && !launching.size && !pendingRuns().length,
     handoffClear: (ctx: ExtensionContext) => !!preset && !question && !working && !launching.size &&
       !pendingRuns().length && decision.handoffClear(ctx) && inbox.handoff('check'),
     decisionCommand: decision.command,
