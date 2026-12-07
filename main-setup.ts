@@ -1,6 +1,7 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { checkpointLimits } from './checkpoint.ts';
 import { decisionConfig, external } from './decision-store.ts';
+import { embeddingSettings, embeddingStatusLine } from './embedding.ts';
 import { mainConfigPath, readJson, updateMainConfig, type MainConfigObject } from './registry.ts';
 import { validateRetroHosts } from './retro-hosts.ts';
 
@@ -56,6 +57,9 @@ function decisionLabel(config: MainConfigObject) {
   } catch { return invalid; }
 }
 
+// The embedding settings live in embedding.json, shared with pi-autolearn, not in main.json.
+const embeddingLabel = () => embeddingStatusLine();
+
 function readConfig(path: string): MainConfigObject {
   const config = readJson<unknown>(path);
   if (config === undefined) return {};
@@ -68,6 +72,7 @@ const lines = (config: MainConfigObject) => [
   ['회고 호스트', retroLabel(config)],
   ['장기 실행 알림', checkpointLabel(config)],
   ['결정 페이지', decisionLabel(config)],
+  ['임베딩 검색', embeddingLabel()],
 ];
 /** The current values and how to change them, for sessions without a screen. */
 export function setupSummary(path = mainConfigPath) {
@@ -186,14 +191,18 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
     await options.decisionSetup(ctx);
   }
 
-  // The menu entries in display order. The embedding server settings entry belongs after the decision pages
-  // entry: the shared embedding settings screen is added here by a later change, so nothing is listed for it yet.
+  // The embedding screen is shared with pi-autolearn and saves into embedding.json itself. Dismissing it
+  // returns to this list like every other item.
+  const editEmbedding = async () => { await embeddingSettings(ui); };
+
+  // The menu entries in display order.
   const items: { name: string; value(config: MainConfigObject): string; edit(): Promise<unknown> }[] = [
     { name: '기본 preset', value: presetLabel, edit: editPreset },
     { name: '캐시 보존', value: cacheLabel, edit: editCache },
     { name: '회고 호스트', value: retroLabel, edit: editRetroHosts },
     { name: '장기 실행 알림', value: checkpointLabel, edit: editCheckpoint },
     { name: '결정 페이지', value: decisionLabel, edit: editDecisionPages },
+    { name: '임베딩 검색', value: embeddingLabel, edit: editEmbedding },
   ];
   for (;;) {
     let labels: string[];

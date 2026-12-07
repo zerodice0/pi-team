@@ -15,7 +15,9 @@ import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTea
 import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
 import { teamPanel } from './panel.ts';
 import { herdrStatus, mainHerdrState } from './herdr-status.ts';
+import { ensureEmbeddingChoice } from './embedding.ts';
 import { setupVerb } from './main-setup.ts';
+import { searchSkills, type SkillVectors } from './skill-search.ts';
 import { decideTool, decisionActions, decisionUsage, registerDecisionSession } from './decision.ts';
 import { oneLine } from './frame.ts';
 import { maskSecrets } from './step.ts';
@@ -79,6 +81,7 @@ function registerRoleAgents(pi: ExtensionAPI, team: Team, presets: Presets) {
 }
 // Installed skills only: no network and no installs while a team runs.
 export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>, cwd: string, preset?: string) {
+  const skillVectors: SkillVectors = new Map();
   pi.registerTool({ name: 'team_skills', label: 'Team skills',
     description: 'Search installed skills to give a member extra ones. Shows each match with its size and how often members of a role read it. Pass role to see that role\'s default skills.',
     parameters: Type.Object({ query: Type.Optional(Type.String()), role: Type.Optional(Type.String()), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40 })) }),
@@ -86,9 +89,11 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
       if (p.role && (!Object.hasOwn(roles, p.role) || p.role === 'orchestrator')) throw new Error(`Unknown role ${p.role}. Use one of: ${Object.keys(roles).filter(r => r !== 'orchestrator').join(', ')}.`);
       const stats = loadStats();
       const usage = p.role ? new Map(roleSkills(stats, p.role).uses.map(u => [u.name, u])) : undefined;
-      const words = (p.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
       const catalog = roleSkillCatalog(cwd);
-      const matches = catalog().filter(s => words.every(w => `${s.name} ${s.description}`.toLowerCase().includes(w)));
+      const query = (p.query ?? '').trim();
+      // With a query, meaning decides the order when an embedding server answers; otherwise the keyword filter runs.
+      const found = query ? await searchSkills(catalog(), query, skillVectors) : undefined;
+      const matches = found?.skills ?? catalog();
       const lines = matches.slice(0, p.limit ?? 15).map(s => {
         const u = usage?.get(s.name);
         return `- ${s.name} (${Math.round(skillSize(s) / 1000)}k chars${u ? `; ${p.role} read it in ${u.read} of ${Math.max(u.listed, u.read)} runs` : ''}): ${s.description.replace(/\s+/g, ' ').slice(0, 220)}`;
@@ -101,7 +106,8 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
         .filter(name => allowed(name) && !core.includes(name)) : undefined;
       return text([
         ...(defaults ? [`${p.role} default skills: ${defaults.length ? defaults.join(', ') : 'none'}${core.length ? `; core skills already in its prompt (do not list them): ${core.join(', ')}` : ''}`] : []),
-        `${matches.length} installed skills match${matches.length > lines.length ? ` (showing ${lines.length})` : ''}.`, ...lines,
+        ...(found ? [`Search method: ${found.method}.`] : []),
+        `${matches.length} installed skills ${found && found.method.startsWith('semantic') ? 'ranked' : 'match'}${matches.length > lines.length ? ` (showing ${lines.length})` : ''}.`, ...lines,
         'To add skills for one member, pass subagent skill: [default skills..., extra skills...]; the list replaces the role defaults. Every listed skill costs its description on each turn and its body once read, so add only what this task needs.',
       ].join('\n'));
     } });
@@ -496,6 +502,8 @@ export default async function piTeam(pi: ExtensionAPI) {
         content: `${note}${open ? ` If the user still wants it closed, call team_close again (after team_enable) or ask them to run /team close ${lost.team}.` : ''}` }, { deliverAs: 'nextTurn' });
     }
     if (ctx.hasUI && !restored && event.reason === 'startup') { const note = cacheNotice(); if (note) ctx.ui.notify(note, 'info'); }
+    // Last, after the dialogs above. Not awaited: the question must not hold up the other startup handlers.
+    void ensureEmbeddingChoice(ctx);
   });
   let leadLevelRef: (() => ThinkingLevel | undefined) | undefined;
   let decisionCommand = main?.decisionCommand;

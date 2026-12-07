@@ -51,7 +51,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | `/team stats` · `/team retro` | 역할별 실행 기록과 회고를 봅니다. |
 | `/team resume <team>` · `/team close <team>` | 꺼진 팀장을 다시 띄우거나 팀을 닫습니다. |
 | `/team decision <show\|cancel\|republish\|setup>` | 결정 페이지를 확인·취소·재게시하거나 접근 방식을 설정합니다. |
-| `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, 회고 호스트, 장기 실행 알림, 결정 페이지 접근)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. |
+| `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, 회고 호스트, 장기 실행 알림, 결정 페이지 접근, 임베딩 검색)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. |
 
 모든 명령과 옵션은 [사용 안내의 명령](docs/usage.md#명령)에 있습니다.
 
@@ -75,6 +75,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | 파일 | 주요 키 |
 |---|---|
 | `~/.pi/agent/teams/main.json` | `preset`(메인 모드와 팀 시작의 기본값), `cacheRetention`·`subagentCacheRetention`, `checkpoint`(장기 실행 알림), `decisionPages`(결정 페이지 접근), `retroHosts`(회고를 모을 SSH 호스트). `/team setup`으로 바꿀 수 있습니다. |
+| `~/.pi/agent/embedding.json` | `mode`(`on`·`off`), `url`(임베딩 서버 주소), `timeoutMs`. 팀장의 `team_skills` 검색이 단어 일치 대신 의미 유사도로 순위를 매길 때 씁니다. pi-autolearn과 같은 파일을 공유하며 `/team setup`으로 바꿀 수 있습니다. 서버가 없으면 단어 검색을 씁니다. |
 | `~/.pi/agent/teams/presets.json`, `<repo>/.pi/teams/presets.json` | 기본 [`presets.default.json`](presets.default.json) 위에 겹치는 `"version": 2` 설정입니다. `models`(모델 별칭), `presets.<이름>`의 `extends`·`slots`·`roles` |
 | `~/.pi/agent/teams/aliases.json`, `<repo>/.pi/teams/aliases.json` | 팀 별칭 |
 | `~/.pi/agent/teams/start-ignore`, `<repo>/.pi/teams/start-ignore` | 팀 시작 때 제외할 파일(gitignore 문법) |

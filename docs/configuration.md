@@ -42,11 +42,36 @@ export PI_CACHE_RETENTION=long
 | `checkpoint` | `false` 또는 `{ "cost", "compactions" }` | 장기 실행 알림 | 새로 시작하는 구성원 |
 | `decisionPages` | [결정 페이지](decision-pages.md) 참고 | 결정 페이지 | 이후 게시하는 페이지 |
 
+임베딩 검색 항목은 `main.json`이 아니라 아래 `embedding.json`을 고칩니다.
+
 - preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 [preset 구조](#preset-구조)).
 - 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`나 `/team setup`으로 만듭니다)
 - 장기 실행 알림: 같은 파일의 `"checkpoint": { "cost": 20, "compactions": 5 }`가 기본값입니다. `cost`는 양의 유한한 달러 금액, `compactions`는 양의 정수입니다. 한쪽만 적으면 다른 쪽은 기본값을 사용합니다. `"checkpoint": false`로 끄며, 잘못된 값은 경고를 표시하고 알림을 끕니다. 새로 시작하거나 재개하는 구성원 세션부터 적용합니다.
 - 별칭: `~/.pi/agent/teams/aliases.json`, 또는 `<repo>/.pi/teams/aliases.json`
 - 시작 제외 목록: `~/.pi/agent/teams/start-ignore`, 또는 `<repo>/.pi/teams/start-ignore`(gitignore 문법)
+
+## 임베딩 검색 설정
+
+`team_skills`는 임베딩 서버가 있으면 단어 일치 대신 의미 유사도로 스킬의 순위를 매깁니다. 서버 주소와 사용 여부는 `~/.pi/agent/embedding.json`에 저장합니다.
+
+```json
+{
+  "mode": "on",
+  "url": "http://server.example:18765",
+  "timeoutMs": 2000
+}
+```
+
+| 키 | 값 | 설명 |
+|---|---|---|
+| `mode` | `on`(기본값) 또는 `off` | `off`면 서버에 연결하지 않고 단어 검색만 씁니다. |
+| `url` | `http(s)` 주소 | 비어 있으면 서버를 쓰지 않습니다. 서버는 `GET /health`와 `POST /embed`를 제공하는 `eg-embed` 서버이며 768차원 벡터를 돌려줘야 합니다. |
+| `timeoutMs` | 100~120000 (기본값 2000) | 질의 한 번에 기다리는 시간입니다. 스킬 문서를 처음 벡터로 바꾸는 요청은 이 값과 15초 가운데 큰 쪽만큼 기다립니다. |
+
+- **pi-autolearn과 공유:** 이 파일과 `embedding.ts`는 pi-autolearn과 같은 것을 씁니다. 한쪽에서 서버 주소를 정하거나 끄면 다른 쪽에도 적용됩니다. 두 확장이 한 세션에 함께 있어도 서버를 쓸지 묻는 질문은 한 번만 나옵니다. `embedding.ts`는 pi-autolearn에서 고쳐 그대로 복사합니다.
+- **첫 질문:** 주소가 없고 모드가 `on`이면 메인 세션을 시작할 때 서버를 쓸지 한 번 묻습니다. 서버 주소 입력, 사용 안 함, 이번 세션은 건너뛰기, 하루 동안 묻지 않기 중에서 고릅니다. 화면이 없는 세션, 팀장, 구성원 세션에서는 묻지 않습니다.
+- **바꾸는 방법:** `/team setup`의 임베딩 검색 항목에서 켜기·끄기, 서버 주소 변경(저장 전에 연결 시험), 연결 시험을 할 수 있습니다. 파일을 직접 고쳐도 됩니다. 파일을 읽을 수 없으면 꺼진 것으로 다루고 이유를 보여 줍니다.
+- **서버를 찾지 못할 때:** 연결 오류, 시간 초과, 잘못된 응답이 나면 서버를 5분 동안 건드리지 않고 단어 검색을 씁니다. 서버가 모델을 읽는 중이면 몇 초 뒤에 다시 시도합니다.
 
 ## preset 구조
 
