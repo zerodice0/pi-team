@@ -120,7 +120,10 @@ test('weekly retro reports team_skills calls and hits for the window, and says w
     turns: 1, cost: 1, state: 'done', skills: { listed: [], listedChars: 0, read: [] }, ...overrides }));
   write('lead', { role: 'orchestrator', startedAt: midnight - 1000, skillSearches: [{ at: midnight + 1000, method: 'semantic', limit: 5, shown: ['a', 'b'] }] });
   write('member', { skills: { listed: ['b'], listedChars: 0, sources: { b: ['other'] }, read: [{ name: 'b', turn: 1, chars: 3 }] } });
+  // A main-mode member has no team_skills to search with, so its skill use is not an unsearched use.
+  write('main-member', { team: 'solo', teamKind: 'main', skills: { listed: ['c'], listedChars: 0, sources: { c: ['other'] }, read: [{ name: 'c', turn: 1, chars: 3 }] } });
   const result = weeklyRetro('', root, now);
+  assert.match(result, /Uses matched to a call: 1; used skills beyond the role's defaults with no earlier call: 0\./);
   assert.match(result, /team_skills calls: 1 \(semantic 1, keyword fallback 0, no query 0\)/);
   assert.match(result, /- semantic: 1 calls, 1 uses; hit@1 0 \(0%\), hit@3 1 \(100%\), hit@limit 1 \(100%\), not shown 0 \(0%\)/);
   assert.match(result, /Too few uses to compare/);

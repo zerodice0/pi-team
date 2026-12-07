@@ -62,6 +62,29 @@ test('a role-specific call counts for that role only and a call without a role c
   assert.deepEqual(skillHits([other, member('m1', 'modeler', 1000, ['alpha'])]).hits.map(h => h.call), [undefined]);
 });
 
+test('a role-only defaults lookup yields to the latest earlier call with a query', () => {
+  const searches = [call(100, 'semantic', ['gamma', 'alpha'], { query: 'dog' }), call(200, 'semantic', ['alpha', 'gamma'], { query: 'cat', role: 'animator' }),
+    call(300, 'no-query', ['alpha'], { role: 'modeler' }), call(400, 'no-query', ['alpha'])];
+  const runs = [lead(...searches), member('m1', 'modeler', 1000, ['gamma']), member('a1', 'animator', 1000, ['gamma'])];
+  // Modeler: the latest call is a no-query one, the call at 200 is for another role, so the query at 100 is the reference.
+  // Animator: the same, but its own query call at 200 is newer.
+  const by = Object.fromEntries(skillHits(runs).hits.map(h => [h.role, [h.call?.at, h.rank]]));
+  assert.deepEqual(by, { modeler: [100, 1], animator: [200, 2] });
+  // With no query call to fall back on, the no-query call stays the reference.
+  const only = [lead(call(300, 'no-query', ['alpha'], { role: 'modeler' }), call(400, 'no-query', ['gamma'])), member('m1', 'modeler', 1000, ['gamma'])];
+  assert.deepEqual(skillHits(only).hits.map(h => [h.call?.at, h.rank]), [[400, 1]]);
+  // A query call from another team is not a fallback.
+  const elsewhere = { ...lead(call(100, 'semantic', ['gamma'], { query: 'dog' })), team: 'elsewhere' };
+  assert.deepEqual(skillHits([elsewhere, lead(call(400, 'no-query', ['alpha'])), member('m1', 'modeler', 1000, ['gamma'])]).hits.map(h => [h.call?.at, h.rank]), [[400, undefined]]);
+});
+
+test('main-mode members are left out because team_skills exists only for worktree leads', () => {
+  const runs = [lead(call(100, 'semantic', ['alpha'])), member('w', 'modeler', 1000, ['alpha']), { ...member('m', 'modeler', 1000, ['alpha', 'beta']), teamKind: 'main' as const }];
+  const summary = skillHitSummary(runs);
+  assert.deepEqual([summary.uses, summary.unsearched], [1, 0]);
+  assert.deepEqual(skillHits(runs).hits.map(h => h.member), ['w']);
+});
+
 test('uses with no earlier call are counted apart and the window limits calls and member starts', () => {
   const runs = [lead(call(100, 'semantic', ['alpha']), call(5000, 'fallback', ['alpha'])), member('early', 'modeler', 50, ['alpha']), member('late', 'modeler', 6000, ['alpha'])];
   const all = skillHitSummary(runs);

@@ -5,6 +5,8 @@ import type { RunStat } from './stats.ts';
 // latest earlier call that could have shown it.
 export const skillSearchMethods = ['semantic', 'fallback', 'no-query'] as const;
 export type SkillSearchMethod = typeof skillSearchMethods[number];
+/** How many calls a lead's run record keeps; older ones drop out so the record file stays small. */
+export const maxSkillSearches = 200;
 export interface SkillSearchRecord {
   at: number;
   /** Words the lead searched for, masked and clipped; absent for a listing without a query. */
@@ -52,16 +54,19 @@ const beyondDefaults = (r: RunStat, name: string) => {
 /**
  * Uses that follow a search. A use is a skill a member read whole or ran a script from, that its role did not
  * list by default (the lead added it, which is what a search informs). Each is matched to the latest call of
- * the same team, no later than the member's start, that was for its role or for no role.
+ * the same team, no later than the member's start, that was for its role or for no role. When that call had no
+ * query (a role's defaults lookup), the latest earlier call with a query stands in for it, if there is one.
+ * Main-mode members are left out: team_skills exists only for worktree leads, so they could not have searched.
  */
 export function skillHits(runs: RunStat[], window?: { since: number; until: number }) {
   const inWindow = (at: number) => !window || (at >= window.since && at <= window.until);
   const calls = runs.flatMap(r => (r.skillSearches ?? []).map(call => ({ team: r.team, call })));
   const hits: SkillHit[] = [];
   for (const r of runs) {
-    if (r.role === 'orchestrator' || !inWindow(r.startedAt)) continue;
-    const earlier = calls.filter(c => c.team === r.team && c.call.at <= r.startedAt && (!c.call.role || c.call.role === r.role))
-      .sort((a, b) => b.call.at - a.call.at)[0]?.call;
+    if (r.role === 'orchestrator' || r.teamKind === 'main' || !inWindow(r.startedAt)) continue;
+    const candidates = calls.filter(c => c.team === r.team && c.call.at <= r.startedAt && (!c.call.role || c.call.role === r.role))
+      .sort((a, b) => b.call.at - a.call.at).map(c => c.call);
+    const earlier = candidates[0]?.query ? candidates[0] : candidates.find(c => c.query) ?? candidates[0];
     for (const skill of usedSkills(r)) {
       if (!beyondDefaults(r, skill)) continue;
       const index = earlier?.shown.indexOf(skill) ?? -1;

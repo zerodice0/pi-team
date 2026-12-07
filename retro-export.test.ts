@@ -115,6 +115,9 @@ test('retro JSON counts team_skills calls and hits by method inside the window a
   used('early', -25, 'alpha');   // Outside the window: not counted.
   used('one', 2, 'beta');        // Rank 2 in the semantic call at hour 1.
   used('two', 4.5, 'alpha');     // Not shown by the fallback call at hour 4.
+  // A main-mode member could not have used team_skills, so it is not counted as an unsearched use.
+  write('stats/main-member.json', { ...common, team: 'solo', teamKind: 'main', role: 'task', key: 'main-member', sessionId: 'main-member', startedAt: at(3), endedAt: at(4),
+    skills: { listed: ['zeta'], listedChars: 0, sources: { zeta: ['other'] }, read: [{ name: 'zeta', turn: 1, chars: 5 }] } });
   const d = await exportJson();
   assert.deepEqual(d.skillSearch?.groups, [
     { method: 'semantic', calls: 1, uses: 1, hit1: 0, hit3: 1, hitLimit: 1, notShown: 0 },

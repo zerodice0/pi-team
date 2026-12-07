@@ -9,7 +9,7 @@ import { getTeam, mkdir, namePattern, readJson, root, writeJson, type Participan
 import { presetCatalog, reportFilesRequired, type Presets, type Role } from './presets.ts';
 import { mainTeamId } from './main-team.ts';
 import { inside, isRepoSkill } from './skills.ts';
-import { skillHitLines, skillHitSummary, skillSearchFrom, usedSkills, wholeReads, type SkillSearchRecord } from './skill-hits.ts';
+import { maxSkillSearches, skillHitLines, skillHitSummary, skillSearchFrom, usedSkills, wholeReads, type SkillSearchRecord } from './skill-hits.ts';
 import { notifyCheckpoint, readCheckpointLimits, type CheckpointLimits, type CheckpointNotice } from './checkpoint.ts';
 
 // One record per participant session: which skills it was offered, read, or ran scripts from, and
@@ -572,7 +572,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     if (!stat || stat.role !== 'orchestrator' || e.toolName !== 'team_skills' || e.isError) return;
     const call = skillSearchFrom(e.details, Date.now());
     if (!call) return;
-    (stat.skillSearches ??= []).push(call);
+    stat.skillSearches = [...(stat.skillSearches ?? []), call].slice(-maxSkillSearches);
     save();
   });
   pi.on('tool_execution_start', (e, ctx) => {

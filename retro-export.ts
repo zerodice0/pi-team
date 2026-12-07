@@ -273,7 +273,7 @@ export async function retroExport(since: Date, all: boolean, dir = root, now = n
     checkpointNotices: capped(checkpoints, limit), toolErrors: { count: toolErrorCount, bySide: toolErrorsBySide, kinds: capped(kindsWithSamples, limit) },
     checks: checks(inWindow, sessions, limit), skillUse: skillUse(inWindow, limit),
     // Calls and member starts inside the window; the earlier call that decides a rank may be older.
-    skillSearch: skillHitSummary([...runRecords.values()], { since: start, until }),
+    skillSearch: skillHitSummary([...runRecords.values()].filter(r => kindOf(r, kinds) !== 'main'), { since: start, until }),
     sequentialReadOverlap: { total: overlaps, omitted: overlaps - overlap.length, items: overlap } };
 }
 export type RetroExport = Awaited<ReturnType<typeof retroExport>>;

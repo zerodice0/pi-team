@@ -722,6 +722,42 @@ test('a lead run keeps each successful team_skills call with the order it showed
   assert.equal(saved.skillSearches, undefined);
 });
 
+test('a lead run keeps a masked query and only the newest team_skills calls', async () => {
+  const { registerTeamSkills } = await import('./index.ts');
+  const { embeddingConfigPath, resetEmbeddingState } = await import('./embedding.ts');
+  const { maxSkillSearches } = await import('./skill-hits.ts');
+  const cwd = checkout('lead-skill-search-cap');
+  const team = fixture('lead-skill-search-cap', cwd);
+  const { emit, api } = session(cwd, 'lead-skill-search-cap-session', false);
+  const p: Participant = { key: 'lead', role: 'orchestrator', state: 'working', pid: process.pid, at: Date.now(),
+    sessionId: 'lead-skill-search-cap-session', sideEffects: false, tokens: 0 };
+  trackRun(api, team, () => p);
+  await emit('session_start', { reason: 'startup' });
+  // The real tool produces the details, with the keyword filter so that no embedding server is asked.
+  mkdirSync(dirname(embeddingConfigPath()), { recursive: true });
+  writeFileSync(embeddingConfigPath(), JSON.stringify({ mode: 'off', url: 'http://127.0.0.1:1' }));
+  resetEmbeddingState();
+  try {
+    let execute!: (id: string, params: { query?: string }) => Promise<{ details?: unknown }>;
+    registerTeamSkills({ registerTool: (t: { execute: typeof execute }) => { execute = t.execute; } } as unknown as ExtensionAPI, {}, cwd);
+    const secret = await execute('t', { query: 'deploy token=sk-abc123DEF456ghi789JKL012mno345 now' });
+    await emit('tool_result', { toolName: 'team_skills', input: {}, isError: false, content: [], details: secret.details });
+    const kept = loadStats().find(r => r.team === team.id)?.skillSearches;
+    assert.equal(kept?.length, 1);
+    assert.match(String(kept?.[0].query), /^deploy .* now$/);
+    assert.doesNotMatch(JSON.stringify(secret.details) + JSON.stringify(kept), /sk-abc123|DEF456/);
+  } finally {
+    rmSync(embeddingConfigPath(), { force: true });
+    resetEmbeddingState();
+  }
+  for (let i = 0; i < maxSkillSearches + 5; i++) {
+    await emit('tool_result', { toolName: 'team_skills', input: {}, isError: false, content: [], details: { skillSearch: { method: 'no-query', limit: 1, shown: [`n${i}`] } } });
+  }
+  const searches = loadStats().find(r => r.team === team.id)?.skillSearches ?? [];
+  assert.equal(searches.length, maxSkillSearches);
+  assert.deepEqual([searches[0].shown[0], searches.at(-1)?.shown[0]], ['n5', `n${maxSkillSearches + 4}`]);
+});
+
 test('live member turns and compactions send mail and save checkpoints for either team mode', async t => {
   writeJson(mainConfigPath, { checkpoint: { cost: 2, compactions: 1 } });
   t.after(() => rmSync(mainConfigPath, { force: true }));
