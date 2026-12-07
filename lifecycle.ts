@@ -195,7 +195,9 @@ export function shortenGoal(goal: string, max: number) {
   const floor = Math.floor(max / 2);
   const paragraph = head.lastIndexOf('\n\n');
   if (paragraph >= floor) return head.slice(0, paragraph).trimEnd();
-  const ends = [...head.matchAll(/[.!?。！？…](?:["'”’)\]]*)(?=\s|$)|\n/gu)];
+  // A punctuation mark at the very end of the cut only ends a sentence if the next character of the goal is a space.
+  const closed = /^\s/u.test(goal[max] ?? ' ');
+  const ends = [...head.matchAll(/[.!?。！？…](?:["'”’)\]]*)(?=\s|$)|\n/gu)].filter(m => m[0] === '\n' || m.index + m[0].length < head.length || closed);
   const sentence = ends.at(-1);
   if (sentence && sentence.index + sentence[0].length >= floor) return head.slice(0, sentence.index + sentence[0].length).trimEnd();
   const space = head.search(/\s\S*$/u);
@@ -213,11 +215,13 @@ export function goalSection(team: Team) {
   const short = shortenGoal(goal, Math.max(limit - note.length - 'Team goal (shortened):\n\n[...]\n\n'.length, Math.floor(limit / 2)));
   return { text: `Team goal (shortened):\n${short}\n[...]\n\n${note}`, file };
 }
-// Keeps goal.md in step with the goal: written when the prompt cuts the goal, removed when it no longer does.
+// Keeps goal.md in step with the goal: written when the prompt cuts the goal, and kept (with the current
+// full goal) after that, until the team is closed. A running lead reads its prompt file only at start or
+// /reload, so its prompt may still name goal.md after the goal became short; the file must not vanish.
 function syncGoalFile(team: Team) {
   const { file } = goalSection(team);
   const path = goalPath(team.id);
-  if (!file) { rmSync(path, { force: true }); return; }
+  if (!file && !exists(path)) return;
   const text = `${team.goal}\n`;
   if (readText(path) !== text) writeAtomic(path, text);
 }
@@ -464,7 +468,8 @@ export function setGoal(id: string, goal: string) {
     } catch (e) { notes.push(`Herdr workspace label unchanged: ${e instanceof Error ? e.message : String(e)}`); }
   }
   const { file } = goalSection(next);
-  const where = file ? ` The full goal is saved in ${file}; the lead prompt carries only a shortened copy, so a running lead can read the file for the new goal.` : '';
+  const where = file ? ` The full goal is saved in ${file}; the lead prompt carries only a shortened copy, so a running lead can read the file for the new goal.`
+    : exists(goalPath(id)) ? ` ${goalPath(id)} now holds the new goal too, for a running lead whose prompt still points to it.` : '';
   return [`Goal updated for ${id}. A running lead keeps its old system prompt until restarted.${where}`, ...notes].join('\n');
 }
 // What closing a team would do, for a confirmation before anything changes.

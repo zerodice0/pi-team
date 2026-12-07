@@ -526,8 +526,10 @@ export default async function piTeam(pi: ExtensionAPI) {
     try { if (refreshLeadPrompt(team, presets)) promptNote = 'pi-team: updated this team\'s lead prompt to the current guidance.'; }
     catch (e) { promptNote = `pi-team: could not update the lead prompt: ${e instanceof Error ? e.message : String(e)}`; }
     if (promptNote) pi.on('session_start', (_e, ctx) => { if (ctx.hasUI) ctx.ui.notify(promptNote, promptNote.includes('could not') ? 'warning' : 'info'); });
-    // ctx-probe record of the goal this lead's prompt carries; again when /team goal changes it. A record
-    // equal to the session's latest one is skipped, so a reload does not repeat it.
+    // ctx-probe record of the goal this lead's prompt carries. Written at session start only: pi reads the
+    // prompt file at launch and on /reload, so a /team goal typed in this lead changes the prompt (and the
+    // record) at its next launch or reload, not at once. A record equal to the session's latest one is
+    // skipped, so a reload that changes nothing does not repeat it.
     probeGoal = (latest: Team, ctx: ExtensionContext) => {
       try {
         const probe = goalProbe(latest);
@@ -673,7 +675,6 @@ export default async function piTeam(pi: ExtensionAPI) {
         if (!m) throw new Error(`Usage: /team ${verb} ${team ? '' : '<team> '}<${verb === 'title' ? 'title' : 'text'}>`);
         const change = verb === 'title' ? retitle : setGoal;
         const output = team ? change(team.id, m[1]) : change(m[1], m[2]);
-        if (team && verb === 'goal') { const latest = getTeam(team.id); if (latest) probeGoal?.(latest, ctx); }
         refresh(); return show(ctx, output);
       }
       if (verb === 'send') {
