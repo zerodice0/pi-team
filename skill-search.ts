@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Skill } from '@earendil-works/pi-coding-agent';
-import { embedDocuments, embedQueries, embeddingStatus, embeddingStatusLine, loadEmbeddingConfig, topK } from './embedding.ts';
+import { MAX_BATCH, embedDocuments, embedQueries, embeddingStatus, embeddingStatusLine, loadEmbeddingConfig, topK } from './embedding.ts';
 
 // Skill vectors computed in this session, so a repeated search embeds only the query. The key covers the
 // model and the text, so a changed description or a server that switched models is embedded again.
@@ -13,9 +13,32 @@ export interface SkillSearch {
   method: string;
 }
 
-// A cold catalog is a few hundred documents, slower than one query; a short wait here would
-// put the server into the shared backoff for every extension even though it only needed a moment.
-const DOCUMENT_TIMEOUT_MS = 15_000;
+// A cold catalog is a few hundred documents, slower than one query, so the background fill gives each
+// request longer than a query gets; nobody waits for it, and a document timeout pauses only documents.
+const FILL_TIMEOUT_MS = 15_000;
+// Skill vectors being computed in the background, one fill per cache, so concurrent searches never start a second one.
+const fills = new WeakMap<SkillVectors, Promise<void>>();
+
+/** The background fill that is running for this cache, if any. */
+export function pendingSkillIndex(cache: SkillVectors): Promise<void> | undefined {
+  return fills.get(cache);
+}
+
+type Doc = { title: string; text: string };
+function fillInBackground(cache: SkillVectors, model: string, wanted: { key: string; doc: Doc }[]): void {
+  if (fills.has(cache)) return;
+  const timeoutMs = Math.max(loadEmbeddingConfig().config.timeoutMs, FILL_TIMEOUT_MS);
+  const run = (async () => {
+    // Batch by batch, so what is already computed stays when a later batch fails.
+    for (let i = 0; i < wanted.length; i += MAX_BATCH) {
+      const part = wanted.slice(i, i + MAX_BATCH);
+      const embedded = await embedDocuments(part.map(w => w.doc), { timeoutMs });
+      if (!embedded || embedded.info.model !== model) return;
+      part.forEach((w, n) => cache.set(w.key, embedded.vectors[n]));
+    }
+  })().catch(() => {}).finally(() => { fills.delete(cache); });
+  fills.set(cache, run);
+}
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 const documentOf = (skill: Skill) => ({ title: skill.name, text: oneLine(skill.description) });
@@ -45,6 +68,9 @@ export async function searchSkills(catalog: Skill[], query: string, cache: Skill
   if (!text) return keyword('no query');
   if (!catalog.length) return keyword('no skills installed');
   try {
+    // One budget for the whole call: the query and then the missing skill vectors share timeoutMs.
+    const started = Date.now();
+    const timeoutMs = loadEmbeddingConfig().config.timeoutMs;
     const asked = await embedQueries([text]);
     if (!asked) return keyword(unavailable());
     const model = asked.info.model;
@@ -52,12 +78,20 @@ export async function searchSkills(catalog: Skill[], query: string, cache: Skill
     const keys = docs.map(doc => keyOf(model, doc));
     const missing = docs.map((_, i) => i).filter(i => !cache.has(keys[i]));
     if (missing.length) {
-      const timeoutMs = Math.max(loadEmbeddingConfig().config.timeoutMs, DOCUMENT_TIMEOUT_MS);
-      const embedded = await embedDocuments(missing.map(i => docs[i]), { timeoutMs });
-      if (!embedded) return keyword(unavailable());
+      const wanted = missing.map(i => ({ key: keys[i], doc: docs[i] }));
+      const left = timeoutMs - (Date.now() - started);
+      // While a fill is already running, asking again would only repeat its work.
+      const embedded = !fills.has(cache) && left > 0 ? await embedDocuments(wanted.map(w => w.doc), { deadlineMs: left }) : undefined;
+      if (!embedded) {
+        // A server that is off or down was handled above or by its state now; otherwise the vectors only need more time.
+        const state = embeddingStatus().state;
+        if (state !== 'ok' && state !== 'unchecked') return keyword(unavailable());
+        fillInBackground(cache, model, wanted);
+        return keyword('building the skill index, later searches rank by meaning');
+      }
       // A server that changed models in between would mix vectors that cannot be compared.
       if (embedded.info.model !== model) return keyword('the embedding server changed models during the search');
-      missing.forEach((index, n) => cache.set(keys[index], embedded.vectors[n]));
+      wanted.forEach((w, n) => cache.set(w.key, embedded.vectors[n]));
     }
     const vectors = keys.map(key => cache.get(key)!);
     const query = asked.vectors[0];

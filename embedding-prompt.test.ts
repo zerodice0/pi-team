@@ -21,7 +21,7 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 const { default: piTeam } = await import('./index.ts');
-const { resetEmbeddingState, embeddingConfigPath } = await import('./embedding.ts');
+const { resetEmbeddingState, embeddingConfigPath, registerEmbeddingPrompter } = await import('./embedding.ts');
 const { writeTeam } = await import('./registry.ts');
 
 const question = '의미 검색용 임베딩 서버를 쓰시겠습니까?';
@@ -29,11 +29,13 @@ const question = '의미 검색용 임베딩 서버를 쓰시겠습니까?';
 // Loads the extension the way pi does and fires every session_start handler. The embedding question is
 // the only one these handlers ask when no embedding server is set; any other handler that needs more
 // of pi than this fake gives is ignored, since only the question matters here.
-async function startSession(env: { child?: boolean; lead?: string }, hasUI = true) {
+async function startSession(env: { child?: boolean; lead?: string; other?: number }, hasUI = true) {
   if (env.child) process.env.PI_SUBAGENT_CHILD = '1'; else delete process.env.PI_SUBAGENT_CHILD;
   if (env.lead) { process.env.PI_TEAM_ROLE = 'lead'; process.env.PI_TEAM_ID = env.lead; } else { delete process.env.PI_TEAM_ROLE; delete process.env.PI_TEAM_ID; }
   resetEmbeddingState();
   rmSync(embeddingConfigPath(), { force: true });
+  // Another extension that carries the shared embedding client, registered while extensions load, before pi-team.
+  if (env.other !== undefined) registerEmbeddingPrompter('pi-autolearn', env.other);
   const handlers: ((event: unknown, ctx: unknown) => unknown)[] = [];
   const base: Record<string, unknown> = { on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => { if (name === 'session_start') handlers.push(handler); }, events: { on: () => () => {}, emit() {} } };
   const pi = new Proxy(base, { get: (target, key) => key in target ? target[key as string] : () => [] }) as unknown as ExtensionAPI;
@@ -58,6 +60,17 @@ test('a main session without a screen does not ask', async () => {
   const main = await startSession({}, false);
   assert.ok(main.handlers > 0);
   assert.equal(main.asked, 0);
+});
+
+test('a main session does not ask when a higher-priority prompter is registered', async () => {
+  const main = await startSession({ other: 100 });
+  assert.ok(main.handlers > 0);
+  assert.equal(main.asked, 0);
+});
+
+test('a main session still asks when the other prompter has a lower priority', async () => {
+  const main = await startSession({ other: 10 });
+  assert.equal(main.asked, 1);
 });
 
 test('a subagent child does not register anything or ask', async () => {

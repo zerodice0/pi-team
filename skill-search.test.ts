@@ -27,7 +27,7 @@ after(async () => {
 });
 const { presetCatalog } = await import('./presets.ts');
 const { registerTeamSkills } = await import('./index.ts');
-const { searchSkills } = await import('./skill-search.ts');
+const { searchSkills, pendingSkillIndex } = await import('./skill-search.ts');
 const { resetEmbeddingState, embeddingConfigPath } = await import('./embedding.ts');
 
 // The fake server knows a few concepts; a text's vector has a 1 in the dimension of every concept it names,
@@ -38,9 +38,9 @@ function vectorOf(text: string): Buffer {
   for (const word of text.toLowerCase().split(/[^a-z]+/)) if (word in concepts) out[concepts[word]] += 1;
   return Buffer.from(out.buffer);
 }
-interface Fake { url: string; embeds: { kind: string; count: number }[]; mode: 'ok' | 'hang' }
+interface Fake { url: string; embeds: { kind: string; count: number }[]; mode: 'ok' | 'hang'; docDelayMs: number }
 async function fakeServer(): Promise<Fake & { server: Server }> {
-  const fake = { url: '', embeds: [] as { kind: string; count: number }[], mode: 'ok' as 'ok' | 'hang' };
+  const fake = { url: '', embeds: [] as { kind: string; count: number }[], mode: 'ok' as 'ok' | 'hang', docDelayMs: 0 };
   const server = createServer((req, res) => {
     if (fake.mode === 'hang') return; // never answers
     let body = '';
@@ -51,7 +51,8 @@ async function fakeServer(): Promise<Fake & { server: Server }> {
       const parsed = JSON.parse(body);
       const texts: string[] = parsed.kind === 'query' ? parsed.texts : parsed.docs.map((d: { title: string; text: string }) => `${d.title} ${d.text}`);
       fake.embeds.push({ kind: parsed.kind, count: texts.length });
-      res.end(JSON.stringify({ encoding: 'f32-b64', dim: 768, model: 'fake-model', vectors: texts.map(t => vectorOf(t).toString('base64')) }));
+      const answer = () => res.end(JSON.stringify({ encoding: 'f32-b64', dim: 768, model: 'fake-model', vectors: texts.map(t => vectorOf(t).toString('base64')) }));
+      if (parsed.kind === 'document' && fake.docDelayMs) setTimeout(answer, fake.docDelayMs); else answer();
     });
   });
   servers.push(server);
@@ -196,4 +197,55 @@ test('an invalid embedding.json falls back with the reason', async () => {
     assert.match(methodLine(output), keywordFallback);
     assert.match(methodLine(output), /embedding server unavailable/);
   } finally { rmSync(embeddingConfigPath(), { force: true }); }
+});
+
+// A server whose documents take longer than the whole budget: the call must still end near timeoutMs.
+const entry = (name: string, description: string) => ({ name, description }) as Skill;
+const slowCatalog = () => [entry('a', 'Feed a kitten.'), entry('b', 'Teach a dog.')];
+const documentRequests = (fake: Fake) => fake.embeds.filter(e => e.kind === 'document').length;
+
+test('slow skill vectors do not hold the call past timeoutMs; the next call after the background fill is semantic', async () => {
+  const fake = await fakeServer();
+  fake.docDelayMs = 1500;
+  configure({ mode: 'on', url: fake.url, timeoutMs: 500 });
+  const cache: SkillVectors = new Map();
+  const started = Date.now();
+  const first = await searchSkills(slowCatalog(), 'puppy', cache);
+  const took = Date.now() - started;
+  assert.ok(took >= 400 && took < 800, `took ${took}ms`);
+  assert.match(first.method, /^keyword filter, every word must appear in the name or description \(building the skill index/);
+  assert.ok(pendingSkillIndex(cache), 'a background fill started');
+  await pendingSkillIndex(cache);
+  assert.equal(pendingSkillIndex(cache), undefined);
+  assert.equal(cache.size, 2);
+  // The fill finished, so the next call embeds only the query and ranks by meaning.
+  const before = documentRequests(fake);
+  const again = Date.now();
+  const second = await searchSkills(slowCatalog(), 'puppy', cache);
+  assert.match(second.method, /^semantic ranking/);
+  assert.deepEqual(second.skills.map(s => s.name), ['b', 'a']);
+  assert.equal(documentRequests(fake), before);
+  assert.ok(Date.now() - again < 300);
+});
+
+test('concurrent searches start one background fill', async () => {
+  const fake = await fakeServer();
+  fake.docDelayMs = 1500;
+  configure({ mode: 'on', url: fake.url, timeoutMs: 400 });
+  const cache: SkillVectors = new Map();
+  const results = await Promise.all([1, 2, 3].map(() => searchSkills(slowCatalog(), 'puppy', cache)));
+  for (const r of results) assert.match(r.method, /building the skill index/);
+  const fill = pendingSkillIndex(cache);
+  assert.ok(fill);
+  await new Promise(done => setTimeout(done, 100)); // the fill's request reaches the server
+  // Each of the three calls tried its own short attempt; the fill is the one request on top of those.
+  assert.equal(documentRequests(fake), 3 + 1);
+  // A call made while the fill runs does not ask for the documents again and does not start another fill.
+  const during = await searchSkills(slowCatalog(), 'puppy', cache);
+  assert.match(during.method, /building the skill index/);
+  assert.equal(pendingSkillIndex(cache), fill);
+  assert.equal(documentRequests(fake), 3 + 1);
+  await fill;
+  assert.equal(documentRequests(fake), 3 + 1);
+  assert.match((await searchSkills(slowCatalog(), 'puppy', cache)).method, /^semantic ranking/);
 });

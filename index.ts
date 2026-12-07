@@ -15,7 +15,7 @@ import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTea
 import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
 import { teamPanel } from './panel.ts';
 import { herdrStatus, mainHerdrState } from './herdr-status.ts';
-import { ensureEmbeddingChoice } from './embedding.ts';
+import { ensureEmbeddingChoice, registerEmbeddingPrompter } from './embedding.ts';
 import { setupVerb } from './main-setup.ts';
 import { searchSkills, type SkillVectors } from './skill-search.ts';
 import { decideTool, decisionActions, decisionUsage, registerDecisionSession } from './decision.ts';
@@ -424,8 +424,11 @@ async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI'
   const failed = merged.hosts.filter(item => 'error' in item);
   return output([`Retro JSON: ${path}`, ...failed.map(item => `${item.destination}: ${item.error}`)].join('\n'));
 }
+const EMBEDDING_PROMPTER = 'pi-team';
 export default async function piTeam(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return; // The required child extension owns member mode.
+  // pi-autolearn registers the same question at 100: it asks when it is installed, and this extension asks only when it is not.
+  registerEmbeddingPrompter(EMBEDDING_PROMPTER, 50);
   const argv = process.argv.slice(2);
   if (standaloneRetro(argv)) {
     // A one-shot read-only export must not create a main team or prune records at startup.
@@ -503,7 +506,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     }
     if (ctx.hasUI && !restored && event.reason === 'startup') { const note = cacheNotice(); if (note) ctx.ui.notify(note, 'info'); }
     // Last, after the dialogs above. Not awaited: the question must not hold up the other startup handlers.
-    void ensureEmbeddingChoice(ctx);
+    void ensureEmbeddingChoice(ctx, EMBEDDING_PROMPTER);
   });
   let leadLevelRef: (() => ThinkingLevel | undefined) | undefined;
   let decisionCommand = main?.decisionCommand;
