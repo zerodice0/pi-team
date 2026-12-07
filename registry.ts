@@ -182,8 +182,17 @@ function realConfigPath(path: string) {
   try { return realpathSync(path); }
   catch (e) {
     if (errorCode(e) !== 'ENOENT') throw e;
-    return resolve(dirname(path), readlinkSync(path));
   }
+  // Dangling: follow the chain to its last link so only the missing file at the end is created.
+  let current = path;
+  for (let hops = 0; hops < 40; hops++) {
+    if (!lstatSync(current).isSymbolicLink()) return current;
+    current = resolve(dirname(current), readlinkSync(current));
+    if (!exists(current)) return current;
+    try { return realpathSync(current); }
+    catch (e) { if (errorCode(e) !== 'ENOENT') throw e; }
+  }
+  throw new Error(`Too many symbolic links: ${path}`);
 }
 // The one safe way to edit main.json. Under main.json.lock it reads the current file, lets `change` edit a
 // copy (mutate it or return a new object), runs `validate` on the result and only then replaces the file

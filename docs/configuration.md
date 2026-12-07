@@ -20,7 +20,7 @@ pi-team을 고치며 쓰는 개발 기기에서는 저장소를 직접 받아 `p
 이 설정은 선택 사항입니다. 팀장과 구성원은 pi-team이 캐시 보존을 정하지만, 메인 세션은 셸의 `PI_CACHE_RETENTION`을 따릅니다(pi에는 이 값을 정하는 설정 키가 없습니다). 메인 세션도 5분 넘게 쉬는 일이 잦다면 셸에 지정하거나 `~/.pi/agent/teams/main.json`에 `"cacheRetention": "long"`을 넣습니다. 메인 세션은 pi의 유휴 캐시 데우기가 동작하므로 필수는 아닙니다. 셸에 두 값(`PI_CACHE_RETENTION`, `PI_SUBAGENT_CACHE_RETENTION`)이 모두 없으면, 그 호스트에서 처음 메인 세션을 시작할 때 한 번 안내합니다(기록: `~/.pi/agent/teams/notices.json`). `/team cache`는 지금 세션의 값과 출처, `main.json` 값, 새 팀장과 구성원이 받을 값, 그리고 이 세션·현재 저장소 팀장·최근 구성원 3명의 최근 캐시 쓰기 20회 가운데 1시간 캐시(`cacheWrite1h`)를 쓴 비율을 보여 줍니다. 적용 여부는 세션 기록의 이 값으로 판단합니다(macOS의 `ps eww`는 다른 프로세스의 환경을 보여 주지 않습니다).
 
 우선순위는 다음과 같습니다.
-- 메인 세션: 셸 환경 변수 → `main.json`의 `cacheRetention`·`subagentCacheRetention` → pi 기본값(5분). `main.json`에 `cacheRetention`만 있으면 메인 세션의 서브에이전트는 `short`가 됩니다. `main.json`은 메인 모드를 켰는지와 관계없이 그 호스트의 모든 메인 세션에 적용됩니다.
+- 메인 세션: 셸 환경 변수 → `main.json`의 `cacheRetention`·`subagentCacheRetention` → pi 기본값(5분). `main.json`에 `cacheRetention`만 있으면 메인 세션의 서브에이전트는 `short`가 되며, `/team setup`도 이 경우 서브에이전트 값을 「지정 안 함 (cacheRetention이 있어 short)」로 보여 줍니다. `main.json`은 메인 모드를 켰는지와 관계없이 그 호스트의 모든 메인 세션에 적용됩니다.
 - 팀장과 구성원: 셸 환경 변수 → pi-team 기본값(팀장 `long`, 구성원 `short`). `main.json` 값은 팀장과 구성원에게 넘어가지 않습니다.
 
 ```sh
@@ -36,16 +36,17 @@ export PI_CACHE_RETENTION=long
 
 | 키 | 값 | `/team setup` 항목 | 적용 시점 |
 |---|---|---|---|
-| `preset` | preset 이름 | 기본 preset | 새로 시작하는 세션 |
+| `preset` | preset 이름 | 기본 preset | preset 없이 시작하는 `/team start`·`team_start`는 호출할 때마다 읽어 바로 적용, 메인 모드는 새로 시작하는 세션 |
 | `cacheRetention`, `subagentCacheRetention` | `long`, `short`, `none` | 캐시 보존 | 새로 시작하는 세션(셸 환경 변수가 우선) |
-| `retroHosts` | SSH 대상 배열 | 회고 호스트 | 다음 `/team retro` 실행 |
-| `checkpoint` | `false` 또는 `{ "cost", "compactions" }` | 장기 실행 알림 | 새로 시작하는 구성원 |
+| `retroHosts` | SSH 대상 배열 | 회고 호스트 | `/team retro --hosts` 실행 때만 읽음 |
+| `checkpoint` | `false` 또는 `{ "cost", "compactions" }` | 장기 실행 알림 | 구성원 세션을 시작하거나 재개할 때 |
 | `decisionPages` | [결정 페이지](decision-pages.md) 참고 | 결정 페이지 | 이후 게시하는 페이지 |
 
 임베딩 검색 항목은 `main.json`이 아니라 아래 `embedding.json`을 고칩니다.
 
 - preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 [preset 구조](#preset-구조)).
-- 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`나 `/team setup`으로 만듭니다)
+- 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`나 `/team setup`으로 만듭니다). preset 없이 시작하는 `/team start`와 `team_start`는 호출할 때마다 이 값을 읽으므로 바로 바뀌고, 메인 모드는 새로 시작하는 세션부터 바뀝니다
+- 회고 호스트: 같은 파일의 `retroHosts`는 `/team retro --hosts`를 실행할 때만 읽습니다.
 - 장기 실행 알림: 같은 파일의 `"checkpoint": { "cost": 20, "compactions": 5 }`가 기본값입니다. `cost`는 양의 유한한 달러 금액, `compactions`는 양의 정수입니다. 한쪽만 적으면 다른 쪽은 기본값을 사용합니다. `"checkpoint": false`로 끄며, 잘못된 값은 경고를 표시하고 알림을 끕니다. 새로 시작하거나 재개하는 구성원 세션부터 적용합니다.
 - 별칭: `~/.pi/agent/teams/aliases.json`, 또는 `<repo>/.pi/teams/aliases.json`
 - 시작 제외 목록: `~/.pi/agent/teams/start-ignore`, 또는 `<repo>/.pi/teams/start-ignore`(gitignore 문법)

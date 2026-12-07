@@ -34,9 +34,14 @@ const invalid = '올바르지 않은 값';
 function presetLabel(config: MainConfigObject) {
   return typeof config.preset === 'string' && config.preset ? config.preset : none;
 }
+// What a cache key shows. Without subagentCacheRetention, a valid cacheRetention makes subagents use short (see cache.ts).
+function cacheValue(config: MainConfigObject, key: (typeof cacheKeys)[number]['key']) {
+  const value = config[key];
+  if (value === undefined) return key === 'subagentCacheRetention' && cacheValues.includes(config.cacheRetention as string) ? `${unset} (cacheRetention이 있어 short)` : unset;
+  return cacheValues.includes(value as string) ? String(value) : invalid;
+}
 function cacheLabel(config: MainConfigObject) {
-  const value = (key: (typeof cacheKeys)[number]['key']) => config[key] === undefined ? unset : cacheValues.includes(config[key] as string) ? String(config[key]) : invalid;
-  return cacheKeys.map(({ key, name }) => `${name} ${value(key)}`).join(', ');
+  return cacheKeys.map(({ key, name }) => `${name} ${cacheValue(config, key)}`).join(', ');
 }
 function retroLabel(config: MainConfigObject) {
   try { return validateRetroHosts(config.retroHosts).join(', ') || none; } catch { return invalid; }
@@ -121,18 +126,18 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
     const choice = await ui.select(`기본 preset (현재: ${presetLabel(config)})`, [...names, clear, back]);
     if (choice === undefined || choice === back) return;
     if (choice === clear) {
-      save(c => { delete c.preset; }, () => {}, '기본 preset을 지웠습니다. 새로 시작하는 세션부터 적용됩니다.');
+      save(c => { delete c.preset; }, () => {}, '기본 preset을 지웠습니다. preset 없이 시작하는 /team start와 team_start에는 바로 적용되어 기본값이 없다는 안내가 나오고, 메인 모드는 새로 시작하는 세션부터 적용됩니다.');
       return;
     }
     if (!names.includes(choice)) return;
     save(c => { c.preset = choice; }, c => { if (c.preset !== undefined && (typeof c.preset !== 'string' || !names.includes(c.preset))) throw new Error('알 수 없는 preset입니다.'); },
-      `기본 preset을 ${choice}(으)로 저장했습니다. 새로 시작하는 세션부터 적용됩니다.`);
+      `기본 preset을 ${choice}(으)로 저장했습니다. preset 없이 시작하는 /team start와 team_start에는 바로 적용되고, 메인 모드는 새로 시작하는 세션부터 적용됩니다.`);
   }
 
   async function editCache() {
     for (;;) {
       const config = current();
-      const rows = cacheKeys.map(({ key, name }) => `${name}: ${config[key] === undefined ? unset : String(config[key])}`);
+      const rows = cacheKeys.map(({ key, name }) => `${name}: ${cacheValue(config, key)}`);
       const picked = await ui.select('캐시 보존', [...rows, back]);
       const index = picked === undefined ? -1 : rows.indexOf(picked);
       if (index < 0) return;
@@ -141,9 +146,13 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
       if (choice === undefined || choice === back) continue;
       const value = choice === unset ? undefined : choice;
       if (value !== undefined && !cacheValues.includes(value)) continue;
+      // Say what subagents get after this save when that comes from cacheRetention rather than the named value.
+      const after = { ...config };
+      if (value === undefined) delete after[key]; else after[key] = value;
+      const inherited = after.subagentCacheRetention === undefined && cacheValues.includes(after.cacheRetention as string) ? ' 서브에이전트 값은 지정하지 않았지만 cacheRetention이 있어 서브에이전트는 short를 씁니다.' : '';
       save(c => { if (value === undefined) delete c[key]; else c[key] = value; },
         c => { if (c[key] !== undefined && !cacheValues.includes(c[key] as string)) throw new Error(`${key}는 long, short, none 중 하나여야 합니다.`); },
-        `${name} 캐시 보존을 ${value ?? unset}(으)로 저장했습니다. 새로 시작하는 세션부터 적용됩니다. 셸에 ${key === 'cacheRetention' ? 'PI_CACHE_RETENTION' : 'PI_SUBAGENT_CACHE_RETENTION'}이 지정되어 있으면 그 값이 우선합니다.`);
+        `${name} 캐시 보존을 ${value ?? unset}(으)로 저장했습니다. 새로 시작하는 세션부터 적용됩니다.${inherited} 셸에 ${key === 'cacheRetention' ? 'PI_CACHE_RETENTION' : 'PI_SUBAGENT_CACHE_RETENTION'}이 지정되어 있으면 그 값이 우선합니다.`);
     }
   }
 
@@ -155,19 +164,23 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
     });
     if (hosts === undefined) return;
     save(c => { if (hosts.length) c.retroHosts = hosts; else delete c.retroHosts; }, c => { validateRetroHosts(c.retroHosts); },
-      `${hosts.length ? `회고 호스트를 ${hosts.join(', ')}(으)로 저장했습니다.` : '회고 호스트를 지웠습니다.'} 다음 /team retro 실행부터 적용됩니다.`);
+      `${hosts.length ? `회고 호스트를 ${hosts.join(', ')}(으)로 저장했습니다.` : '회고 호스트를 지웠습니다.'} /team retro --hosts를 실행할 때만 읽으므로 그 다음 실행부터 적용됩니다.`);
   }
 
   async function editCheckpoint() {
     const config = current();
     const off = '끄기', defaults = '기본값 사용 (비용 $20, 압축 5회)', custom = '직접 입력';
+    // A stored value the extension rejects must not block repairing it, so it counts as no current limits.
+    let stored: ReturnType<typeof checkpointLimits> | undefined, storedInvalid = false;
+    try { stored = checkpointLimits(config.checkpoint); } catch { storedInvalid = true; }
     const choice = await ui.select(`장기 실행 알림 (현재: ${checkpointLabel(config)})`, [off, defaults, custom, back]);
-    const applied = '새로 시작하는 구성원부터 적용됩니다. 이미 실행 중인 구성원은 이전 값을 씁니다.';
+    const applied = '구성원 세션을 새로 시작하거나 재개할 때 읽으므로 그때부터 적용됩니다. 이미 실행 중인 세션은 이전 값을 씁니다.';
     const check = (c: MainConfigObject) => { checkpointLimits(c.checkpoint); };
     if (choice === off) save(c => { c.checkpoint = false; }, check, `장기 실행 알림을 껐습니다. ${applied}`);
     else if (choice === defaults) save(c => { delete c.checkpoint; }, check, `장기 실행 알림을 기본값으로 되돌렸습니다. ${applied}`);
     else if (choice === custom) {
-      const limits = checkpointLimits(config.checkpoint) || undefined;
+      const limits = stored || undefined;
+      if (storedInvalid) notify('저장된 장기 실행 알림 값이 올바르지 않아 기본값에서 시작합니다. 새 값을 입력하면 고쳐집니다.', 'warning');
       const cost = await ask('알림을 보낼 비용 간격(달러, 0보다 큰 숫자)', String(limits?.cost ?? 20), text => {
         const value = Number(text.trim());
         if (!text.trim()) throw new Error('비용을 입력하세요.');
