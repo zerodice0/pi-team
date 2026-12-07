@@ -28,6 +28,7 @@ import { fallbackOffer, mainMode } from './main.ts';
 import { effectiveModels, readOverrides } from './overrides.ts';
 import { registerLeadRoute } from './lead-route.ts';
 import { leadCompaction } from './compact.ts';
+import { handoffClaimed, registerHandoffStatus } from './handoff.ts';
 import { asker, holdClose, lostCloses, releaseClose } from './requests.ts';
 import { routeCommand, teamTarget, type RouteTarget } from './routing.ts';
 import { routesView } from './routes-view.ts';
@@ -479,6 +480,11 @@ export default async function piTeam(pi: ExtensionAPI) {
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
   const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, mainMail.mode, refresh);
+  if (!team) registerHandoffStatus(pi, (ctx, action) => {
+    const preset = main?.preset();
+    return preset ? { kind: 'main', preset, clear: action === 'check' && main!.handoffClear(ctx) }
+      : { kind: 'ordinary', clear: true };
+  });
   // Main mode restores its preset in its own session_start, which runs before this one.
   if (main) {
     pi.on('session_start', () => refresh());
@@ -592,13 +598,13 @@ export default async function piTeam(pi: ExtensionAPI) {
     leadLevelRef = () => leadLevel;
     registerLeadRoute(pi, team, () => leadLevel);
     registerModels(pi, presets, undefined, { skipOrchestrator: true });
-    leadCompaction(pi, Number(process.env.PI_TEAM_LEAD_COMPACT_TOKENS ?? 400_000));
+    leadCompaction(pi, Number(process.env.PI_TEAM_LEAD_COMPACT_TOKENS ?? 400_000), ctx => handoffClaimed(pi, ctx));
     watchDirectWork(pi);
-    registerMailbox(pi, lead.owner, lead.update);
+    const handoffMail = registerMailbox(pi, lead.owner, lead.update);
     snapshots(pi, team);
     herdrStatus(pi, team);
     const decisionHerdr = mainHerdrState(pi);
-    decisionCommand = registerDecisionSession(pi, {
+    const leadDecision = registerDecisionSession(pi, {
       defaultActive: true,
       owner() {
         const claim = lead.row(), registered = getLead(team.id);
@@ -608,7 +614,18 @@ export default async function piTeam(pi: ExtensionAPI) {
         decisionHerdr(link && { phase: 'needs-you', question: { summary: clipText(oneLine(maskSecrets(link.title)), 160), options: [], url: link.url } }, !!link && !restoring);
         refresh();
       },
-    }).command;
+    });
+    decisionCommand = leadDecision.command;
+    registerHandoffStatus(pi, (ctx, action) => {
+      if (action === 'release') { handoffMail(action); return { kind: 'lead', clear: true }; }
+      const row = getLead(team.id), claim = lead.row();
+      const registered = !!claim && row?.pid === claim.pid && row?.startedAt === claim.startedAt &&
+        row?.sessionId === ctx.sessionManager.getSessionId() && row?.sessionFile === ctx.sessionManager.getSessionFile();
+      if (!registered) return undefined;
+      const clear = !members(team.id).some(isLive) && leadDecision.handoffClear(ctx) && handoffMail(action);
+      const model = ctx.model && leadLevel ? { model: `${ctx.model.provider}/${ctx.model.id}`, level: ctx.thinkingLevel ?? leadLevel } : undefined;
+      return { kind: 'lead', clear, leadModel: model };
+    });
     pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
     guardDelegation(pi, team, presets, registerRoleAgents(pi, team, presets), lead.reopened);
     if (orchestrator.tools || orchestrator.readOnly) pi.on('session_start', () => {

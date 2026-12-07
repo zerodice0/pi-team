@@ -201,6 +201,7 @@ function deadlock(owner: Address) {
 }
 export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | undefined, available?: () => void, mainLead?: () => Participant | undefined) {
   let drain: (() => void) | undefined;
+  let paused = false;
   let reconcile: ((aborted: boolean) => void) | undefined;
   let close: (() => void) | undefined;
   let lease: MainListener | undefined;
@@ -244,7 +245,7 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
     const announced = new Set<string>();
     let settled: boolean | undefined;
     const scan = () => {
-      if (!ownsListener()) return;
+      if (paused || !ownsListener()) return;
       const pending = names(dir).sort().filter(n => !seen.has(n) && n.endsWith('.json') && idPattern.test(n.slice(0, -5)));
       if (!pending.length) { settled = undefined; return; }
       locked(mailLock, () => {
@@ -305,7 +306,28 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
   pi.on('turn_end', () => { drain?.(); });
   pi.on('agent_settled', e => { reconcile?.(e.aborted); });
   pi.on('session_shutdown', stop);
-  return { start, stop, drain: () => drain?.() };
+  const handoff = (action: 'check' | 'freeze' | 'release') => {
+    if (action === 'release') { paused = false; drain?.(); return true; }
+    const a = getOwner();
+    if (!a || !drain) return false;
+    return locked(mailLock, () => {
+      const { states, delivered } = history(a.team);
+      // Validate each filename, not just successfully parsed records. An absent or unrecognized
+      // ledger transition is not clearance to move the receiving session.
+      const dir = mailbox(a.team, a.key);
+      if (!exists(dir)) return false;
+      for (const name of names(dir)) {
+        const id = name.slice(0, -5);
+        if (!name.endsWith('.json') || !idPattern.test(id)) continue;
+        const message = readJson<Message>(join(dir, name));
+        const state = states.get(id)?.event;
+        if (message?.id !== id || (!delivered.has(id) && state !== 'undelivered' && state !== 'closed')) return false;
+      }
+      if (action === 'freeze') paused = true;
+      return true;
+    });
+  };
+  return { start, stop, drain: () => drain?.(), handoff };
 }
 
 function requireOwner(getOwner: () => Address | undefined) {
@@ -426,4 +448,5 @@ export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | unde
         return await promise;
       } finally { waiting = false; update('working'); }
     } });
+  return (action: 'check' | 'freeze' | 'release') => action === 'release' ? receiver.handoff(action) : !waiting && receiver.handoff(action);
 }

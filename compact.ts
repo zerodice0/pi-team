@@ -39,6 +39,7 @@ interface Options {
   who: string;
   /** Also compact after a run settles; only for sessions that wait for more input. */
   settle: boolean;
+  takenOver?: (ctx: ExtensionContext) => boolean;
 }
 function turnCompaction(pi: ExtensionAPI, o: Options) {
   let compacting = false;
@@ -54,7 +55,7 @@ function turnCompaction(pi: ExtensionAPI, o: Options) {
     fresh = true;
     try {
       // Only where another request follows anyway; a run that ends is not held up.
-      if (compacting || failures >= 2 || event.outcome !== 'completed' || !event.toolResults.length || event.entries.some(e => e.type === 'compaction')) return;
+      if (o.takenOver?.(ctx) || compacting || failures >= 2 || event.outcome !== 'completed' || !event.toolResults.length || event.entries.some(e => e.type === 'compaction')) return;
       const message = event.message as { provider?: string; model?: string };
       const model = message.provider && message.model ? ctx.modelRegistry.find(message.provider, message.model) : undefined;
       if (!model?.contextWindow) return;
@@ -112,7 +113,7 @@ function turnCompaction(pi: ExtensionAPI, o: Options) {
     const usage = ctx.getContextUsage();
     const tokens = usage?.tokens;
     const at = usage?.contextWindow ? o.threshold(usage.contextWindow) : limit;
-    if (compacting || !fresh || !(at > 0) || tokens == null || tokens < at) return;
+    if (o.takenOver?.(ctx) || compacting || !fresh || !(at > 0) || tokens == null || tokens < at) return;
     const gate = { source: 'pi-team', phase: 'settled', defer: false };
     pi.events.emit('compaction:gate', gate);
     if (gate.defer) return;
@@ -133,9 +134,9 @@ function turnCompaction(pi: ExtensionAPI, o: Options) {
 // large context costs little per turn (about $0.036 a turn at 200k, plus about $0.018 per extra 100k),
 // while one compaction costs $3-5 (the summary, then rewriting the cache) and drops detail; at 200k a
 // lead compacted every 30-60 minutes and each summary grew on the previous one (16k, 29k, 51k chars).
-export function leadCompaction(pi: ExtensionAPI, compactAt: number) {
+export function leadCompaction(pi: ExtensionAPI, compactAt: number, takenOver?: (ctx: ExtensionContext) => boolean) {
   if (!(compactAt > 0)) return;
-  turnCompaction(pi, { threshold: window => Math.min(compactAt, window * 0.8), instructions: leadInstructions, who: 'lead', settle: true });
+  turnCompaction(pi, { threshold: window => Math.min(compactAt, window * 0.8), instructions: leadInstructions, who: 'lead', settle: true, takenOver });
 }
 // Members compact at a share of the context window of the model they run on (PI_TEAM_MEMBER_COMPACT_RATIO).
 // The default 0.2 (200k on a 1M-token window) stays below the lead's threshold: members use a 5-minute

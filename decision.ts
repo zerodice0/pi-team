@@ -9,7 +9,7 @@ import { checkedAnswers, preparePage, renderDecisionPage, type Answers } from '.
 import { ensureDecisionServer } from './decision-server.ts';
 import { createDecisionSetup, type TailscaleRunner } from './decision-setup.ts';
 import { decisionNamespace, expireDecision, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
-import { locked, root } from './registry.ts';
+import { exists, locked, root } from './registry.ts';
 
 export const decideTool = 'team_decide';
 export const decisionMessage = `${decisionNamespace}-answers`;
@@ -298,5 +298,11 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
     try { await setup(ctx, run.signal, true); }
     catch (e) { notify(ctx, `pi-team decision page: ${String(e)}`, 'warning'); }
   }
-  return { command: handleCommand, configure, refresh: (restoring = true) => void poll(restoring) };
+  // A remaining owner index may represent an answer not yet persisted to the session. Do not
+  // interpret malformed or stale state as clearance; leave recovery to the decision poller.
+  const handoffClear = (ctx: ExtensionContext) => {
+    const owner = options.owner(ctx);
+    return !!owner && !publishing && !checking && !queued && !current && !exists(indexFor(dir, owner));
+  };
+  return { command: handleCommand, configure, refresh: (restoring = true) => void poll(restoring), handoffClear };
 }
