@@ -653,8 +653,6 @@ test('team_report records quality before writing the draft, while member resumes
   const state = (key: string) => loadStats().find(r => r.team === team.id && r.key === key);
   const shutdown = await track('task-1', 'quality-first', 'startup');
   assert.equal(state('task-1')?.quality?.coordinator, undefined);
-  await assert.rejects(execute('done', [{ member: 'task-1', firstResultAccepted: false }, { member: 'task-999', reworkRounds: 2 }]), /No finished member task-999/);
-  assert.equal(state('task-1')?.quality?.coordinator, undefined);
   assert.match(await execute('done', [{ member: 'task-1', firstResultAccepted: false, reworkRounds: 2 }]), /Recorded quality for task-1/);
   assert.match(readFileSync(retroPath, 'utf8'), /## Quality\n- worktree.*accepted 0 yes, 1 no, 0 unknown; rework rounds 2.*user rejected or reverted 0 yes, 0 no, 1 unknown/);
   await shutdown('session_shutdown'); // The member's last save must not overwrite the lead's input.
@@ -674,7 +672,27 @@ test('team_report records quality before writing the draft, while member resumes
   assert.equal(state('task-2')?.quality?.automatic?.candidateReworkCount, 1);
   assert.equal(state('task-2')?.quality?.coordinator, undefined);
   assert.equal(state('task-3')?.quality?.automatic?.candidateReworkCount, undefined);
-  assert.match(leadPrompt(team, sessionPresets), /^- When a delegated task is finished, use team_report with quality to record its known quality outcomes\.$/m);
+  assert.match(await execute('done', [{ member: 'task-2', followUp: true }]), /Recorded quality for task-2/);
+  assert.equal(state('task-2')?.quality?.coordinator?.followUp?.value, true);
+  assert.match(await execute('done', [{ member: 'task-2', reworkRounds: 4 }]), /Record task outcomes on the first run/);
+  assert.equal(state('task-2')?.quality?.coordinator?.reworkRounds, undefined);
+  assert.match(readFileSync(retroPath, 'utf8'), /accepted 0 yes, 1 no, 1 unknown; rework rounds 2 \(1 recorded, 1 unknown\); user rejected or reverted 0 yes, 0 no, 2 unknown; 1 confirmed follow-up run not applicable/);
+  assert.match(await execute('done', [{ member: 'task-2', followUp: false }]), /Recorded quality for task-2/);
+  assert.doesNotMatch(readFileSync(retroPath, 'utf8'), /confirmed follow-up/);
+  assert.match(leadPrompt(team, sessionPresets), /^- In your final team_report, include quality outcomes you know for delegated tasks\.$/m);
+});
+
+test('invalid optional quality does not block a final report or its retrospective', async () => {
+  const { team, execute, done, summaryPath, retroPath } = retroFixture('invalid-report-quality');
+  const unfinished: Participant = { key: 'task-1', role: 'task', state: 'failed', pid: 0, at: Date.now(), sessionId: 'failed-quality', sideEffects: false, tokens: 0 };
+  const unsaved = { ...unfinished, key: 'task-2', state: 'done' as const };
+  for (const p of [unfinished, unsaved]) writeJson(join(teamDir(team.id), 'members', `${p.key}.json`), p);
+  assert.match(await execute('done', [{ member: unfinished.key, firstResultAccepted: false }]), /Quality recording did not complete: No finished member task-1/);
+  assert.equal(done(), 1);
+  assert.match(readFileSync(summaryPath, 'utf8'), /Status: done/);
+  assert.ok(existsSync(retroPath));
+  assert.match(await execute('done', [{ member: unsaved.key, firstResultAccepted: true }]), /Quality recording did not complete: No finished run record for task-2/);
+  assert.equal(done(), 2);
 });
 
 test('closing the team refreshes the full draft before archiving it', async () => {
@@ -1008,7 +1026,7 @@ test('main mode records and updates quality without changing its lifecycle', asy
   await emit('before_agent_start', { systemPromptOptions: options });
   assert.match(options.sections['pi-team-main'], /^- When a delegated task is finished, use team_record_quality to record its known quality outcomes\.$/m);
   const p: Participant = { key: 'reviewer-1', role: 'reviewer', state: 'done', pid: 0, at: Date.now(), sessionId: 'main-reviewer',
-    sideEffects: false, tokens: 0, result: '## Findings\n- P1: rollback fails' };
+    sideEffects: false, tokens: 0, result: '## 지적 사항\n- P1: 되돌리기에 실패합니다.' };
   writeJson(join(teamDir(team().id), 'members', `${p.key}.json`), p);
   const child = session(cwd, p.sessionId, false);
   trackRun(child.api, team(), () => p);
@@ -1025,6 +1043,16 @@ test('main mode records and updates quality without changing its lifecycle', asy
   assert.equal(stated?.userRejectedOrReverted?.value, null);
   assert.ok(stated?.userRejectedOrReverted?.at);
   assert.equal(run?.quality?.automatic?.reviewerFindings?.p1, 1);
+  const resumed = session(cwd, p.sessionId, false);
+  trackRun(resumed.api, team(), () => p);
+  p.state = 'working';
+  await resumed.emit('session_start', { reason: 'resume' });
+  p.state = 'done';
+  p.result = '## 새 지적\n없습니다.';
+  await resumed.emit('agent_settled');
+  const updated = loadStats().find(r => r.team === team().id && r.key === p.key);
+  assert.equal(updated?.quality?.automatic?.resumeCount, 1);
+  assert.deepEqual(updated?.quality?.automatic?.reviewerFindings, run?.quality?.automatic?.reviewerFindings);
   assert.deepEqual(state(), { phase: 'done' });
   assert.equal(existsSync(join(teamDir(team().id), 'summary.md')), false);
   await main.command('off', ctx);

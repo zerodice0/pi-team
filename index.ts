@@ -387,9 +387,13 @@ export function registerTeamReport(pi: ExtensionAPI, team: Team, markDone: () =>
   pi.registerTool({ name: 'team_report', label: 'Team report', description: 'Save the team summary and gathered outcomes to summary.md. Use status done on completion.',
     parameters: Type.Object({ summary: Type.String(), status: Type.String(), quality: Type.Optional(qualityInput) }),
     async execute(_id, p) {
-      const recorded = p.quality ? recordMemberQuality(team.id, p.quality, 'team_report') : undefined;
+      let note: string | undefined;
+      if (p.quality) {
+        try { note = recordMemberQuality(team.id, p.quality, 'team_report'); }
+        catch (error) { note = `Quality recording did not complete: ${error instanceof Error ? error.message : String(error)}`; }
+      }
       const path = report(team, p.summary, p.status);
-      const outcome = recorded ? `${path}\n${recorded}` : path;
+      const outcome = note ? `${path}\n${note}` : path;
       if (p.status !== 'done') return text(outcome);
       markDone();
       const retro = retroDraft(team.id);

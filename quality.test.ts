@@ -40,7 +40,7 @@ test('candidate rework requires a distinct session of the same role and an earli
 });
 
 test('reviewer counts come from explicit labels and preserve their evidence', () => {
-  const verdict = 'P0 and P1 are the only severities we need to track here.';
+  const verdict = 'Only P0 and P1 are the severities we need to track here.';
   const final = `${verdict}\n\n## Findings\n- **P0:** core path fails\n- [P1] timeout is swallowed\n- P2 - copy typo\n## Examples\n- P0: a teaching example\n\n> P0: quoted text\n\n\`\`\`text\n- P1: example in a code fence\n\`\`\``;
   assert.deepEqual(reviewerFindings('reviewer', final), { p0: 1, p1: 1, source: 'final text',
     labels: ['P0: core path fails', '[P1] timeout is swallowed', 'P2 - copy typo'] });
@@ -53,6 +53,36 @@ test('reviewer counts come from explicit labels and preserve their evidence', ()
     '## Findings\n- **P1:** cache breaks\n- High: whitespace', '## Findings\n- P1: bug\n- Unlabelled defect',
     '## Findings\n- P1: bug\n- No findings', 'Full report: /tmp/reviewer.md', 'P0: 2 findings',
     'P0: valid prefix but clipped elsewhere\n'.padEnd(16_384, 'x')]) assert.equal(reviewerFindings('reviewer', unknown), undefined, unknown.slice(0, 100));
+});
+
+test('Korean reviewer summaries and unresolved labels never fabricate findings or a confirmed zero', () => {
+  const emptyBlock = '```acceptance-report\n{"reviewFindings": []}\n```';
+  const ambiguous = '**P1** `stats.ts:509` — 재검토 결과가 기존 집계를 덮어씁니다.';
+  for (const result of [
+    'P0: 없음',
+    'P0: 해당 없음 (검토 완료)',
+    'P0: 0, P1: 1',
+    '[P1] : ２건 (a, b)',
+    '## 지적 사항\n- P1: 2 (a, b)\n- P1: 오류 처리가 빠졌습니다.',
+    '## Result\n### P1\n- **presets.ts:288-296: Summary 앞머리 규칙이 사라졌습니다.**\n## Open issues\nNone.',
+    '## Result\nP1 (high): 동시 실행을 구분하지 못합니다.\n## Open issues\nNone.',
+    `## Result\n${ambiguous}\n## Open issues\nNone.`,
+    `## Findings\n- P2: 문구가 모호합니다.\n${ambiguous}`,
+    `## Result\n${ambiguous}\n${emptyBlock}`,
+    '## Open issues\nNone.',
+    '## 지적 사항\n**Open issues:**\nNone.',
+    '## Artifacts\n없음',
+    '## Result\nP2: 문구가 모호합니다.',
+    '## 지적 사항\n- P0: 지적 없음\n- P1: 1건',
+  ]) assert.equal(reviewerFindings('reviewer', result), undefined, result);
+  assert.deepEqual(reviewerFindings('reviewer', '## 지적 사항\n- P0: 없음\n- P1: 오류 처리가 빠졌습니다.\n## Open issues\nNone.'),
+    { p0: 0, p1: 1, labels: ['P0: 없음', 'P1: 오류 처리가 빠졌습니다.'], source: 'final text' });
+  for (const [result, label] of [['## 지적 사항\n없습니다.', '없습니다.'], ['**P0 / P1:** 없음.', 'P0 / P1: 없음.']])
+    assert.deepEqual(reviewerFindings('reviewer', result), { p0: 0, p1: 0, labels: [label], source: 'final text' });
+  assert.deepEqual(reviewerFindings('reviewer', '## 이전 지적별 해결 여부\n### 세부 내용\n- P1: 오류 처리가 빠졌습니다. (해결)\n## 새 지적\n없음'),
+    { p0: 0, p1: 0, labels: ['없음'], source: 'final text' });
+  assert.deepEqual(reviewerFindings('reviewer', '## Resolved findings\n- P0: 오류 처리가 빠졌습니다.\n## Findings\n- P1: 검증이 누락됐습니다.'),
+    { p0: 0, p1: 1, labels: ['P1: 검증이 누락됐습니다.'], source: 'final text' });
 });
 
 test('reviewer acceptance-report findings are explicit, not counted again from the surrounding text', () => {

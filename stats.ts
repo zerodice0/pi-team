@@ -509,8 +509,9 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
           if (result?.trim() && automatic.firstResultAt === undefined) {
             automatic.firstResultAt = run.endedAt;
             if (automatic.taskId) automatic.candidateReworkCount = candidateRework(run, loadStats(statsDir, run.team));
+            // A verification pass after a resume must not erase the initial findings or turn unknown into zero.
+            automatic.reviewerFindings = reviewerFindings(p.role, result);
           }
-          automatic.reviewerFindings = reviewerFindings(p.role, result);
         }
       }
       locked(`${path}.lock`, () => {
@@ -693,12 +694,13 @@ export function recordMemberQuality(team: string, input: QualityInput, source: '
       throw new Error(`No finished run record for ${member.key}; wait for the member to finish saving its result.`);
     return stat;
   };
-  targets.forEach(read); // Reject invalid targets before writing any entry.
-  for (const target of targets) locked(`${target.path}.lock`, () => {
+  const update = (target: typeof targets[number]) => {
     const stat = read(target);
     (stat.quality ??= {}).coordinator = coordinatorQuality(stat.quality.coordinator, target.item, source, at);
-    writeJson(target.path, stat);
-  });
+    return stat;
+  };
+  targets.forEach(update); // Reject invalid targets or values before writing any entry.
+  for (const target of targets) locked(`${target.path}.lock`, () => writeJson(target.path, update(target)));
   return `Recorded quality for ${targets.map(t => t.member.key).join(', ')}.`;
 }
 const scriptSummary = (runs: RunStat[]) => {
