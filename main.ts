@@ -467,7 +467,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       ...Object.entries(available).map(([role, item]) => `- ${mainAgentName(role)}${item.description ? `: ${item.description}` : ''}`),
       [
         'Balance doing and delegating:',
-        '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single short command with short output.',
+        '- Do it yourself when it is quick: answering from what you already know, reading one or two known files, a small edit, a single command.',
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
         delegateCommandsGuide,
         delegatedReportGuide,
@@ -479,7 +479,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       addedConditions,
       routingGuide({ [preset]: available }, preset, 'pi-team.'),
       'Use team_peers to find your members and their keys, and team_send to reach them or another lead at lead@<team>. Mail arrives automatically. For completion, use the subagent tools, not mail polling.',
-      'Do not pass model. Give each member a complete brief (goal, background, scope it may change, done-when checks, what to report); it cannot see this conversation. It does have this repository\'s AGENTS.md and the user\'s global rules in its own prompt, so do not copy those; and it must read a fitting skill, or say why none fits, before its first command or edit.',
+      'Do not pass model. Give each member a complete brief (goal, background, scope it may change, done-when checks, what to report and a report path if you want to choose one); it cannot see this conversation. It does have this repository\'s AGENTS.md and the user\'s global rules in its own prompt, so do not copy those; and it must read a fitting skill, or say why none fits, before its first command or edit.',
     ].filter(Boolean).join('\n\n');
   });
   pi.on('tool_call', (event, ctx) => {

@@ -155,7 +155,7 @@ export const briefForm = [
   '## Do not - write scope (which files or folders it may change), files to leave alone, invariants. Read-only roles: say so.',
   '## Done when - acceptance criteria and how to check them (commands, captures, numbers). For a prototype: the one question it answers, the one action it tests, and the observable signal that decides keep or drop; it stops at the time box with that verdict even when unfinished. For a generated asset: the pass or fail criteria the result is judged by.',
   '## Limits - a time box (default 30 minutes), a notes file to append after each step, and when to stop and report. The time box limits how much a member does, not how: it cuts scope rather than skip the steps or reading its skills require, so give modeling, animation and other skill-heavy work enough time or a narrower task. Keep notes, captures, evidence and other artifacts under artifacts/ in the team worktree; never in /tmp, the main checkout or another shared folder, which can be cleaned while the team runs. If the user or a document names another place, keep the originals under artifacts/ and copy them there when done.',
-  '## Report - what outcome to return and what evidence belongs in the full report. If writes are restricted, name a permitted report path for a member that can write one.',
+  '## Report - what outcome to return and what evidence belongs in the full report. For a member that can write one, name a path under artifacts/ if the report should be archived with the team; otherwise the default is a file under ~/.cache/pi-team/reports/.',
   'Add what the role needs: questions and evidence as path:line for investigation; findings P0-P2 with proof and a verdict for review; output paths for artifacts and captures.',
 ].join('\n');
 
@@ -244,7 +244,7 @@ export function leadPrompt(team: Team, presets: Presets) {
     routingGuide(presets, team.preset),
     'If a member fails with a recorded fallback and sideEffects=false, run that role again so routing skips the cooled model. If sideEffects=true, do not rerun it; report the failure and side effects to the user.',
     'Use team_peers to inspect members and team_send to collaborate. Use team_report to finalize the team summary. Do not merge or remove the worktree without the user.',
-    'Team artifacts (notes, captures, evidence, reports) live under artifacts/ in this worktree, even when a handoff document names a folder in the main checkout: copy them there at the end and keep the originals. Closing moves artifacts/ into the team archive. Rebuildable outputs (build, .dart_tool, DerivedData, node_modules) can be removed with /team clean while the team stays open.',
+    'Team artifacts (notes, captures, evidence and reports you want archived with the team) live under artifacts/ in this worktree, even when a handoff document names a folder in the main checkout: copy them there at the end and keep the originals. Members that can write reports use ~/.cache/pi-team/reports/ unless their briefs name a path. Closing moves artifacts/ into the team archive. Rebuildable outputs (build, .dart_tool, DerivedData, node_modules) can be removed with /team clean while the team stays open.',
     closeGuide(team.id),
     intake,
     addedConditions,

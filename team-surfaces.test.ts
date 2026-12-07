@@ -570,8 +570,10 @@ test('both coordinator prompts delegate command-heavy work and consolidate user 
   await emit('before_agent_start', { systemPromptOptions: { sections } });
   const main = sections['pi-team-main'];
   const lead = leadPrompt({ ...fixture('lead-command-work', cwd), preset: 'test' }, sessionPresets);
-  assert.match(main, /Do it yourself when it is quick:[^\n]+single short command with short output/);
+  assert.match(main, /Do it yourself when it is quick:[^\n]+a single command\.$/m);
+  assert.match(main, /Give each member a complete brief [^\n]+a report path if you want to choose one/);
   assert.match(lead, /Do it yourself when it is small:[^\n]+a git or file command with short output/);
+  assert.match(lead, /## Report - [^\n]+name a path under artifacts\/ if the report should be archived with the team/);
   assert.match(lead, /Always delegate builds, tests[^\n]+even a single command/);
   for (const prompt of [main, lead]) {
     assert.match(prompt, /Delegate work that needs several commands, such as host deploys or rollouts, usage or log analysis, build checks, or scripts across hosts\.[^\n]+task or the specialist[^\n]+keep the result, not the raw command output/);
