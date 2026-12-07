@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { getAgentDir, loadSkills } from '@earendil-works/pi-coding-agent';
@@ -13,8 +13,16 @@ import defaults from './presets.default.json' with { type: 'json' };
 
 const item: Role = { ...defaults.presets.base.roles.modeler, models: [] };
 const collisions = ['blender-animation', 'blender-geometry-nodes', 'blender-rendering'];
+const reconstructionDir = join(roleSkillsDir, 'cc-blender', 'skills');
+const reconstruction = [
+  'animation-quality-gate', 'atlas-uv-fitting', 'blender-skill-harmonizer', 'blender-uv-texturing',
+  'closed-surface-uv-coverage', 'contour-to-mesh', 'fit-repair-optimizer', 'landmark-fit-repair',
+  'mascot-logo-reconstruction', 'multiview-constraint-solver', 'multiview-fit-loop', 'orbital-hud-motion',
+  'orthographic-registration', 'quality-refinement-autoloop', 'reference-analysis-validator', 'reference-look-calibration',
+  'reference-to-3d', 'source-part-segmentation', 'texture-driven-mesh-fitting', 'texture-state-animation', 'wireframe-to-3d',
+];
 
-test('modeler lists both procedures and the Forma parts path without inlining them', () => {
+test('modeler lists Blender procedures, parts and reconstruction skills without inlining them', () => {
   const procedures = ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages'];
   const bundled = readdirSync(blenderSkillsDir).filter(name => name !== 'blender-core');
   assert.equal(bundled.length, 27);
@@ -22,7 +30,8 @@ test('modeler lists both procedures and the Forma parts path without inlining th
   const blenderEntry = fileURLToPath(new URL('./blender-mcp/extension.ts', import.meta.url));
   for (const mode of ['team', 'main'] as const) {
     const agent = roleAgent('mix', 'modeler', item, mode);
-    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, 'forma-hard-surface', 'reference-to-3d'].sort());
+    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, 'forma-hard-surface', ...reconstruction].sort());
+    assert.doesNotMatch(agent.systemPrompt, /Core skill (?:reference-to-3d|atlas-uv-fitting):|~\/\.agents\/skills/);
     assert.match(agent.systemPrompt, /Core skill blender-core:[\s\S]*\|[^\n]*blender-asset-qa/);
     assert.match(agent.systemPrompt, /Core skill model-delivery-checks:/);
     assert.match(agent.systemPrompt, /You have your own headless Blender/);
@@ -40,6 +49,44 @@ test('modeler lists both procedures and the Forma parts path without inlining th
   for (const name of collisions) assert.equal(local.find(s => s.name === name)?.filePath, join(blenderSkillsDir, name, 'SKILL.md'));
   for (const name of [...procedures, 'forma-hard-surface']) {
     assert.equal(local.find(s => s.name === name)?.filePath, join(roleSkillsDir, name, 'SKILL.md'));
+  }
+});
+
+test('only the built-in modeler gets the reconstruction bundle and resolves it without host skills', t => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-team-cc-blender-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agentDir = join(root, 'agent');
+  mkdirSync(agentDir);
+  assert.deepEqual(readdirSync(reconstructionDir).sort(), reconstruction);
+  for (const [preset, definition] of Object.entries(defaults.presets)) {
+    if (!('roles' in definition)) continue;
+    type SkillFields = Pick<Role, 'skills' | 'optionalSkills' | 'core'> & { models?: unknown };
+    for (const [name, role] of Object.entries<SkillFields | null>(definition.roles)) {
+      const assigned = [...(role?.skills ?? []), ...(role?.optionalSkills ?? []), ...(role?.core ?? [])];
+      if (preset !== 'base' || name !== 'modeler') {
+        assert.deepEqual(assigned.filter(skill => reconstruction.includes(skill)), [], `${preset}.${name}`);
+      }
+    }
+  }
+  for (const mode of ['team', 'main'] as const) {
+    const agent = roleAgent('mix', 'modeler', item, mode, repoSkills(root));
+    const load = (skillPaths: string[]) => loadSkills({ cwd: root, agentDir, skillPaths, includeDefaults: false });
+    assert.deepEqual(load([]).skills, []);
+    assert.ok(agent.skillPath);
+    const { skills, diagnostics } = load(agent.skillPath);
+    assert.ok(!diagnostics.some(({ message }) => reconstruction.some(name => message.includes(name))));
+    for (const name of reconstruction) {
+      const skill = skills.find(skill => skill.name === name && !skill.disableModelInvocation);
+      const path = join(reconstructionDir, name, 'SKILL.md');
+      assert.equal(skill?.filePath, path, name);
+      const content = readFileSync(path, 'utf8');
+      const body = content.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+      assert.ok(!agent.systemPrompt.includes(body), `${name} must not be inlined`);
+      for (const [, link, relativePath] of content.matchAll(/\]\((\.\.?\/[^)]+)\)|`((?:references|scripts)\/[^`\s]+)`/g)) {
+        const ref = link ?? relativePath;
+        assert.ok(existsSync(join(dirname(path), ref)), `${name}: missing ${ref}`);
+      }
+    }
   }
 });
 

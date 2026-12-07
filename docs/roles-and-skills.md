@@ -53,7 +53,9 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 
 ## `modeler`의 3D 작업 절차
 
-`modeler`는 구성원마다 전용 헤드리스 Blender를 사용합니다. `blender-core`에서 작업에 맞는 스킬과 스크립트를 찾고, 메시를 작업한 뒤에는 `blender-asset-qa`로 검사합니다. 납품 전에는 `model-delivery-checks`에 따라 내보낸 컬렉션의 삼각형 수와 누락된 이미지 파일을 확인합니다. GLB를 다시 불러 크기와 삼각형 수를 비교하고 필수 확장도 보고합니다. 기준 이미지에서 에셋을 재현할 때는 호스트에 설치된 `reference-to-3d`와 관련 스킬을 쓸 수 있습니다.
+`modeler`는 구성원마다 전용 헤드리스 Blender를 사용합니다. `blender-core`에서 작업에 맞는 스킬과 스크립트를 찾고, 메시를 작업한 뒤에는 `blender-asset-qa`로 검사합니다. 납품 전에는 `model-delivery-checks`에 따라 내보낸 컬렉션의 삼각형 수와 누락된 이미지 파일을 확인합니다. GLB를 다시 불러 크기와 삼각형 수를 비교하고 필수 확장도 보고합니다.
+
+기준 이미지나 여러 방향의 도면으로 에셋을 재현할 때는 [`reference-to-3d`](../role-skills/cc-blender/skills/reference-to-3d/SKILL.md)부터 읽습니다. 이 스킬은 기준 자료 분석, 뷰 정합, 윤곽을 따른 메시 제작, 아틀라스 UV 맞춤과 검증에 필요한 스킬을 안내합니다. [`cc-blender`의 재현 스킬](../role-skills/cc-blender/PROVENANCE.md)은 기본 preset에서 `modeler`의 `skills` 목록에만 들어가며, 핵심 스킬처럼 프롬프트에 본문을 넣지 않습니다. pi-team과 함께 갱신되므로 호스트에 같은 스킬을 따로 설치할 필요가 없습니다. 이미지 분석 스크립트에는 스킬에 명시한 로컬 Python 패키지가 필요합니다.
 
 다음 세 절차는 핵심 스킬이 아니라 `skills` 목록에 있으므로 작업에 해당할 때 읽습니다.
 
