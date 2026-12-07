@@ -5,17 +5,19 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { commandStart, shellStatements, shellWords } from './shell.ts';
 import { classifyLeadBash, leadTeamPath, memberReportPath, type Coordination, type LeadBash } from './lead-bash.ts';
 import { isRevivalNotice } from './step.ts';
-import { getTeam, mkdir, namePattern, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
+import { getTeam, locked, members, mkdir, namePattern, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
 import { presetCatalog, reportFilesRequired, type Presets, type Role } from './presets.ts';
 import { mainTeamId } from './main-team.ts';
 import { inside, isRepoSkill } from './skills.ts';
 import { maxSkillSearches, skillHitLines, skillHitSummary, skillSearchFrom, usedSkills, wholeReads, type SkillSearchRecord } from './skill-hits.ts';
 import { notifyCheckpoint, readCheckpointLimits, type CheckpointLimits, type CheckpointNotice } from './checkpoint.ts';
+import { candidateRework, coordinatorQuality, hasQualityInput, qualityLines, qualityTaskId, reviewerFindings, type QualityInput, type RunQuality } from './quality.ts';
 
 // One record per participant session: which skills it was offered, read, or ran scripts from, and
 // what the run cost. Records outlive their teams (teams are archived), so role and skill choices can be
 // judged on what happened rather than guessed again for every team.
 export const statsDir = join(root, 'stats');
+const runPath = (dir: string, team: string, key: string, sessionId: string) => join(dir, `${team}-${key}-${sessionId.slice(0, 13)}.json`);
 // partial: a read tool call with a limit or an offset past the first line, or a shell command that
 // does not print the file whole (wc, ls, grep, head, sed -n and the like).
 // docs: how many documents the skill's folder held besides SKILL.md when it was read.
@@ -60,6 +62,7 @@ export interface RunStat {
   brief?: { chars: number; missing: string[]; unchecked?: 'file reference' };
   // skills: listed skills the report's Checks section names, to compare with the reads on record.
   report?: { chars: number; missing: string[]; unchecked?: 'file reference'; skills?: string[]; structured?: { failed: number; notRun: number; unmet: number } };
+  quality?: RunQuality;
 }
 export const briefHeadings = ['Goal', 'Background', 'Read first', 'Do', 'Do not', 'Done when', 'Limits', 'Report'];
 export const reportHeadings = ['Result', 'Checks', 'Open issues', 'Changed files', 'Artifacts'];
@@ -488,14 +491,37 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   let listed: { name: string; dir: string }[] = [];
   const pending = new Map<string, ToolSample>();
   const timedChecks = new Map<string, unknown>();
-  const file = () => stat && join(statsDir, `${stat.team}-${stat.key}-${stat.sessionId.slice(0, 13)}.json`);
+  const file = () => stat && runPath(statsDir, stat.team, stat.key, stat.sessionId);
   const save = () => {
     const p = row();
-    if (!stat || !p) return;
-    stat.key = p.key; stat.state = p.state; stat.endedAt = Date.now();
-    if (stat.resumed && !stat.task) stat.task = p.task;
-    if (stat.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(p.error ? undefined : p.result, stat.skills.listed, filesRequired(p.role));
-    try { mkdir(statsDir); writeJson(file()!, stat); } catch { /* statistics never block the team */ }
+    const run = stat;
+    if (!run || !p) return;
+    run.key = p.key; run.state = p.state; run.endedAt = Date.now();
+    if (run.resumed && !run.task) run.task = p.task;
+    try {
+      const path = file()!;
+      if (run.role === 'orchestrator') { writeJson(path, run); return; }
+      if (ended(p.state)) {
+        const result = p.error ? undefined : p.result;
+        run.report = reportCheck(result, run.skills.listed, filesRequired(p.role));
+        if (p.state === 'done') {
+          const automatic = (run.quality ??= {}).automatic ??= {};
+          if (result?.trim() && automatic.firstResultAt === undefined) {
+            automatic.firstResultAt = run.endedAt;
+            if (automatic.taskId) automatic.candidateReworkCount = candidateRework(run, loadStats(statsDir, run.team));
+          }
+          automatic.reviewerFindings = reviewerFindings(p.role, result);
+        }
+      }
+      locked(`${path}.lock`, () => {
+        // A coordinator can annotate the record while this process is still shutting down or after a resume.
+        try {
+          const current = readJson<RunStat>(path);
+          if (current?.sessionId === run.sessionId && current.quality?.coordinator) (run.quality ??= {}).coordinator = current.quality.coordinator;
+        } catch { /* Replace a damaged stats record with the live measurement. */ }
+        writeJson(path, run);
+      });
+    } catch { /* statistics never block the team */ }
   };
   // Use the same child events that keep the member row live on the board. The parent's
   // pi-subagents status projection has no cost or compactions and is only read for display.
@@ -513,7 +539,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
       save();
     } catch { lastFailedNoticeAt = now; } // A notice must never block an active member.
   };
-  pi.on('session_start', (_e, ctx) => {
+  pi.on('session_start', (event, ctx) => {
     const p = row();
     if (!p) return;
     const sessionId = ctx.sessionManager.getSessionId();
@@ -522,10 +548,22 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
       tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, cost: 0, maxContext: 0, skills: { listed: [], listedChars: 0, read: [] } };
     stat = blank;
     // A resumed member reopens its session: keep counting on the same record.
+    let previous: RunStat | undefined;
+    let unreadable = false;
     try {
-      const previous = readJson<RunStat>(file()!);
-      if (previous?.sessionId === sessionId) stat = { ...previous, teamKind: blank.teamKind, resumed: true };
-    } catch { /* Mail can still recover sent checkpoints when the stats record is unreadable. */ }
+      const stored = readJson<RunStat>(file()!);
+      if (stored?.sessionId === sessionId) {
+        previous = stored;
+        stat = { ...stored, teamKind: blank.teamKind, resumed: true };
+      }
+    } catch { unreadable = true; /* Mail can still recover sent checkpoints. */ }
+    if (stat.role !== 'orchestrator') {
+      const automatic = (stat.quality ??= {}).automatic ??= {};
+      if (automatic.resumeCount !== undefined) automatic.resumeCount++;
+      else if (previous && !previous.resumed) automatic.resumeCount = 1;
+      else if (!previous && !unreadable && event.reason !== 'resume' && event.reason !== 'reload') automatic.resumeCount = 0;
+      // The lifetime count of a legacy resumed session is unknown.
+    }
     stat.compactions = ctx.sessionManager.getEntries().filter(e => e.type === 'compaction').length;
     if (isRevivalNotice(stat.task)) { delete stat.brief; delete stat.task; }
     limits = false;
@@ -539,7 +577,14 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   pi.on('before_agent_start', event => {
     if (!stat) return;
     listed = recordListedSkills(stat, event.systemPrompt, team.worktree, options.role?.(stat.role));
-    if (event.messageType === 'user') recordBrief(stat, event.prompt);
+    if (event.messageType === 'user') {
+      const automatic = stat.quality?.automatic;
+      if (automatic && !stat.resumed && !stat.task) {
+        if (isRevivalNotice(event.prompt)) delete automatic.resumeCount;
+        else if (!briefCheck(event.prompt).unchecked) automatic.taskId = qualityTaskId(event.prompt);
+      }
+      recordBrief(stat, event.prompt);
+    }
   });
   pi.on('turn_end', event => {
     if (!stat || event.message.role !== 'assistant') return;
@@ -622,13 +667,39 @@ function legacyMainLead(stat: RunStat) {
     return !team || team.kind === 'main';
   } catch { return false; }
 }
-export function loadStats(dir = statsDir) {
+export function loadStats(dir = statsDir, team?: string) {
   let files: string[] = [];
-  try { files = readdirSync(dir).filter(f => f.endsWith('.json')); } catch { return []; }
+  try { files = readdirSync(dir).filter(f => f.endsWith('.json') && (!team || f.startsWith(`${team}-`))); } catch { return []; }
   return files.flatMap(f => {
-    try { const s = readJson<RunStat>(join(dir, f)); return s?.v === 1 && !legacyMainLead(s) ? [s] : []; }
+    try { const s = readJson<RunStat>(join(dir, f)); return s?.v === 1 && (!team || s.team === team) && !legacyMainLead(s) ? [s] : []; }
     catch { return []; }
   });
+}
+
+export function recordMemberQuality(team: string, input: QualityInput, source: 'team_report' | 'team_record_quality',
+  dir = statsDir, rows = members(team), at = Date.now()) {
+  const seen = new Set<string>();
+  const targets = input.map(item => {
+    const member = rows.find(row => row.key === item.member && row.role !== 'orchestrator');
+    if (!member || member.state !== 'done') throw new Error(`No finished member ${item.member} in this team.`);
+    if (seen.has(item.member)) throw new Error(`Duplicate quality entry for ${item.member}.`);
+    if (!hasQualityInput(item)) throw new Error(`Provide a quality value for ${item.member}.`);
+    seen.add(item.member);
+    return { item, member, path: runPath(dir, team, member.key, member.sessionId) };
+  });
+  const read = ({ member, path }: typeof targets[number]) => {
+    const stat = readJson<RunStat>(path);
+    if (stat?.v !== 1 || stat.team !== team || stat.key !== member.key || stat.sessionId !== member.sessionId || stat.state !== 'done')
+      throw new Error(`No finished run record for ${member.key}; wait for the member to finish saving its result.`);
+    return stat;
+  };
+  targets.forEach(read); // Reject invalid targets before writing any entry.
+  for (const target of targets) locked(`${target.path}.lock`, () => {
+    const stat = read(target);
+    (stat.quality ??= {}).coordinator = coordinatorQuality(stat.quality.coordinator, target.item, source, at);
+    writeJson(target.path, stat);
+  });
+  return `Recorded quality for ${targets.map(t => t.member.key).join(', ')}.`;
 }
 const scriptSummary = (runs: RunStat[]) => {
   const counts = new Map<string, number>();
@@ -698,6 +769,8 @@ export function statsReport(stats: RunStat[], only?: string) {
     if (retire.length) lines.push(`  retire candidates (listed ${MIN_RUNS}+ runs, never used): ${retire.length > 12 ? `${retire.slice(0, 12).join(', ')}, … (${retire.length})` : retire.join(', ')}`);
     if (assign.length) lines.push(`  assign candidates (used without being listed): ${assign.join(', ')}`);
   }
+  const quality = qualityLines(only ? stats.filter(r => r.role === only) : stats);
+  if (quality.length) lines.push('', 'Quality:', ...quality);
   return lines.join('\n');
 }
 
@@ -795,7 +868,7 @@ export function backfillStats(dry = false) {
     }
     for (const p of people.values()) {
       if (team.kind === 'main' && p.role === 'orchestrator') continue;
-      const file = join(statsDir, `${team.id}-${p.key}-${p.sessionId.slice(0, 13)}.json`);
+      const file = runPath(statsDir, team.id, p.key, p.sessionId);
       if (existsSync(file)) { kept++; continue; }
       const role = presets[team.preset]?.[p.role];
       const stat = fromSession(team, p, reportFilesRequired(p.role, role), role);
@@ -904,6 +977,8 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
     ].filter(Boolean);
     lines.push(`- ${r.key} (${r.role}, ${r.state}${r.resumed ? ', resumed' : ''}): ${r.turns} turns, max context ${k(r.maxContext)}, $${r.cost.toFixed(2)}; skills read ${read.join(', ') || 'none'}${r.skills.docs?.length ? ` and ${new Set(r.skills.docs.filter(d => !d.partial).map(d => `${d.name}/${d.file}`)).size} of their documents` : ''}${scripts ? `; scripts run: ${scripts}` : ''}${unused ? `; ${unused} listed never used` : ''}${flags.length ? `; ${flags.join('; ')}` : ''}`);
   }
+  const quality = qualityLines(runs);
+  if (quality.length) lines.push('', '## Quality', ...quality);
   const notes = retroSignals(teamId, runs, all.filter(r => r.team !== teamId), teamsDir);
   const hasSignals = notes.length > 0;
   lines.push('', '## Signals', ...(hasSignals ? notes.map(n => `- ${n}`) : ['- Nothing stands out.']));

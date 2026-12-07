@@ -39,7 +39,8 @@ import { directMemberCall, hasWorkflow, resolveLaunchOutput, teamRunHint, type L
 import { retroOptions, retroUsage, weeklyRetro } from './weekly-retro.ts';
 import { retroExport } from './retro-export.ts';
 import { mergeRetros, readRetroHosts, remoteRetroWindow, saveRetroJson } from './retro-hosts.ts';
-import { backfillStats, directWork, leadCheckMayRunLong, loadStats, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
+import { backfillStats, directWork, leadCheckMayRunLong, loadStats, recordMemberQuality, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
+import { qualityInput } from './quality.ts';
 import { clipText, errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, root, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type FleetEntry, type Team } from './registry.ts';
 
 interface Registration { dispose(): void }
@@ -384,17 +385,19 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
 }
 export function registerTeamReport(pi: ExtensionAPI, team: Team, markDone: () => void) {
   pi.registerTool({ name: 'team_report', label: 'Team report', description: 'Save the team summary and gathered outcomes to summary.md. Use status done on completion.',
-    parameters: Type.Object({ summary: Type.String(), status: Type.String() }),
+    parameters: Type.Object({ summary: Type.String(), status: Type.String(), quality: Type.Optional(qualityInput) }),
     async execute(_id, p) {
+      const recorded = p.quality ? recordMemberQuality(team.id, p.quality, 'team_report') : undefined;
       const path = report(team, p.summary, p.status);
-      if (p.status !== 'done') return text(path);
+      const outcome = recorded ? `${path}\n${recorded}` : path;
+      if (p.status !== 'done') return text(outcome);
       markDone();
       const retro = retroDraft(team.id);
       const retroPath = writeRetro(team.id, retro.text);
       const close = `- ${closeGuide(team.id)}`;
-      if (retro.hasSignals) return text([path, '', retro.text, '', retroAsk, close].join('\n'));
+      if (retro.hasSignals) return text([outcome, '', retro.text, '', retroAsk, close].join('\n'));
       const saved = retroPath ? `Retrospective saved to ${retroPath}: no signals.` : 'Retrospective could not be saved: no signals.';
-      return text([path, '', saved, close].join('\n'));
+      return text([outcome, '', saved, close].join('\n'));
     } });
 }
 const oneShotPrint = (argv: string[]) => argv.includes('--no-session') && (argv.includes('-p') || argv.includes('--print'));

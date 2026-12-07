@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { candidateRework, qualityTaskId, reviewerFindings } from './quality.ts';
+import { loadStats, retroDraft, statsReport, type RunStat } from './stats.ts';
+
+const fixture = (key: string, overrides: Partial<RunStat> = {}): RunStat => ({
+  v: 1, team: 'quality-fixture', preset: 'fixture', repo: 'fixture', role: 'task', key, sessionId: `${key}-session`,
+  startedAt: 100, endedAt: 200, state: 'done', resumed: false, models: [], turns: 1, cost: 0, maxContext: 0,
+  tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, skills: { listed: [], listedChars: 0, read: [] }, ...overrides,
+});
+
+test('candidate rework requires a distinct session of the same role and an earlier result on the same full task', () => {
+  const shared = 'A shared introduction. '.repeat(14);
+  const task = `${shared}\nChange X`;
+  const id = qualityTaskId(task);
+  assert.equal(qualityTaskId(`  Task: ${task.replaceAll('\n', '\r\n')} \n`), id);
+  assert.notEqual(qualityTaskId(`${shared}\nChange Y`), id);
+  assert.equal(qualityTaskId('You are reviving a previous subagent conversation. Original run: task-1'), undefined);
+  assert.equal(qualityTaskId('   '), undefined);
+
+  const prior = fixture('task-1', { teamKind: 'main', quality: { automatic: { taskId: id, firstResultAt: 200 } } });
+  const next = fixture('task-2', { teamKind: 'main', startedAt: 210, quality: { automatic: { taskId: id } } });
+  assert.equal(candidateRework(next, [prior]), 1);
+  assert.equal(candidateRework(next, [prior, { ...prior, sessionId: 'another-earlier-session' }]), 1);
+  const resumed = { ...next, resumed: true, sessionId: prior.sessionId };
+  assert.equal(candidateRework(resumed, [prior]), 0);
+  for (const unrelated of [
+    { ...prior, team: 'other-team' }, { ...prior, teamKind: 'worktree' as const }, { ...prior, role: 'reviewer' },
+    { ...prior, quality: { automatic: { taskId: qualityTaskId(`${shared}\nChange Y`), firstResultAt: 200 } } },
+    { ...prior, quality: { automatic: { taskId: id, firstResultAt: 211 } } }, // Parallel starts.
+    { ...prior, state: 'failed', quality: { automatic: { taskId: id } } }, // No first result.
+    { ...prior, state: 'stopped', quality: undefined, task: task.slice(0, 240) }, // Legacy/truncated task.
+  ]) assert.equal(candidateRework(next, [unrelated]), 0);
+  assert.equal(candidateRework({ ...next, quality: undefined }, [prior]), undefined);
+  const earlierResumed = { ...prior, resumed: true, endedAt: 250 };
+  assert.equal(candidateRework(next, [earlierResumed]), 1); // First result, not latest end.
+});
+
+test('reviewer counts come from explicit labels and preserve their evidence', () => {
+  const verdict = 'P0 and P1 are the only severities we need to track here.';
+  const final = `${verdict}\n\n## Findings\n- **P0:** core path fails\n- [P1] timeout is swallowed\n- P2 - copy typo\n## Examples\n- P0: a teaching example\n\n> P0: quoted text\n\n\`\`\`text\n- P1: example in a code fence\n\`\`\``;
+  assert.deepEqual(reviewerFindings('reviewer', final), { p0: 1, p1: 1, source: 'final text',
+    labels: ['P0: core path fails', '[P1] timeout is swallowed', 'P2 - copy typo'] });
+  for (const role of ['task', 'art-reviewer', 'ux-reviewer', 'security-reviewer']) assert.equal(reviewerFindings(role, final), undefined);
+  assert.deepEqual(reviewerFindings('reviewer', '## Findings\nNo P0/P1 findings.'), { p0: 0, p1: 0, labels: ['No P0/P1 findings.'], source: 'final text' });
+  assert.deepEqual(reviewerFindings('reviewer', '### P1: Handle the error'), { p0: 0, p1: 1, labels: ['P1: Handle the error'], source: 'final text' });
+  assert.deepEqual(reviewerFindings('reviewer', 'P0: none\nP1: no findings.'), { p0: 0, p1: 0, labels: ['P0: none', 'P1: no findings.'], source: 'final text' });
+  for (const unknown of [verdict, 'This could be a P1 issue; verify first.', '## Findings\n- P0/P1: unclear',
+    '**Examples:**\n- P0: example only', 'P1: none', 'P0/P1: ambiguous\nP0: Possible outage',
+    '## Findings\n- **P1:** cache breaks\n- High: whitespace', '## Findings\n- P1: bug\n- Unlabelled defect',
+    '## Findings\n- P1: bug\n- No findings', 'Full report: /tmp/reviewer.md', 'P0: 2 findings',
+    'P0: valid prefix but clipped elsewhere\n'.padEnd(16_384, 'x')]) assert.equal(reviewerFindings('reviewer', unknown), undefined, unknown.slice(0, 100));
+});
+
+test('reviewer acceptance-report findings are explicit, not counted again from the surrounding text', () => {
+  const block = (findings: string[]) => `\`\`\`acceptance-report\n${JSON.stringify({ reviewFindings: findings })}\n\`\`\``;
+  const findings = block(['[P1] fix the timeout']);
+  assert.deepEqual(reviewerFindings('reviewer', `## Findings\n- P1: fix the timeout\n${findings}`),
+    { p0: 0, p1: 1, labels: ['[P1] fix the timeout'], source: 'acceptance-report' });
+  assert.equal(reviewerFindings('reviewer', `- P0: fix the timeout\n${findings}`), undefined);
+  assert.equal(reviewerFindings('reviewer', block(['P0: known problem', 'severity unknown: failed to open attachment'])), undefined);
+  assert.equal(reviewerFindings('reviewer', '```acceptance-report\n{"reviewFindings": []'), undefined);
+  assert.deepEqual(reviewerFindings('reviewer', block([])), { p0: 0, p1: 0, labels: [], source: 'acceptance-report' });
+});
+
+test('legacy v1 loads unchanged; retro and stats keep modes and unknown denominators separate', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-team-quality-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const legacy = fixture('task-0');
+  const accepted = fixture('task-1', { teamKind: 'main', quality: { coordinator: {
+    firstResultAccepted: { value: true, source: 'team_record_quality', at: 222 },
+    reworkRounds: { value: 0, source: 'team_record_quality', at: 222 },
+  }, automatic: { resumeCount: 1, candidateReworkCount: 0 } } });
+  const rejected = fixture('task-2', { teamKind: 'worktree', quality: { coordinator: {
+    firstResultAccepted: { value: false, source: 'team_report', at: 222 },
+    reworkRounds: { value: 2, source: 'team_report', at: 222 },
+    userRejectedOrReverted: { value: true, source: 'team_report', at: 333 },
+  }, automatic: { resumeCount: 2, candidateReworkCount: 1 } } });
+  const review = fixture('reviewer-1', { role: 'reviewer', teamKind: 'worktree', quality: { automatic: {
+    reviewerFindings: reviewerFindings('reviewer', 'P0: unsafe migration\nP1: rollback not checked'),
+  } } });
+  const unknown = fixture('reviewer-2', { role: 'reviewer', teamKind: 'worktree' });
+  const lead = fixture('lead', { role: 'orchestrator', teamKind: 'worktree' });
+  const all = [legacy, accepted, rejected, review, unknown, lead];
+  for (const run of all) writeFileSync(join(dir, `${run.team}-${run.key}.json`), JSON.stringify(run));
+  const runs = loadStats(dir);
+  assert.deepEqual(runs.find(r => r.key === 'task-0'), legacy);
+  const draft = retroDraft('quality-fixture', runs, dir).text;
+  const quality = `## Quality
+- main (1 member run): first result accepted 1 yes, 0 no, 0 unknown; rework rounds 0 (1 recorded, 0 unknown); user rejected or reverted 0 yes, 0 no, 1 unknown.
+  Automatic evidence: resumes 1 (1 recorded, 0 unknown); candidate rework 0 (1 recorded, 0 unknown); reviewer P0/P1 not applicable (0 parsed, 0 unknown).
+- unknown mode (1 member run): first result accepted 0 yes, 0 no, 1 unknown; rework rounds unknown (0 recorded, 1 unknown); user rejected or reverted 0 yes, 0 no, 1 unknown.
+  Automatic evidence: resumes unknown (0 recorded, 1 unknown); candidate rework unknown (0 recorded, 1 unknown); reviewer P0/P1 not applicable (0 parsed, 0 unknown).
+- worktree (3 member runs): first result accepted 0 yes, 1 no, 2 unknown; rework rounds 2 (1 recorded, 2 unknown); user rejected or reverted 1 yes, 0 no, 2 unknown.
+  Automatic evidence: resumes 2 (1 recorded, 2 unknown); candidate rework 1 (1 recorded, 2 unknown); reviewer P0/P1 1/1 (1 parsed, 1 unknown).`;
+  assert.equal(draft.split('## Quality')[1]?.split('\n\n')[0], quality.slice('## Quality'.length));
+  const stats = statsReport(runs);
+  assert.ok(stats.endsWith(quality.replace('## Quality', 'Quality:')));
+  assert.doesNotMatch(statsReport(runs, 'reviewer'), /main \(/);
+});

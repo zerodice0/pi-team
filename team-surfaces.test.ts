@@ -603,7 +603,8 @@ function retroFixture(id: string) {
     startedAt: 1, endedAt: 2, state: 'done', resumed: false, models: [], turns: 4, cost: 0, maxContext: 0,
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, skills: { listed: [], listedChars: 0, read: [] }, watchBash,
   } satisfies RunStat);
-  const execute = async (status = 'done') => (await tools.get('team_report')!.execute('report', { summary: 'Finished.', status })).content[0].text;
+  const execute = async (status = 'done', quality?: object[]) =>
+    (await tools.get('team_report')!.execute('report', { summary: 'Finished.', status, ...(quality && { quality }) })).content[0].text;
   return { team, recordRun, execute, done: () => done, summaryPath: join(teamDir(id), 'summary.md'), retroPath: join(teamDir(id), 'retro.md') };
 }
 
@@ -629,6 +630,51 @@ test('team_report returns the full draft and review instructions when there is a
   assert.match(full, /## Signals\n- The lead \(lead\) watched processes or logs in 10 shell calls:/);
   assert.equal(result, [summaryPath, '', full, '', retroAsk, `- ${closeGuide(team.id)}`].join('\n'));
   assert.equal(readFileSync(retroPath, 'utf8'), `${full}\n`);
+});
+
+test('team_report records quality before writing the draft, while member resumes keep it without inferring rework', async t => {
+  const { team, execute, retroPath } = retroFixture('worktree-quality');
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const brief = 'Fix the timeout for the scheduled upload.';
+  const track = async (key: string, sessionId: string, reason: 'startup' | 'resume', task = brief) => {
+    const p: Participant = { key, role: 'task', state: 'working', pid: 0, at: now, sessionId, sideEffects: false, tokens: 0 };
+    const { emit, api } = session(team.worktree, sessionId, false);
+    trackRun(api, team, () => p);
+    await emit('session_start', { reason });
+    await emit('before_agent_start', { messageType: 'user', prompt: task, systemPrompt: '' });
+    now += 100;
+    p.result = '## Result: Adjusted the timeout.\n## Checks: None run.\n## Open issues: None.\n## Changed files: upload.ts\n## Artifacts: None.';
+    p.state = 'done';
+    writeJson(join(teamDir(team.id), 'members', `${key}.json`), p);
+    await emit('agent_settled');
+    return emit;
+  };
+  const state = (key: string) => loadStats().find(r => r.team === team.id && r.key === key);
+  const shutdown = await track('task-1', 'quality-first', 'startup');
+  assert.equal(state('task-1')?.quality?.coordinator, undefined);
+  await assert.rejects(execute('done', [{ member: 'task-1', firstResultAccepted: false }, { member: 'task-999', reworkRounds: 2 }]), /No finished member task-999/);
+  assert.equal(state('task-1')?.quality?.coordinator, undefined);
+  assert.match(await execute('done', [{ member: 'task-1', firstResultAccepted: false, reworkRounds: 2 }]), /Recorded quality for task-1/);
+  assert.match(readFileSync(retroPath, 'utf8'), /## Quality\n- worktree.*accepted 0 yes, 1 no, 0 unknown; rework rounds 2.*user rejected or reverted 0 yes, 0 no, 1 unknown/);
+  await shutdown('session_shutdown'); // The member's last save must not overwrite the lead's input.
+  now += 100;
+  await track('task-1', 'quality-first', 'resume', 'Apply the requested adjustment.');
+  assert.deepEqual(state('task-1')?.quality?.coordinator, {
+    firstResultAccepted: { value: false, source: 'team_report', at: 200 }, reworkRounds: { value: 2, source: 'team_report', at: 200 },
+  });
+  assert.equal(state('task-1')?.quality?.automatic?.resumeCount, 1);
+  assert.equal(state('task-1')?.quality?.automatic?.candidateReworkCount, 0);
+  assert.equal(state('task-1')?.quality?.automatic?.firstResultAt, 200);
+  assert.equal(loadStats().filter(r => r.team === team.id && r.role === 'task').length, 1);
+  now += 100;
+  await track('task-2', 'quality-repeated', 'startup');
+  now += 100;
+  await track('task-3', 'quality-pointer', 'startup', 'Read `/tmp/brief.md` in full and do the work it describes.');
+  assert.equal(state('task-2')?.quality?.automatic?.candidateReworkCount, 1);
+  assert.equal(state('task-2')?.quality?.coordinator, undefined);
+  assert.equal(state('task-3')?.quality?.automatic?.candidateReworkCount, undefined);
+  assert.match(leadPrompt(team, sessionPresets), /^- When a delegated task is finished, use team_report with quality to record its known quality outcomes\.$/m);
 });
 
 test('closing the team refreshes the full draft before archiving it', async () => {
@@ -948,6 +994,42 @@ test('main mode persists waiting and done, delivers questions even with a busy r
   assert.equal(team().loadedRoleSkills, undefined);
   await assert.rejects(tools.get('team_ask')!.execute('off', { question: 'Not available?' }), /only available in main mode/);
   await assert.rejects(tools.get('team_role_skills')!.execute('off', { action: 'list' }), /only available to a team lead or in main mode/);
+});
+
+test('main mode records and updates quality without changing its lifecycle', async t => {
+  const cwd = checkout('main-quality');
+  const { tools, ctx, emit, api, main, team, state, active } = session(cwd, 'main-quality-owner');
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  assert.equal(tools.has('team_record_quality'), false);
+  await emit('session_start', { reason: 'startup' });
+  assert.ok(active().includes('team_record_quality'));
+  assert.equal(tools.has('team_report'), false);
+  const options = { sections: {} as Record<string, string> };
+  await emit('before_agent_start', { systemPromptOptions: options });
+  assert.match(options.sections['pi-team-main'], /^- When a delegated task is finished, use team_record_quality to record its known quality outcomes\.$/m);
+  const p: Participant = { key: 'reviewer-1', role: 'reviewer', state: 'done', pid: 0, at: Date.now(), sessionId: 'main-reviewer',
+    sideEffects: false, tokens: 0, result: '## Findings\n- P1: rollback fails' };
+  writeJson(join(teamDir(team().id), 'members', `${p.key}.json`), p);
+  const child = session(cwd, p.sessionId, false);
+  trackRun(child.api, team(), () => p);
+  await child.emit('session_start', { reason: 'startup' });
+  await child.emit('agent_settled');
+  const record = (quality: object[]) => tools.get('team_record_quality')!.execute('quality', { quality });
+  assert.match((await record([{ member: p.key, firstResultAccepted: true, userRejectedOrReverted: false }])).content[0].text, /Recorded quality for reviewer-1/);
+  await record([{ member: p.key, reworkRounds: 0, userRejectedOrReverted: null }]);
+  const run = loadStats().find(r => r.team === team().id && r.key === p.key);
+  const stated = run?.quality?.coordinator;
+  assert.equal(stated?.firstResultAccepted?.value, true);
+  assert.equal(stated?.firstResultAccepted?.source, 'team_record_quality');
+  assert.equal(stated?.reworkRounds?.value, 0);
+  assert.equal(stated?.userRejectedOrReverted?.value, null);
+  assert.ok(stated?.userRejectedOrReverted?.at);
+  assert.equal(run?.quality?.automatic?.reviewerFindings?.p1, 1);
+  assert.deepEqual(state(), { phase: 'done' });
+  assert.equal(existsSync(join(teamDir(team().id), 'summary.md')), false);
+  await main.command('off', ctx);
+  assert.ok(!active().includes('team_record_quality'));
+  await assert.rejects(record([{ member: p.key, firstResultAccepted: false }]), /only available in main mode/);
 });
 
 test('reload carries pending starts; shutdown clears the published phase and resume defers its question', async t => {

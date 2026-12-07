@@ -3,7 +3,7 @@ import { Type } from 'typebox';
 import { join } from 'node:path';
 import { readFileSync, readlinkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, mainAgentName, recordCooldown, roleAgent, unknownPreset, type Catalog, type Presets, type Role } from './presets.ts';
-import { clipText, getLead, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamTitle, type Participant } from './registry.ts';
+import { clipText, getLead, getTeam, hostPreset, isLive, members, pidLive, readJson, remove, root, setHostPreset, setMainDisplaySession, teamTitle, text, type Participant } from './registry.ts';
 import { mailboxReceiver } from './mailbox.ts';
 import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
 import { mainState, optionLetter, type MainQuestion, type MainState } from './main-state.ts';
@@ -20,6 +20,8 @@ import { isRepoSkill, repoSkills, repoSkillsForRole, roleSkillCatalog, scopedRep
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { directMemberCall, hasWorkflow, launchGroups, resolveLaunchOutput, runHasSession, teamRunHint, type Launch } from './subagents.ts';
 import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
+import { mainQualityTool, qualityGuide, qualityInput } from './quality.ts';
+import { recordMemberQuality } from './stats.ts';
 
 // Main mode: the main session runs on a preset's orchestrator as a fixed physical model (so the
 // thinking level, cache warming and cache stay as usual) and can delegate to that preset's roles
@@ -221,9 +223,9 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     if (!pi.getActiveTools().includes(roleSkillsTool)) pi.setActiveTools([...pi.getActiveTools(), roleSkillsTool]);
   };
   const askTool = 'team_ask';
-  let askRegistered = false;
-  const enableAsk = () => {
-    if (!askRegistered) {
+  let coordinatorToolsRegistered = false;
+  const enableCoordinatorTools = () => {
+    if (!coordinatorToolsRegistered) {
       pi.registerTool({
         name: askTool, label: 'Ask the user', description: 'Mark the main team as needing the user’s decision before continuing.',
         defaultActive: false,
@@ -242,10 +244,22 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
           return { details: {}, content: [{ type: 'text', text: `End your turn now. Put the full question${letters ? ` and the lettered choices (${letters})` : ''} in your reply to the user.` }] };
         },
       });
-      askRegistered = true;
+      pi.registerTool({ name: mainQualityTool, label: 'Record member quality', defaultActive: false,
+        description: 'Record quality outcomes for finished member runs in this main-mode team without ending work or asking the user.',
+        parameters: Type.Object({ quality: qualityInput }),
+        async execute(_id, { quality }) {
+          const id = owner()?.team;
+          if (!id) throw new Error(`${mainQualityTool} is only available in main mode.`);
+          const claim = lead.row(), registered = getLead(id);
+          if (!claim || registered?.pid !== claim.pid || registered.startedAt !== claim.startedAt)
+            throw new Error('This session no longer owns the main team.');
+          return text(recordMemberQuality(id, quality, mainQualityTool));
+        },
+      });
+      coordinatorToolsRegistered = true;
     }
     const tools = pi.getActiveTools();
-    const missing = [askTool, decideTool].filter(name => !tools.includes(name));
+    const missing = [askTool, decideTool, mainQualityTool].filter(name => !tools.includes(name));
     if (missing.length) pi.setActiveTools([...tools, ...missing]);
   };
   const stopState = () => {
@@ -254,7 +268,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     herdr();
     state = undefined; published = undefined; question = undefined; decisionLink = undefined;
     working = false; usedMembers = false; count = 0;
-    if (askRegistered || roleSkills) pi.setActiveTools(pi.getActiveTools().filter(name => name !== askTool && name !== decideTool && name !== roleSkillsTool));
+    if (coordinatorToolsRegistered || roleSkills) pi.setActiveTools(pi.getActiveTools().filter(name => ![askTool, decideTool, roleSkillsTool, mainQualityTool].includes(name)));
   };
   const active = new Map<string, { registration: Registration; serialized: string }>();
   const dropRole = (role: string) => {
@@ -328,7 +342,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       if (preset && preset !== name) roleSkills?.clear(preset);
       setPreset(name);
       mailMode(true);
-      enableAsk();
+      enableCoordinatorTools();
       enableRoleSkills(ctx, restoring);
       if (!state && reload) {
         for (const [id, run] of reload.background) background.set(id, run);
@@ -454,7 +468,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       if (repo.names.length !== scoped.names.length) event.systemPromptOptions.skills = skills.filter(s => scopedRepoSkill(repo, scoped, s));
     }
     const registered = new Set(pi.getAllTools().map(t => t.name));
-    const missing = [...(active.size ? delegationTools : []), askTool, decideTool, roleSkillsTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
+    const missing = [...(active.size ? delegationTools : []), askTool, decideTool, roleSkillsTool, mainQualityTool].filter(t => registered.has(t) && !pi.getActiveTools().includes(t));
     if (missing.length) {
       pi.setActiveTools([...pi.getActiveTools(), ...missing]);
       const selected = event.systemPromptOptions.selectedTools;
@@ -471,6 +485,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         '- Delegate when work spans several steps or files: investigation across code, docs or logs; implementation with builds and tests; review of changes; browser or image checks. Run independent pieces in parallel, and keep your own context for talking with the user.',
         delegateCommandsGuide,
         delegatedReportGuide,
+        qualityGuide(mainQualityTool),
         scoutGuide,
         '- When the goal is unclear, ask the user before delegating.',
         '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session. The user can look up the URL with /team decision show. For a short decision in chat, use team_ask.',

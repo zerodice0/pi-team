@@ -88,7 +88,7 @@ test('runs use a skill when they read it whole or run its script, without changi
   assert.match(report, /read \(runs read\/listed\): blender-asset-qa 1\/5/);
   assert.match(report, /scripts run: blender-asset-qa\/qa_check\.py ×3/);
   assert.match(report, /adopted \(used in half or more\): blender-asset-qa/);
-  assert.match(report, /retire candidates \(listed 5\+ runs, never used\): unused\n?$/);
+  assert.match(report, /retire candidates \(listed 5\+ runs, never used\): unused$/m);
   const retro = retroReport('scripts', [{ ...scripted, report: { chars: 100, missing: [], skills: [qa.name] } }]);
   assert.match(retro, /skills read none; scripts run: blender-asset-qa\/qa_check\.py ×1; 1 listed never used/);
   assert.doesNotMatch(retro, /report names skills/);
