@@ -9,6 +9,7 @@ import { getTeam, mkdir, namePattern, readJson, root, writeJson, type Participan
 import { presetCatalog, reportFilesRequired, type Presets, type Role } from './presets.ts';
 import { mainTeamId } from './main-team.ts';
 import { inside, isRepoSkill } from './skills.ts';
+import { skillHitLines, skillHitSummary, skillSearchFrom, usedSkills, wholeReads, type SkillSearchRecord } from './skill-hits.ts';
 import { notifyCheckpoint, readCheckpointLimits, type CheckpointLimits, type CheckpointNotice } from './checkpoint.ts';
 
 // One record per participant session: which skills it was offered, read, or ran scripts from, and
@@ -49,6 +50,8 @@ export interface RunStat {
   coordinationBash?: number; // Unsplit HAM/Git coordination in older records.
   coordination?: Partial<Record<Coordination, Partial<Record<'read' | 'bash', number>>>>;
   leadBash?: Partial<Record<WorkBash, number>>;
+  // Leads only: each team_skills call, with the skills it showed in order. See skill-hits.ts.
+  skillSearches?: SkillSearchRecord[];
   // Distinct files successfully opened with read by a scout, relative to its checkout when possible.
   readPaths?: string[];
   // skip: the member's reason when it declared that no listed skill fits (skill_skip).
@@ -564,6 +567,14 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
         e.content.some(c => c.type === 'text' && /"state":"sent"/.test(c.text)));
     if (artifact || report) stat.lastOutputAt = Date.now();
   });
+  // The lead's team_skills output order, kept so the retro can compare it with the skills members then use.
+  pi.on('tool_result', e => {
+    if (!stat || stat.role !== 'orchestrator' || e.toolName !== 'team_skills' || e.isError) return;
+    const call = skillSearchFrom(e.details, Date.now());
+    if (!call) return;
+    (stat.skillSearches ??= []).push(call);
+    save();
+  });
   pi.on('tool_execution_start', (e, ctx) => {
     if (stat) {
       countTool(stat, e.toolName, e.args);
@@ -616,8 +627,6 @@ export function loadStats(dir = statsDir) {
     catch { return []; }
   });
 }
-const wholeReads = (r: RunStat) => new Set(r.skills.read.filter(x => !x.partial).map(x => x.name));
-const usedSkills = (r: RunStat, read = wholeReads(r)) => new Set([...read, ...(r.skills.scripts ?? []).map(s => s.name)]);
 const scriptSummary = (runs: RunStat[]) => {
   const counts = new Map<string, number>();
   for (const r of runs) for (const s of r.skills.scripts ?? []) {
@@ -893,6 +902,8 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
   const notes = retroSignals(teamId, runs, all.filter(r => r.team !== teamId), teamsDir);
   const hasSignals = notes.length > 0;
   lines.push('', '## Signals', ...(hasSignals ? notes.map(n => `- ${n}`) : ['- Nothing stands out.']));
+  const searches = skillHitSummary(runs);
+  if (searches.calls || searches.uses || searches.unsearched) lines.push('', '## team_skills hits', ...skillHitLines(searches));
   return { text: lines.join('\n'), hasSignals };
 }
 export function retroSignals(teamId: string, runs: RunStat[], others: RunStat[], teamsDir = root) {

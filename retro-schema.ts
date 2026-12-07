@@ -1,6 +1,7 @@
 import { Type, type TSchema } from 'typebox';
 import { Check, Clean } from 'typebox/value';
 import { retroLimits, retroSchemaVersion, type RetroExport } from './retro-export.ts';
+import { skillSearchMethods } from './skill-hits.ts';
 import { briefHeadings, reportHeadings } from './stats.ts';
 
 const number = Type.Number({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
@@ -63,6 +64,10 @@ const schema = Type.Object({
     sources: Type.Object(Object.fromEntries(['role', 'optional', 'repository', 'instructions', 'other', 'unknown'].map(key => [key, Type.Optional(count)]))),
     reads: Type.Object(counts(['full', 'partial', 'reference', 'partialReference', 'scripts'])),
   }))),
+  // Optional so a report from a host that has not recorded team_skills calls yet still validates.
+  skillSearch: Type.Optional(Type.Object({ calls: count, uses: count, unsearched: count, minUses: positive, comparable: Type.Boolean(),
+    groups: Type.Array(Type.Object({ method: Type.Union(skillSearchMethods.map(m => Type.Literal(m))), ...counts(['calls', 'uses', 'hit1', 'hit3', 'hitLimit', 'notShown']) }),
+      { maxItems: skillSearchMethods.length }) })),
   sequentialReadOverlap: Type.Object(table(Type.Object({ team: label(), role: label(), first: label(), next: label(), shared: count, smaller: count,
     firstPath: Type.Optional(path), nextPath: Type.Optional(path),
   }))),

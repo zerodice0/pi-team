@@ -11,6 +11,10 @@ export interface SkillSearch {
   skills: Skill[];
   /** What happened: the method used, or why the keyword filter was used instead. */
   method: string;
+  /** True when the order is a ranking by meaning, false for the keyword filter. */
+  semantic: boolean;
+  /** Why the keyword filter ran instead of the ranking; absent for a semantic result. */
+  reason?: string;
 }
 
 // A cold catalog is a few hundred documents, slower than one query, so the background fill gives each
@@ -63,7 +67,7 @@ function unavailable(): string {
  * An empty query skips the server. This never throws: any failure ends in the keyword filter with its reason.
  */
 export async function searchSkills(catalog: Skill[], query: string, cache: SkillVectors): Promise<SkillSearch> {
-  const keyword = (reason: string): SkillSearch => ({ skills: keywordMatches(catalog, query), method: `keyword filter, every word must appear in the name or description (${reason})` });
+  const keyword = (reason: string): SkillSearch => ({ skills: keywordMatches(catalog, query), method: `keyword filter, every word must appear in the name or description (${reason})`, semantic: false, reason });
   const text = oneLine(query);
   if (!text) return keyword('no query');
   if (!catalog.length) return keyword('no skills installed');
@@ -99,7 +103,7 @@ export async function searchSkills(catalog: Skill[], query: string, cache: Skill
     const vectors = keys.map(key => cache.get(key)!);
     const query = asked.vectors[0];
     const ranked = topK(query, vectors, vectors.length);
-    return { skills: ranked.map(r => catalog[r.index]), method: `semantic ranking by embedding similarity, best match first (${model})` };
+    return { skills: ranked.map(r => catalog[r.index]), method: `semantic ranking by embedding similarity, best match first (${model})`, semantic: true };
   } catch (e) {
     return keyword(`embedding search failed: ${e instanceof Error ? e.message : String(e)}`);
   }

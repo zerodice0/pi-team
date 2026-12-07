@@ -18,6 +18,7 @@ import { herdrStatus, mainHerdrState } from './herdr-status.ts';
 import { ensureEmbeddingChoice, registerEmbeddingPrompter } from './embedding.ts';
 import { setupVerb } from './main-setup.ts';
 import { searchSkills, type SkillVectors } from './skill-search.ts';
+import type { SkillSearchRecord } from './skill-hits.ts';
 import { decideTool, decisionActions, decisionUsage, registerDecisionSession } from './decision.ts';
 import { oneLine } from './frame.ts';
 import { maskSecrets } from './step.ts';
@@ -94,7 +95,9 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
       // With a query, meaning decides the order when an embedding server answers; otherwise the keyword filter runs.
       const found = query ? await searchSkills(catalog(), query, skillVectors) : undefined;
       const matches = found?.skills ?? catalog();
-      const lines = matches.slice(0, p.limit ?? 15).map(s => {
+      const limit = p.limit ?? 15;
+      const shown = matches.slice(0, limit);
+      const lines = shown.map(s => {
         const u = usage?.get(s.name);
         return `- ${s.name} (${Math.round(skillSize(s) / 1000)}k chars${u ? `; ${p.role} read it in ${u.read} of ${Math.max(u.listed, u.read)} runs` : ''}): ${s.description.replace(/\s+/g, ' ').slice(0, 220)}`;
       });
@@ -104,12 +107,16 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
       const core = (item?.core ?? []).filter(allowed);
       const defaults = item ? listedRoleSkills([...(item.skills ?? []), ...(repo?.names ?? []), ...(repo?.hostNames ?? [])], item.optionalSkills ?? [], catalog)
         .filter(name => allowed(name) && !core.includes(name)) : undefined;
-      return text([
+      const reply = text([
         ...(defaults ? [`${p.role} default skills: ${defaults.length ? defaults.join(', ') : 'none'}${core.length ? `; core skills already in its prompt (do not list them): ${core.join(', ')}` : ''}`] : []),
         ...(found ? [`Search method: ${found.method}.`] : []),
         `${matches.length} installed skills ${found && found.method.startsWith('semantic') ? 'ranked' : 'match'}${matches.length > lines.length ? ` (showing ${lines.length})` : ''}.`, ...lines,
         'To add skills for one member, pass subagent skill: [default skills..., extra skills...]; the list replaces the role defaults. Every listed skill costs its description on each turn and its body once read, so add only what this task needs.',
       ].join('\n'));
+      // The order is kept in the lead's run record so the retro can compare it with what members then use.
+      const skillSearch: Omit<SkillSearchRecord, 'at'> = { method: !found ? 'no-query' : found.semantic ? 'semantic' : 'fallback', limit, shown: shown.map(s => s.name),
+        ...(query ? { query: maskSecrets(query).slice(0, 200) } : {}), ...(p.role ? { role: p.role } : {}), ...(found?.reason ? { reason: maskSecrets(found.reason).slice(0, 300) } : {}) };
+      return { ...reply, details: { skillSearch } };
     } });
 }
 // A lead that reads, builds or checks by itself pays for its whole context on every call: on

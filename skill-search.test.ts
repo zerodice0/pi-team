@@ -277,3 +277,35 @@ test('the unavailable hint points at /team setup in a main session', async () =>
   const result = await searchSkills(slowCatalog(), 'puppy', new Map());
   assert.match(result.method, /no embedding server is set \(set one with \/team setup in a main session\)/);
 });
+
+// What the lead's run record keeps about each call: the method and the names in the order shown.
+function toolDetails(roles = presets.mix) {
+  let execute!: (_id: string, params: object) => Promise<{ details?: { skillSearch?: Record<string, unknown> } }>;
+  const pi = { registerTool: (t: { execute: typeof execute }) => { execute = t.execute; } } as unknown as ExtensionAPI;
+  registerTeamSkills(pi, roles, project);
+  return async (params: object) => (await execute('t', params)).details?.skillSearch;
+}
+
+test('a call records the semantic order that was shown, with its query, role and limit', async () => {
+  const fake = await fakeServer();
+  configure({ mode: 'on', url: fake.url });
+  const record = await toolDetails()({ query: 'puppy', role: 'video-editor', limit: 3 });
+  assert.equal(record?.method, 'semantic');
+  assert.deepEqual([record?.query, record?.role, record?.limit], ['puppy', 'video-editor', 3]);
+  assert.deepEqual((record?.shown as string[]).slice(0, 2), ['zz-dog-only', 'zz-dog-and-cat']);
+  assert.equal((record?.shown as string[]).length, 3);
+  assert.equal(record?.reason, undefined);
+});
+
+test('a fallback call records the reason and an empty query records no-query', async () => {
+  configure({ mode: 'off', url: 'http://127.0.0.1:1' });
+  const search = toolDetails();
+  const fallback = await search({ query: 'teach dog', limit: 5 });
+  assert.equal(fallback?.method, 'fallback');
+  assert.match(String(fallback?.reason), /turned off/);
+  assert.deepEqual([...(fallback?.shown as string[])].sort(), ['zz-dog-and-cat', 'zz-dog-only']);
+  const listing = await search({ limit: 2 });
+  assert.equal(listing?.method, 'no-query');
+  assert.equal(listing?.query, undefined);
+  assert.equal((listing?.shown as string[]).length, 2);
+});

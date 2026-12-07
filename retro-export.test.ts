@@ -104,6 +104,35 @@ test('retro joins saved drafts, current measurements, run snapshots and local se
   invalid(copy => { copy.mainActivity.teams.omitted = 1; });
 });
 
+test('retro JSON counts team_skills calls and hits by method inside the window and validates with or without them', async t => {
+  const { write, exportJson } = fixture(t);
+  const common = { v: 1, team: 'work', teamKind: 'worktree', preset: 'mix', state: 'done', turns: 1, cost: 1 };
+  const search = (hour: number, method: string, shown: string[]) => ({ at: at(hour), method, limit: 5, shown, query: 'PRIVATE QUERY', reason: method === 'fallback' ? 'PRIVATE HOST' : undefined });
+  write('stats/lead.json', { ...common, role: 'orchestrator', key: 'lead', sessionId: 'lead', startedAt: at(-30), endedAt: at(8), skills: { listed: [], listedChars: 0, read: [] },
+    skillSearches: [search(-20, 'semantic', ['old']), search(1, 'semantic', ['alpha', 'beta']), search(4, 'fallback', ['beta']), search(5, 'no-query', ['alpha'])] });
+  const used = (key: string, hour: number, name: string) => write(`stats/${key}.json`, { ...common, role: 'task', key, sessionId: key, startedAt: at(hour), endedAt: at(hour + 1),
+    skills: { listed: [name], listedChars: 0, sources: { [name]: ['other'] }, read: [{ name, turn: 1, chars: 5 }] } });
+  used('early', -25, 'alpha');   // Outside the window: not counted.
+  used('one', 2, 'beta');        // Rank 2 in the semantic call at hour 1.
+  used('two', 4.5, 'alpha');     // Not shown by the fallback call at hour 4.
+  const d = await exportJson();
+  assert.deepEqual(d.skillSearch?.groups, [
+    { method: 'semantic', calls: 1, uses: 1, hit1: 0, hit3: 1, hitLimit: 1, notShown: 0 },
+    { method: 'fallback', calls: 1, uses: 1, hit1: 0, hit3: 0, hitLimit: 0, notShown: 1 },
+    { method: 'no-query', calls: 1, uses: 0, hit1: 0, hit3: 0, hitLimit: 0, notShown: 0 },
+  ]);
+  assert.deepEqual([d.skillSearch?.calls, d.skillSearch?.uses, d.skillSearch?.unsearched, d.skillSearch?.comparable], [3, 2, 0, false]);
+  assert.doesNotMatch(JSON.stringify(d.skillSearch), /PRIVATE/);
+  const wire = JSON.parse(JSON.stringify(d));
+  assert.deepEqual(validateRetroReport(JSON.stringify(wire), since, now), wire);
+  const old = structuredClone(wire);
+  delete old.skillSearch;
+  assert.deepEqual(validateRetroReport(JSON.stringify(old), since, now), old);
+  const bad = structuredClone(wire);
+  bad.skillSearch.groups[0].method = 'guess';
+  assert.equal(validateRetroReport(JSON.stringify(bad), since, now), undefined);
+});
+
 test('session scan stops at the first newer append and still measures the final in-window report', async t => {
   const { write, exportJson } = fixture(t);
   write('work/team.json', { id: 'work', kind: 'worktree', preset: 'mix' });

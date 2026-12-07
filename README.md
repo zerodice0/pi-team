@@ -89,7 +89,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 - [역할과 스킬](docs/roles-and-skills.md): 역할 전용 스킬, 역할을 고르는 기준, 3D·영상 작업 절차, 팀원 전용 MCP 서버
 - [결정 페이지](docs/decision-pages.md): `team_decide`, 내장 서버, 원격 접근, 외부 게시 서비스
 - [팀 운영](docs/team-operations.md): 캐시와 압축, 구성원이 받는 문맥, 디스크 관리, 착수 점검과 지시문 양식
-- [실행 기록과 회고](docs/stats-and-retro.md): 실행 통계, 장기 실행 알림, 스킬 판단, 역할 라우팅, 팀 회고, 개선 루프
+- [실행 기록과 회고](docs/stats-and-retro.md): 실행 통계, 장기 실행 알림, 스킬 판단, `team_skills` 적중률, 역할 라우팅, 팀 회고, 개선 루프
 - [설계 문서](docs/DESIGN.md)
 
 ## 개발

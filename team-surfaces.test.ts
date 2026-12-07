@@ -693,6 +693,35 @@ test('member stats distinguish listed sources and full, partial and reference re
   assert.deepEqual(stats?.docs?.map(x => [x.name, x.file, x.kind]), [['shared', 'references/example.json', 'reference']]);
 });
 
+test('a lead run keeps each successful team_skills call with the order it showed', async () => {
+  const cwd = checkout('lead-skill-searches');
+  const team = fixture('lead-skill-searches', cwd);
+  const { emit, api } = session(cwd, 'lead-skill-searches-session', false);
+  const p: Participant = { key: 'lead', role: 'orchestrator', state: 'working', pid: process.pid, at: Date.now(),
+    sessionId: 'lead-skill-searches-session', sideEffects: false, tokens: 0 };
+  trackRun(api, team, () => p);
+  await emit('session_start', { reason: 'startup' });
+  const skillSearch = { method: 'semantic', limit: 3, shown: ['b', 'a'], query: 'puppy', role: 'task' };
+  await emit('tool_result', { toolName: 'team_skills', input: {}, isError: false, content: [], details: { skillSearch } });
+  await emit('tool_result', { toolName: 'team_skills', input: {}, isError: true, content: [], details: { skillSearch } });
+  await emit('tool_result', { toolName: 'team_skills', input: {}, isError: false, content: [], details: {} });
+  await emit('tool_result', { toolName: 'read', input: {}, isError: false, content: [], details: { skillSearch } });
+  const run = loadStats().find(r => r.team === team.id);
+  assert.equal(run?.skillSearches?.length, 1);
+  assert.deepEqual({ ...run?.skillSearches?.[0], at: 0 }, { at: 0, ...skillSearch });
+  assert.ok(Math.abs(run!.skillSearches![0].at - Date.now()) < 60_000);
+  // A member never records searches, whatever its tools return.
+  const { emit: memberEmit, api: memberApi } = session(cwd, 'lead-skill-searches-member', false);
+  const m: Participant = { key: 'task-1', role: 'task', state: 'working', pid: process.pid, at: Date.now(), sessionId: 'lead-skill-searches-member', sideEffects: false, tokens: 0 };
+  trackRun(memberApi, team, () => m);
+  await memberEmit('session_start', { reason: 'startup' });
+  await memberEmit('tool_result', { toolName: 'team_skills', input: {}, isError: false, content: [], details: { skillSearch } });
+  await memberEmit('agent_settled');
+  const saved = loadStats().find(r => r.team === team.id && r.role === 'task');
+  assert.ok(saved);
+  assert.equal(saved.skillSearches, undefined);
+});
+
 test('live member turns and compactions send mail and save checkpoints for either team mode', async t => {
   writeJson(mainConfigPath, { checkpoint: { cost: 2, compactions: 1 } });
   t.after(() => rmSync(mainConfigPath, { force: true }));

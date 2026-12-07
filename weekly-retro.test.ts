@@ -106,3 +106,22 @@ test('weekly retro is discoverable in main and lead command completion', () => {
     assert.equal(teamCompletions('retro --since ', lead, process.cwd()), null);
   }
 });
+
+test('weekly retro reports team_skills calls and hits for the window, and says when there are none', t => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-team-weekly-skills-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const now = new Date(2026, 11, 8, 12);
+  const midnight = new Date(2026, 11, 7).getTime();
+  assert.match(weeklyRetro('', root, now), /## team_skills hits\nteam_skills calls: 0 \(semantic 0, keyword fallback 0, no query 0\)$/);
+  const stats = join(root, 'stats');
+  mkdirSync(stats);
+  const write = (key: string, overrides: object) => writeFileSync(join(stats, `${key}.json`), JSON.stringify({
+    v: 1, team: 'current', teamKind: 'worktree', role: 'task', key, sessionId: key, startedAt: midnight + 2000, endedAt: midnight + 3000,
+    turns: 1, cost: 1, state: 'done', skills: { listed: [], listedChars: 0, read: [] }, ...overrides }));
+  write('lead', { role: 'orchestrator', startedAt: midnight - 1000, skillSearches: [{ at: midnight + 1000, method: 'semantic', limit: 5, shown: ['a', 'b'] }] });
+  write('member', { skills: { listed: ['b'], listedChars: 0, sources: { b: ['other'] }, read: [{ name: 'b', turn: 1, chars: 3 }] } });
+  const result = weeklyRetro('', root, now);
+  assert.match(result, /team_skills calls: 1 \(semantic 1, keyword fallback 0, no query 0\)/);
+  assert.match(result, /- semantic: 1 calls, 1 uses; hit@1 0 \(0%\), hit@3 1 \(100%\), hit@limit 1 \(100%\), not shown 0 \(0%\)/);
+  assert.match(result, /Too few uses to compare/);
+});

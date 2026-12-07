@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { namePattern, readJson, root, type Team } from './registry.ts';
+import { skillHitLines, skillHitSummary } from './skill-hits.ts';
 import { loadStats, memberRunSignals, type RunStat } from './stats.ts';
 
 const localDate = (date: Date) => [String(date.getFullYear()).padStart(4, '0'), date.getMonth() + 1, date.getDate()]
@@ -123,5 +124,6 @@ export function weeklyRetro(args: string, dir = root, now = new Date()): string 
     ...shown.map(draft => `### ${draft.team}\nSaved: ${new Date(draft.written).toISOString()}\n${draft.header}\n\n#### Signals\n${draft.signals}`),
     ...(omitted ? [`Showing the newest ${shown.length}; ${omitted} omitted. Use --all to show every matching draft.`] : []),
     `Worktree draft total: ${newest.length} teams · ${runs} runs · $${cost.toFixed(2)}`,
-    ...mainActivity(dir, since.getTime(), until, kinds)].join('\n\n');
+    ...mainActivity(dir, since.getTime(), until, kinds),
+    ['## team_skills hits', ...skillHitLines(skillHitSummary(loadStats(join(dir, 'stats')), { since: since.getTime(), until }))].join('\n')].join('\n\n');
 }

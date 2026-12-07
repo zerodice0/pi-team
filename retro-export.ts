@@ -6,6 +6,7 @@ import { namePattern, root, type Team } from './registry.ts';
 import { briefHeadings, directCount, loadStats, reportHeadings, reportPreset, retroSignals, sequentialReadOverlap, type RunStat } from './stats.ts';
 import { addTiming, finished, identity, participantSessions, summarizeSession, timing, type Evidence, type SessionRef, type SessionSummary, type Timing } from './retro-sessions.ts';
 import { retroInventory } from './weekly-retro.ts';
+import { skillHitSummary } from './skill-hits.ts';
 
 export const retroSchemaVersion = 1;
 export const retroLimits = { default: 10, all: 100, signals: 20, evidence: 5 };
@@ -271,6 +272,8 @@ export async function retroExport(since: Date, all: boolean, dir = root, now = n
     expensiveSessionWindows: capped(windowRuns.sort((a, b) => b.cost - a.cost || b.turns - a.turns), limit),
     checkpointNotices: capped(checkpoints, limit), toolErrors: { count: toolErrorCount, bySide: toolErrorsBySide, kinds: capped(kindsWithSamples, limit) },
     checks: checks(inWindow, sessions, limit), skillUse: skillUse(inWindow, limit),
+    // Calls and member starts inside the window; the earlier call that decides a rank may be older.
+    skillSearch: skillHitSummary([...runRecords.values()], { since: start, until }),
     sequentialReadOverlap: { total: overlaps, omitted: overlaps - overlap.length, items: overlap } };
 }
 export type RetroExport = Awaited<ReturnType<typeof retroExport>>;
