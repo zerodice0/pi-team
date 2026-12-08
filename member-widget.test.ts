@@ -102,9 +102,29 @@ test('one live member is a single board row: counts, key, label, tool and age', 
   s.refresh();
   const lines = s.lines();
   assert.equal(lines.length, 2);
-  assert.match(lines[0], /^teams: /);
+  // The board owns the own team's state, so the line keeps only its name.
+  assert.match(plain(lines[0]), /^teams: \S+ main team · \S+ · claude$/);
   // The step is the tool name and its age; its arguments stay out of the board.
   assert.match(plain(lines[1]), /^1 working │ \S scout Read docs · bash 1[2-9]s$/);
+});
+
+test('the teams line says the board’s counts in its words while the board is hidden', t => {
+  const cwd = checkout('line');
+  const main = fixture('m-line', cwd, 'owner-line');
+  setMainDisplaySession(main.session);
+  const s = session(cwd, 'owner-line');
+  t.after(() => { setMainDisplaySession(undefined); s.stop(); });
+  member(main, 'scout-1', { startedAt: 1 });
+  member(main, 'scout-2', { startedAt: 2 });
+  member(main, 'scout-3', { startedAt: 3, state: 'waiting' });
+  member(main, 'scout-4', { startedAt: 4, state: 'idle' });
+  s.refresh();
+  s.state.panel = true;
+  const hidden = s.lines();
+  assert.equal(hidden.length, 1);
+  assert.match(hidden[0], / claude 2 working · 1 waiting · 1 idle$/);
+  s.state.panel = false;
+  assert.doesNotMatch(s.lines()[0], /working|waiting|idle/);
 });
 
 test('five live members fill two aligned rows with one symbol per state, and overflow ends in +N', t => {
@@ -199,7 +219,8 @@ test('the board goes away while the team panel is on screen and comes back after
   assert.equal(s.lines().length, 2);
   s.state.panel = true;
   assert.equal(s.lines().length, 1);
-  assert.match(s.lines()[0], /^teams: .*waiting on 1/);
+  // With the board gone the line says what the board would have said.
+  assert.match(s.lines()[0], /^teams: .* claude 1 working$/);
   s.state.panel = false;
   assert.equal(s.lines().length, 2);
 });

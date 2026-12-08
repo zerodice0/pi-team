@@ -123,3 +123,6 @@ export function memberLines(entries: readonly MemberEntry[], width: number, rows
   }
   return lines.map(line => truncateToWidth(line, Math.max(0, width)));
 }
+
+/** The own team's state for the `teams:` line while the board is not drawn: the board's counts in words. */
+export const memberCounts = (entries: readonly MemberEntry[], now = Date.now()) => counts(entries, true, now);

@@ -14,7 +14,7 @@ import { mainLeadLive } from './main-team.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 import { pendingDecisionLink } from './decision.ts';
-import { memberEntries, memberLines, type MemberEntry } from './member-widget.ts';
+import { memberCounts, memberEntries, memberLines, type MemberEntry } from './member-widget.ts';
 
 // The board shows stable IDs for addressing; main teams show the preset with the checkout details.
 export const teamLabel = (t: Team) => `${teamIcon(t)} ${teamTitle(t)}`;
@@ -418,6 +418,8 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
   let ctx: ExtensionContext | undefined;
   let timer: NodeJS.Timeout | undefined;
   let before = '';
+  /** The same text without the own team's state, for while the member board is drawn. */
+  let bare = '';
   let memberRows: MemberEntry[] = [];
   let rerender: (() => void) | undefined;
   const refresh = () => {
@@ -436,25 +438,35 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       const title = widgetTitle(team);
       mainTitles.set(title, (mainTitles.get(title) ?? 0) + 1);
     }
-    const teamText = active.map(d => {
+    // The own team's state is the member board's job while the board is on screen, and its counts
+    // (the board's own wording) while it is not, so the two never say the same thing twice.
+    const teamText = (board: boolean) => active.map(d => {
       const t = d.team;
       const { working, finished, summary } = headline(d);
       const title = widgetTitle(t);
       const main = t.kind === 'main';
       const label = main && (mainTitles.get(title) ?? 0) > 1 ? `${clipText(title, 39)} (${t.id.slice(-6)})` : title;
       const preset = main && ownTeam(t, viewer) ? ` · ${oneLine(t.preset)}` : '';
+      const entries = ownTeam(t, viewer) && !d.decision ? memberEntries(d) : [];
+      if (entries.length) {
+        const state = board ? '' : ` ${memberCounts(entries)}`;
+        return `${teamIcon(t)} ${label}${preset}${state}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
+      }
       if (main || d.decision) return `${teamIcon(t)} ${label}${preset} ${summary}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
       return `${teamIcon(t)} ${label}${preset} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length} ✉${d.sent.length}`}`;
     }).join(' · ');
-    // Keep test counts on the left so a long list of teams does not clip them first.
-    const ownDecision = active.find(d => ownTeam(d.team, viewer))?.decision;
-    const next = [
-      [ownTest && `test: ${formatProgress(ownTest)}`, ...teamTests, teamText && `teams: ${teamText}`].filter(Boolean).join(' · '),
+    const compose = (board: boolean) => [
+      [ownTest && `test: ${formatProgress(ownTest)}`, ...teamTests, teamText(board) && `teams: ${teamText(board)}`].filter(Boolean).join(' · '),
       ownDecision && `? needs you: ${ownDecision.url}`,
     ].filter(Boolean).join('\n');
+    // Keep test counts on the left so a long list of teams does not clip them first.
+    const ownDecision = active.find(d => ownTeam(d.team, viewer))?.decision;
+    const next = compose(false);
+    const nextBare = compose(true);
     const ownLive = active.filter(d => ownTeam(d.team, viewer)).flatMap(d => memberEntries(d));
     const members = JSON.stringify(ownLive);
-    if (next !== before || members !== JSON.stringify(memberRows)) {
+    if (next !== before || nextBare !== bare || members !== JSON.stringify(memberRows)) {
+      bare = nextBare;
       memberRows = ownLive;
       if (!next) { ctx.ui.setWidget('pi-team', undefined); rerender = undefined; memberRows = []; }
       else if (!before || !rerender) ctx.ui.setWidget('pi-team', tui => {
@@ -465,7 +477,8 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
             const room = Math.max(0, width - 1);
             const { columns, rows } = tui.terminal;
             const hidden = options.panelShown?.(columns, rows);
-            return [...before.split('\n').map(line => truncateToWidth(line, room)), ...(hidden ? [] : memberLines(memberRows, room, rows))];
+            const board = hidden ? [] : memberLines(memberRows, room, rows);
+            return [...(board.length ? bare : before).split('\n').map(line => truncateToWidth(line, room)), ...board];
           },
           invalidate() {},
           handleMouse(event: TuiMouseEvent) {
@@ -490,6 +503,6 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
   };
   pi.on('session_start', (_e, c) => { ctx = c; safeRefresh(); });
   pi.on('agent_settled', safeRefresh);
-  pi.on('session_shutdown', () => { clearInterval(timer); timer = undefined; ctx = undefined; before = ''; memberRows = []; rerender = undefined; });
+  pi.on('session_shutdown', () => { clearInterval(timer); timer = undefined; ctx = undefined; before = ''; bare = ''; memberRows = []; rerender = undefined; });
   return safeRefresh;
 }

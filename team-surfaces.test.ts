@@ -1108,7 +1108,8 @@ test('the widget shows the shared main state label and clears when main mode is 
       notify: (message: string) => assert.fail(message),
     },
   } as unknown as ExtensionContext;
-  const refresh = widget(pi, { mainPreset: () => preset });
+  let panel = false;
+  const refresh = widget(pi, { mainPreset: () => preset, panelShown: () => panel });
   const emit = (name: string) => { for (const fn of events.get(name) ?? []) fn({}, ctx); };
   t.after(() => { setMainDisplaySession(undefined); emit('session_shutdown'); });
   const line = () => render?.(120)?.[0];
@@ -1126,13 +1127,28 @@ test('the widget shows the shared main state label and clears when main mode is 
     writeJson(join(teamDir(main.id), 'team.json'), { ...getTeam(main.id), mainState });
     refresh();
   };
-  member(main, 'working');
+  member(main, 'done');
   publish({ phase: 'working' });
   assert.equal(line(), `${prefix}▶ working`);
   publish({ phase: 'waiting', count: 1 });
   assert.equal(line(), `${prefix}⏳ waiting on 1`);
   publish({ phase: 'needs-you', question: { summary: 'Continue?', options: [] } });
   assert.equal(line(), `${prefix}? needs you`);
+  member(main);
+  publish({ phase: 'done' });
+  assert.equal(line(), `${prefix}✓ done`);
+
+  // A live member puts the own team's state on the member board; the line keeps the counts only while the board is hidden.
+  member(main, 'working');
+  publish({ phase: 'working' });
+  assert.equal(render?.(120).length, 2);
+  assert.equal(line(), prefix.trimEnd());
+  panel = true;
+  assert.deepEqual(render?.(120), [`${prefix}1 working`]);
+  member(main, 'waiting');
+  refresh();
+  assert.deepEqual(render?.(120), [`${prefix}1 waiting`]);
+  panel = false;
   member(main);
   publish({ phase: 'done' });
   assert.equal(line(), `${prefix}✓ done`);
