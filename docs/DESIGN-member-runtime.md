@@ -178,7 +178,7 @@ pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 
 | 명령 | 구성원 확장이 하는 일 |
 |---|---|
 | `steer {message}` | `pi.sendUserMessage(message, { deliverAs: 'steer' })` |
-| `follow_up {message}` | `pi.sendUserMessage(message, { deliverAs: 'followUp' })` |
+| `follow_up {message}` | `pi.sendUserMessage('[Team lead instruction]\n' + message, { deliverAs: 'followUp' })` (`steer`도 같은 머리말) |
 | `interrupt` | `ctx.abort()`. 지금 턴을 멈추고 자식이 종료하며, 상태는 `paused`입니다. `member_resume`이 세션 파일로 새 자식을 띄워 이어 갑니다. pi-subagents도 interrupt하면 자식 세션을 끝내고 run을 `paused`로 두며, `resume`이 저장된 세션 파일로 새 자식을 띄우므로 팀장이 보는 동작은 같습니다. |
 | `stop` | `ctx.abort()` 뒤 `ctx.shutdown()`. 정해진 시간 안에 끝나지 않으면 소유 세션의 런타임이 프로세스 그룹에 SIGTERM을 보냅니다. 실제 구현(`tools.ts` `member_stop`, `terminate.ts`): 제어 파일을 넣고 10초 뒤 프로세스 그룹에 SIGTERM, 다시 5초 뒤에도 남아 있으면 SIGKILL을 보냅니다. 신호를 보내기 직전마다 pid의 시작 시각과 부팅 ID가 기록과 같은지 확인하고, 확인할 수 없으면 보내지 않습니다. 기준은 run 상태가 아니라 프로세스이므로, 최종 상태를 쓴 뒤 멈춘 프로세스도 신호를 받습니다. 프로세스가 사라졌는데 최종 기록이 없으면 소유 세션이 `stopped`를 씁니다. |
 
@@ -241,6 +241,7 @@ interface MemberRuntime {
      - 실제 구현(`delivery.ts` `resultMessage`, `fence.ts`): 메시지는 머리줄(`Member <역할> <상태>: <라벨>`), 빈 줄, 한 줄 데이터 알림(`resultNotice`), `----- begin result <난수 16자리 hex> -----`, 본문, `----- end result <같은 난수> -----`, 잘렸으면 `[cut]`, 빈 줄, run ID·상태·오류·`result.md` 경로를 담은 줄 순서입니다. 본문 상한은 `RESULT_TEXT_MAX` 2,100자이고, 알림과 펜스 줄이 약 190자를 더합니다. 구성원의 답은 다른 에이전트가 쓴 글이므로 펜스 안에 두며, 펜스 ID는 구성원이 미리 알 수 없는 난수입니다. 메시지 전체는 여전히 2,700자 이하이고 `native-runtime.test.ts`가 확인합니다.
      - 소유 세션은 팀 `runs/` 폴더를 `fs.watch`(하위 폴더 포함)와 3초 폴링으로 보고, 팀장 턴이 끝날 때도 다시 확인합니다. 결과를 보낼 세션은 run이 끝날 때 팀을 이끄는 세션입니다.
   2. 그 항목이 세션에 실제로 들어간 것을 확인한 뒤에야 `delivery.json`을 `delivered`로 바꿉니다. 팀 우편에서 이미 쓰는 규칙과 같습니다.
+     - 새 세션 인스턴스가 `session_start`(`reload`가 아닌 사유)에서 `queued`인데 세션에 항목이 없는 결과를 보면 한 번 다시 보냅니다. pi의 followUp 대기열은 `/reload`에서는 남지만 새 프로세스나 이어 받은 세션에서는 비어 있습니다.
   3. foreground run은 도구 결과로 돌려주므로 별도로 전달하지 않습니다(`inline`). `member_wait`가 기다리는 동안 끝나 그 도구 결과로 돌려준 run도 같습니다.
 - **받는 쪽**: 결과는 세션 파일이 아니라 팀 주소(`lead@<team>`)로 보냅니다. 메인 모드 handoff는 새 세션이 메인 팀 ID를 넘겨받으므로, 전환 뒤에 끝난 run의 결과도 새 세션이 받습니다.
 - **질문**(실제 구현은 이 목록 끝에 적었습니다):

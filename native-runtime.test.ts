@@ -12,7 +12,7 @@ import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
 import { endRun, killTiming, overdue, workedMs } from './runtime/native/terminate.ts';
-import { readDelivery, readStatus, runFile, type RunSpec } from './runtime/native/store.ts';
+import { readDelivery, readStatus, runFile, runIds, type RunSpec } from './runtime/native/store.ts';
 
 const fakePi = fileURLToPath(new URL('./runtime/native/fixtures/fake-pi.mjs', import.meta.url));
 process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, fakePi]);
@@ -51,7 +51,7 @@ function team() {
   return id;
 }
 const definition = { model: 'team/example.coder', systemPrompt: 'You are a coder.', tools: ['read', 'bash', 'team_send'], excludeTools: [], extensions: ['/x/child.ts'], skillDirs: ['/s/one'] };
-async function lead(id: string, max?: number) {
+async function lead(id: string, max?: number, reason?: string) {
   const native = await loadNativeRuntime();
   const s = fakeSession();
   const delivery = native.runDelivery(s.pi, { team: () => id, isOwner: () => true, ownerSession: () => 'lead-session' });
@@ -59,7 +59,7 @@ async function lead(id: string, max?: number) {
     team: () => id, delivery,
     prepare: role => ({ team: id, role, preset: 'example', cwd: process.cwd(), definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
   });
-  await s.emit('session_start');
+  await s.emit('session_start', reason ? { reason } : {});
   const call = (name: string, params: object, signal?: AbortSignal) => s.tools.get(name)!.execute('call', params, signal, undefined, s.ctx);
   return { ...s, delivery, call };
 }
@@ -93,6 +93,22 @@ test('a background run starts detached, reports to its folder and delivers its r
   assert.equal(s.sent.length, 1);
   assert.deepEqual(s.delivery.blockers(), { activeRuns: 0, undeliveredResults: 0 });
   await s.emit('session_shutdown');
+});
+
+test('a result queued before a restart is sent again; after a reload the queue is still there', async () => {
+  const id = team();
+  const first = await lead(id);
+  await first.call('member_run', { role: 'coder', task: 'SLEEP 100 once' });
+  await until(() => first.sent.length === 1);
+  assert.equal(readDelivery(id, runIds(id)[0])?.state, 'queued');
+  await first.emit('session_shutdown');
+  const reloaded = await lead(id, undefined, 'reload');
+  assert.equal(reloaded.sent.length, 0, 'the earlier queue survives a reload');
+  await reloaded.emit('session_shutdown');
+  const restarted = await lead(id, undefined, 'startup');
+  await until(() => restarted.sent.length === 1);
+  assert.match(restarted.sent[0].message.content, /echo: SLEEP 100 once/);
+  await restarted.emit('session_shutdown');
 });
 
 test('the child gets member identity, no Herdr or lead variables, and the run arguments', async () => {

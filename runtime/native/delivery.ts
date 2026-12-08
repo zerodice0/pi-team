@@ -119,7 +119,19 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
   };
 
   const start = (ctx: ExtensionContext) => { ctxRef = ctx; const team = owner.team(); if (team && exists(runsDir(team))) scan(); };
-  pi.on('session_start', (_e, ctx) => start(ctx));
+  // pi keeps its queue across a /reload, but a new process or a resumed session starts with an empty one. A result
+  // queued by the earlier instance that never reached the session is gone with it, so it is sent again.
+  const requeueLost = (ctx: ExtensionContext) => {
+    ctxRef = ctx;
+    const team = owner.team();
+    const inSession = entered();
+    for (const runId of team ? runIds(team) : []) {
+      const delivery = readDelivery(team!, runId);
+      const spec = delivery?.state === 'queued' && delivery.sessionId === sessionId() && !inSession.has(runId) ? readSpec(team!, runId) : undefined;
+      if (spec) writeDelivery(spec, { state: undefined });
+    }
+  };
+  pi.on('session_start', (e, ctx) => { if (e.reason !== 'reload') requeueLost(ctx); start(ctx); });
   pi.on('session_shutdown', () => { stopWatching(); for (const w of waiters) w.resolve('shutdown'); waiters.clear(); ctxRef = undefined; });
   pi.on('turn_end', () => { if (watching()) scan(); });
   // A result compacted away before the lead answered after it is named again, one line each, without a new turn.
