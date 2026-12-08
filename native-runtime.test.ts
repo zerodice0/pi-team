@@ -290,10 +290,13 @@ test('steer goes to a live run, stop ends it, and resume reuses its session', as
   assert.equal(spec.resumedFrom, runId);
   await until(() => existsSync(join(teamDir(id), 'runs', resumed, 'args.json')));
   const { argv } = JSON.parse(readFileSync(join(teamDir(id), 'runs', resumed, 'args.json'), 'utf8'));
-  assert.equal(argv[argv.indexOf('--session') + 1], join(teamDir(id), 'runs', runId, 'session.jsonl'));
+  assert.equal(argv[argv.indexOf('--session') + 1], join(teamDir(id), 'sessions', `${runId}.jsonl`));
   const status = await s.call('member_status', {});
   assert.equal(status.content[0].text.split('\n').length, 2);
   await s.call('member_wait', { runs: [resumed], seconds: 5 });
+  // The member can rewrite status.json: a session file outside the team's sessions folder is refused.
+  writeJson(runFile(id, runId, 'status.json'), { ...readStatus(id, runId), sessionFile: fileURLToPath(import.meta.url) });
+  await assert.rejects(s.call('member_resume', { run: runId, message: 'again' }), /no session of this team/);
   await s.emit('session_shutdown');
 });
 

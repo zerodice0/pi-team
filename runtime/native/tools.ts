@@ -2,13 +2,15 @@
 // together stay under 2,500 characters (the pi-subagents tools they replace take about 4,900), and every
 // result is a few short lines: what the model reads here is paid on every later turn.
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { realpathSync } from 'node:fs';
+import { isAbsolute, relative, sep } from 'node:path';
 import { Type } from 'typebox';
 import { readText } from '../../registry.ts';
 import { sendControl } from './control.ts';
 import { resultMessage, type RunDelivery } from './delivery.ts';
 import { endRun, killTiming } from './terminate.ts';
 import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
-import { currentStatus, findRun, isLiveState, listRuns, runFile, type RunRecord, type RunSpec } from './store.ts';
+import { currentStatus, findRun, isLiveState, listRuns, runFile, sessionsDir, type RunRecord, type RunSpec } from './store.ts';
 
 export interface MemberToolDeps {
   team(): string;
@@ -21,6 +23,10 @@ export interface MemberToolDeps {
 const text = (value: string) => ({ content: [{ type: 'text' as const, text: value }], details: {} });
 const minutes = (value?: number) => value && value > 0 ? Math.round(value * 60_000) : undefined;
 const ago = (at: number, now = Date.now()) => { const s = Math.max(0, Math.round((now - at) / 1000)); return s < 120 ? `${s}s` : s < 7200 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`; };
+// status.json is rewritable by the member, so a session file it names counts only inside the team's own sessions folder.
+const inFolder = (file: string, folder: string) => {
+  try { const rel = relative(realpathSync(folder), realpathSync(file)); return !!rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); } catch { return false; }
+};
 export function statusLine(r: RunRecord, now = Date.now()) {
   const s = r.status;
   const since = isLiveState(s.state) ? s.startedAt ?? r.spec.createdAt : s.endedAt ?? s.at;
@@ -74,7 +80,7 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       const old = own(p.run);
       if (isLiveState(old.status.state)) throw new Error(`Run ${old.runId} is still ${old.status.state}; use member_steer.`);
       const sessionFile = old.status.sessionFile ?? old.spec.sessionFile;
-      if (!sessionFile) throw new Error(`Run ${old.runId} has no session to resume.`);
+      if (!sessionFile || !inFolder(sessionFile, sessionsDir(old.team))) throw new Error(`Run ${old.runId} has no session of this team to resume.`);
       const background = p.background !== false;
       const request = { ...deps.prepare(old.spec.role, ctx), task: p.message, label: old.spec.label, background, timeoutMs: minutes(p.timeoutMinutes),
         ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
