@@ -109,8 +109,11 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
       if (child.pid) {
         // The member writes `running` itself; record the pid only if it has not reported yet. The start
         // time goes with it, so a member that hangs before it reports can still be ended safely.
+        // The identity lookup runs `ps` and takes a while, so it comes before the read: nothing slow sits
+        // between reading `starting` and writing it back over a `running` the member may have written.
+        const identity = processIdentity(child.pid) ?? processIdentity(child.pid);
         const status = readStatus(spec.team, runId);
-        if (status?.state === 'starting') writeStatus(spec.team, runId, { ...status, pid: child.pid, identity: processIdentity(child.pid) ?? processIdentity(child.pid), at: Date.now() });
+        if (status?.state === 'starting') writeStatus(spec.team, runId, { ...status, pid: child.pid, identity, at: Date.now() });
       }
       child.unref();
     } finally { for (const fd of fds) closeSync(fd); }
