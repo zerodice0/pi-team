@@ -114,3 +114,23 @@ test('a team whose worktree removal fails is restored, and a live member blocks 
   assert.throws(() => closeTeam('stay-open', false, false), /still live/);
   assert.ok(getTeam('stay-open'));
 });
+
+test('a failed restore after a failed worktree removal keeps the original error and says where the team is', t => {
+  const repo = repository('close-restore-fail');
+  start(repo, { preset: 'claude', name: 'stuck-closed', goal: 'goal' });
+  const bin = join(temp, 'bin-git-restore');
+  mkdirSync(bin);
+  const mailLock = join(root, '.mail.lock');
+  // While the worktree removal fails, another live process (this one) takes the mail lock the restore needs.
+  script(join(bin, 'git'), `case "$1 $2" in "worktree remove") echo '{"pid":${process.pid}}' > "${mailLock}"; echo "cannot remove" >&2; exit 1;; esac\nexec ${realGit} "$@"`);
+  withPath(t, bin);
+  t.after(() => rmSync(mailLock, { force: true }));
+  assert.throws(() => closeTeam('stuck-closed', false, false), (error: Error) => {
+    assert.match(error.message, /cannot remove/);
+    assert.match(error.message, /could not be put back.*Registry lock busy/s);
+    assert.ok(error.message.includes(join(root, 'archive', 'stuck-closed')));
+    assert.match(String((error.cause as Error)?.message), /cannot remove/);
+    return true;
+  });
+  assert.ok(existsSync(join(root, 'archive', 'stuck-closed', 'team.json')), 'the archive is intact');
+});

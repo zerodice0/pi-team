@@ -619,7 +619,12 @@ export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boo
   } catch (e) {
     // Put the record back under the same locks that archiving used, so a concurrent start or resume sees
     // either the whole team or none of it.
-    locked(participantsLock, () => locked(mailLock, () => renameSync(archive, dir)), 400);
+    try { locked(participantsLock, () => locked(mailLock, () => renameSync(archive, dir)), 400); }
+    catch (restoreError) {
+      // Keep the failure that started this, and say that the team is still archived.
+      const text = (error: unknown) => error instanceof Error ? error.message : String(error);
+      throw new Error(`${text(e)}\nThe team record could not be put back (${text(restoreError)}). ${id} is still archived in ${archive}; once nothing is starting or resuming it, move that folder back to ${dir}.`, { cause: e });
+    }
     throw e;
   }
   if (pending.length) locked(mailLock, () => {
