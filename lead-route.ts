@@ -4,12 +4,14 @@ import { Type } from 'typebox';
 import { effectiveModels, isLevel, parseModel, readOverrides, routeTable } from './overrides.ts';
 import { levels } from './presets.ts';
 import type { Team } from './registry.ts';
+import { fromMainSession } from './mailbox.ts';
 import { applyEffort, applyModel, applyPreset, cacheNote, routeRows, teamTarget, type RouteActor } from './routing.ts';
 
 // The lead's side of /team routes: it shows where each role's requests go and changes a role's model
 // or effort, or routes the team through another preset's models. A change the user asked for needs
 // their words quoted in approval; those words must appear in a user message of this session after the
-// team goal, and that message must name the requested model alias, effort or preset as a whole word. On its own judgement the lead may only lower a role's effort or move a
+// team goal, or in mail from the main session, and that message must name the requested model alias,
+// effort or preset as a whole word. On its own judgement the lead may only lower a role's effort or move a
 // model that is already in the role's candidate chain to the front, at no higher effort. For the
 // orchestrator role the change is the lead's own session model and thinking level.
 
@@ -19,18 +21,19 @@ const squash = (s: string) => s.toLowerCase().replace(/[\s"'`「」『』“”�
 type Content = string | { type: string; text?: string }[] | undefined;
 const textOf = (content: Content) => typeof content === 'string' ? content : (content ?? []).map(c => c.type === 'text' ? c.text ?? '' : '').join('\n');
 
-// What the user said to this lead: its user messages after the first. The first user message is the
-// team goal, which the main session's model wrote (or copied from a file or a web page), and mail from
-// the main session is that model's text too (or a file anyone with access to the folder wrote), so
-// neither is the user asking for a route change. The user can ask for one with /team model, /team effort
-// or /team preset (--team <id> from the main session), which need no approval quote.
+// What the user said to this lead: its user messages and the main session's mail. The first user
+// message is the team goal, which the main session's model wrote (or copied from a file or a web
+// page), so it is not the user asking for a route change.
 function userWords(ctx: ExtensionContext) {
-  const entries = ctx.sessionManager.getBranch() as { type: string; message?: { role?: string; content?: Content } }[];
+  const entries = ctx.sessionManager.getBranch() as { type: string; customType?: string; content?: Content; details?: { from?: string; body?: string; mainLeads?: string[] }; message?: { role?: string; content?: Content } }[];
   let first = true;
   return entries.flatMap(e => {
-    if (e.type !== 'message' || e.message?.role !== 'user') return [];
-    if (first) { first = false; return []; }
-    return [textOf(e.message.content)];
+    if (e.type === 'message' && e.message?.role === 'user') {
+      if (first) { first = false; return []; }
+      return [textOf(e.message.content)];
+    }
+    if (e.type === 'custom_message' && e.customType === 'pi-team-mail' && e.details && fromMainSession(e.details)) return [e.details.body ?? textOf(e.content)];
+    return [];
   });
 }
 // A whole word, so "high" does not match inside "xhigh" or "highlight". Letters next to it in other
@@ -77,7 +80,7 @@ export function registerLeadRoute(pi: ExtensionAPI, team: Team, leadLevel: () =>
         return text([table(), ...(running.length ? ['', 'Running members:', ...running] : [])].join('\n'));
       }
       if (p.approval && !approvedBy(ctx, p.approval, requestedWords(p.action, p.value))) {
-        throw new Error('approval must quote words the user wrote to you after the team goal, in a message that also names what you are changing to (the model, effort or preset). Quote the user exactly, or ask the user first.');
+        throw new Error('approval must quote words the user wrote to you after the team goal, or that the main session mailed you, in a message that also names what you are changing to (the model, effort or preset). Quote the user exactly, or ask the user first.');
       }
       const actor: RouteActor = p.approval ? { by: 'lead', basis: `user: ${p.approval}` } : { by: 'lead', basis: 'lead decision' };
       const value = p.value?.trim();

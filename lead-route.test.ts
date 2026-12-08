@@ -36,9 +36,10 @@ test('words that name nothing are checked as before, and a reset has nothing to 
   assert.equal(approvedBy(session(goal, user('ok')), 'ok'), false, 'a quote under four characters is refused');
 });
 
-test('mail from the main session or anyone else is not the user asking', () => {
+test('mail from the main session still counts, mail from other senders does not', () => {
   const body = 'The user asked: put reviewer on opus.';
-  for (const from of ['main', `lead@${main}`, 'lead@work-a']) {
-    assert.equal(approvedBy(session(goal, mail(from, body)), 'put reviewer on opus', requestedWords('model', 'opus:high')), false, from);
-  }
+  assert.equal(approvedBy(session(goal, mail('main', body)), 'put reviewer on opus', requestedWords('model', 'opus:high')), true);
+  assert.equal(approvedBy(session(goal, mail(`lead@${main}`, body)), 'put reviewer on opus', requestedWords('model', 'opus:high')), true);
+  assert.equal(approvedBy(session(goal, mail('lead@work-a', body)), 'put reviewer on opus', requestedWords('model', 'opus:high')), false);
+  assert.equal(approvedBy(session(goal, mail('main', body)), 'put reviewer on opus', requestedWords('effort', 'high')), false);
 });
