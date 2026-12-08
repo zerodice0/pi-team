@@ -3,7 +3,7 @@
 use crate::args::{Args, Spec};
 use crate::git::{self, Repo};
 use crate::output::{clip, Out, DEFAULT_MAX_BYTES, HARD_MAX_BYTES};
-use crate::rules::{self, is_env_file, placeholder, Kind, Severity};
+use crate::rules::{self, placeholder, unquoted_values_file, Kind, Severity};
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -96,7 +96,7 @@ fn name_finding(path: &str) -> Option<(&'static str, Severity, &'static str)> {
 
 /// Scans one text blob. `only_lines` limits the scan to the given line numbers (a range's added lines).
 pub fn scan_text(path: &str, text: &str, only_lines: Option<&dyn Fn(usize) -> bool>, kinds: (bool, bool), out: &mut Vec<Finding>) {
-    let env_file = is_env_file(path);
+    let env_file = unquoted_values_file(path);
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
         if let Some(keep) = only_lines {
@@ -358,7 +358,7 @@ pub fn run(argv: &[String]) -> Result<String, String> {
                 stats.skipped_names += 1;
                 continue;
             }
-            let env_file = is_env_file(&path);
+            let env_file = unquoted_values_file(&path);
             for (number, line) in lines {
                 scan_line(&path, number, &line, env_file, kinds, &mut findings);
             }
@@ -393,7 +393,7 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     let mut out = Out::new(cap);
     out.line(&format!("scan of {} ({scope})", repo.root.display()));
     out.line(&format!(
-        "files scanned: {} (skipped: {} binary, {} over {} KB, {} lock/minified); values of secrets are redacted",
+        "files scanned: {} (skipped: {} binary, {} over {} KB, {} lock/minified); likely secret values are masked (best effort, not a security boundary)",
         stats.files,
         stats.binary,
         stats.large,

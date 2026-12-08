@@ -37,7 +37,7 @@ pub struct Rule {
     pub value: Option<usize>,
     /// Skip matches whose value looks like a placeholder or a reference to a variable.
     pub filter_placeholders: bool,
-    /// Only for files such as `.env` where values are unquoted.
+    /// Only for files such as `.env` and YAML where values are unquoted (see `unquoted_values_file`).
     pub env_files_only: bool,
 }
 
@@ -67,6 +67,15 @@ pub fn rules() -> &'static [Rule] {
             true,
         );
         env.env_files_only = true;
+        let mut yaml = rule(
+            "yaml-secret",
+            Secret,
+            High,
+            r#"(?i)^\s*(?:-\s+)?[\w.-]*(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|token)[\w.-]*\s*:\s*([^\s"'#$\[{|>&*!%@`<][^\s#]{7,})\s*(?:#.*)?$"#,
+            Some(1),
+            true,
+        );
+        yaml.env_files_only = true;
         vec![
             rule("private-key", Secret, Critical, r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----", None, false),
             rule("aws-access-key-id", Secret, High, r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}\b", Some(0), false),
@@ -105,6 +114,15 @@ pub fn rules() -> &'static [Rule] {
                 true,
             ),
             env,
+            yaml,
+            rule(
+                "npmrc-auth",
+                Secret,
+                High,
+                r#"(?i)\b_(?:authToken|auth|password)\s*=\s*["']?([^\s"']{4,})"#,
+                Some(1),
+                true,
+            ),
             rule("curl-pipe-shell", Risk, High, r"(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da|k|fi)?sh\b", None, false),
             rule("base64-pipe-shell", Risk, High, r"(?i)\bbase64\s+(?:-d|--decode)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da|k|fi)?sh\b", None, false),
             rule("shell-eval", Risk, Medium, r#"(?:^|[;&|({\s])eval\s+["'$\x60(]"#, None, false),
@@ -141,6 +159,7 @@ pub fn placeholder(value: &str) -> bool {
         || value.contains("{{")
         || value.contains('<')
         || value.contains('|')
+        || value.contains("://")
     {
         return true;
     }
@@ -176,6 +195,19 @@ pub fn placeholder(value: &str) -> bool {
 pub fn is_env_file(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     name == ".env" || name.starts_with(".env.") || name.ends_with(".env")
+}
+
+/// Files whose values are usually written without quotes, where the quote-less rules apply.
+pub fn unquoted_values_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    is_env_file(path) || [".yml", ".yaml", ".properties", ".ini", ".conf", ".cfg"].iter().any(|e| name.ends_with(e))
+}
+
+/// Files that hold key material, whose text lines are hidden when a search hit shows one on its own.
+pub fn key_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    matches!(name.as_str(), "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519")
+        || [".pem", ".key", ".p8", ".pk8"].iter().any(|e| name.ends_with(e))
 }
 
 /// A matched secret value inside a line: byte range and rule id.
@@ -229,6 +261,73 @@ pub fn redact_in(line: &str, env_file: bool) -> String {
     out
 }
 
+fn key_marker(kind: &str) -> &'static Regex {
+    static BEGIN: OnceLock<Regex> = OnceLock::new();
+    static END: OnceLock<Regex> = OnceLock::new();
+    let (cell, word) = if kind == "BEGIN" { (&BEGIN, "BEGIN") } else { (&END, "END") };
+    cell.get_or_init(|| Regex::new(&format!("-----{word} (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")).unwrap())
+}
+
+/// A base64 line of the width PEM files use (64 or 76), with letters of both cases: the body of a key
+/// when the lines around it are not in view (a search hit, a range that starts inside the key).
+fn pem_body_line(line: &str) -> bool {
+    let body = line.trim_end_matches('=');
+    let width = line.len();
+    (width == 64 || width == 76 || width == 65 || width == 66 || width == 77 || width == 78)
+        && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+        && body.bytes().any(|b| b.is_ascii_uppercase())
+        && body.bytes().any(|b| b.is_ascii_lowercase())
+}
+
+/// Redaction of a sequence of lines read in order. On top of the per-line rules it hides the body of a
+/// PEM private key, from its `BEGIN` line to its `END` line, and base64 lines of PEM width on their own.
+/// This is best-effort masking to keep secrets out of tool output by accident, not a security boundary:
+/// the same files can be read with other tools.
+#[derive(Default)]
+pub struct Redactor {
+    in_key: bool,
+}
+
+impl Redactor {
+    pub fn line(&mut self, line: &str, unquoted: bool) -> String {
+        let mut rest = line;
+        let mut out = String::new();
+        loop {
+            if self.in_key {
+                match key_marker("END").find(rest) {
+                    Some(end) => {
+                        out.push_str("[REDACTED:private-key body]");
+                        out.push_str(&rest[end.start()..]);
+                        self.in_key = false;
+                        return out;
+                    }
+                    None => {
+                        out.push_str("[REDACTED:private-key body]");
+                        return out;
+                    }
+                }
+            }
+            match key_marker("BEGIN").find(rest) {
+                Some(begin) => {
+                    out.push_str(&redact_in(&rest[..begin.end()], unquoted));
+                    rest = &rest[begin.end()..];
+                    self.in_key = true;
+                    if rest.is_empty() {
+                        return out;
+                    }
+                }
+                None => {
+                    if pem_body_line(rest.trim()) && rest.len() == line.len() {
+                        return "[REDACTED:private-key body]".into();
+                    }
+                    out.push_str(&redact_in(rest, unquoted));
+                    return out;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +361,40 @@ mod tests {
         assert!(redact_in(line, true).contains("REDACTED:env-assignment"));
         assert!(is_env_file("config/.env.production"));
         assert!(!is_env_file("src/environment.ts"));
+    }
+
+    #[test]
+    fn private_key_bodies_are_hidden_across_lines_and_on_their_own() {
+        let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        assert_eq!(body.len(), 64);
+        let mut r = Redactor::default();
+        let lines = ["key = '", "-----BEGIN PRIVATE KEY-----", body, "short tail==", "-----END PRIVATE KEY-----", "after"];
+        let shown: Vec<String> = lines.iter().map(|l| r.line(l, false)).collect();
+        assert_eq!(shown[1], "-----BEGIN PRIVATE KEY-----");
+        assert_eq!(shown[2], "[REDACTED:private-key body]");
+        assert_eq!(shown[3], "[REDACTED:private-key body]");
+        assert_eq!(shown[4], "[REDACTED:private-key body]-----END PRIVATE KEY-----");
+        assert_eq!(shown[5], "after");
+        // A line of PEM width seen alone (a search hit, a range that starts inside the key) is hidden too.
+        assert_eq!(Redactor::default().line(body, false), "[REDACTED:private-key body]");
+        // A 64-character hex digest is not mistaken for a key.
+        let digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        assert_eq!(Redactor::default().line(digest, false), digest);
+        // The marker may share a line with the whole key.
+        let one = Redactor::default().line(&format!("-----BEGIN RSA PRIVATE KEY-----{body}-----END RSA PRIVATE KEY-----"), false);
+        assert!(!one.contains(body) && one.ends_with("-----END RSA PRIVATE KEY-----"), "{one}");
+    }
+
+    #[test]
+    fn npmrc_tokens_and_unquoted_yaml_values_are_hidden() {
+        let npmrc = redact("//registry.npmjs.org/:_authToken=abcDEF123456ghijk");
+        assert_eq!(npmrc, "//registry.npmjs.org/:_authToken=[REDACTED:npmrc-auth 17 chars]");
+        assert_eq!(redact("//registry.npmjs.org/:_authToken=${NPM_TOKEN}"), "//registry.npmjs.org/:_authToken=${NPM_TOKEN}");
+        let yaml = redact_in("  db_password: Sup3rSecretValue # prod", true);
+        assert_eq!(yaml, "  db_password: [REDACTED:yaml-secret 16 chars] # prod");
+        assert_eq!(redact_in("  db_password: Sup3rSecretValue", false), "  db_password: Sup3rSecretValue");
+        assert_eq!(redact_in("  token_url: https://example.org/path", true), "  token_url: https://example.org/path");
+        assert_eq!(redact_in("password: ${DB_PASSWORD}", true), "password: ${DB_PASSWORD}");
+        assert!(unquoted_values_file("deploy/values.yaml") && unquoted_values_file("a/.env") && !unquoted_values_file("src/a.ts"));
     }
 }

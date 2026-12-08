@@ -3,7 +3,7 @@
 use crate::args::{Args, Spec};
 use crate::git::{literal_pathspec, Repo};
 use crate::output::{clip, Out, DEFAULT_MAX_BYTES, HARD_MAX_BYTES};
-use crate::rules::redact;
+use crate::rules::{unquoted_values_file, Redactor};
 
 pub const SPEC: Spec =
     Spec { values: &["repo", "range", "base", "target", "path", "context", "max-bytes", "max-files"], flags: &["stat-only"] };
@@ -103,8 +103,16 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     if patch.code != 0 {
         return Err(format!("git diff failed: {}", patch.stderr.trim()));
     }
+    let mut redactor = Redactor::default();
+    let mut unquoted = false;
     for line in patch.text().lines() {
-        if !out.line(&clip(&redact(line), 1000)) {
+        if let Some(header) = line.strip_prefix("diff --git ") {
+            redactor = Redactor::default();
+            unquoted = header.rsplit_once(" b/").is_some_and(|(_, path)| unquoted_values_file(path));
+        }
+        // The first character of a patch line is the diff marker, not part of the file's text.
+        let (marker, text) = line.split_at(line.chars().next().filter(|c| matches!(c, '+' | '-' | ' ')).map_or(0, char::len_utf8));
+        if !out.line(&clip(&format!("{marker}{}", redactor.line(text, unquoted)), 1000)) {
             break;
         }
     }

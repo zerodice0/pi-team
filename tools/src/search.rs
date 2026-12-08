@@ -3,7 +3,7 @@
 use crate::args::{Args, Spec};
 use crate::git::{glob_pathspec, literal_pathspec, Repo};
 use crate::output::{clip, Out, DEFAULT_MAX_BYTES, HARD_MAX_BYTES};
-use crate::rules::redact;
+use crate::rules::{key_file, unquoted_values_file, Redactor};
 
 pub const SPEC: Spec = Spec { values: &["repo", "rev", "glob", "path", "max", "max-bytes", "pattern"], flags: &["ignore-case", "fixed"] };
 
@@ -54,7 +54,7 @@ pub fn run(argv: &[String]) -> Result<String, String> {
         return Ok(text.finish());
     }
     for line in lines.iter().take(max) {
-        if !text.line(&clip(&redact(line), 300)) {
+        if !text.line(&clip(&mask_hit(line), 300)) {
             break;
         }
     }
@@ -64,4 +64,23 @@ pub fn run(argv: &[String]) -> Result<String, String> {
         text.line(&format!("{} matches", lines.len()));
     }
     Ok(text.finish())
+}
+
+/// Masks the text of a `path:line:text` hit, using the path to decide which value rules apply.
+fn mask_hit(hit: &str) -> String {
+    let mut from = 0;
+    while let Some(i) = hit[from..].find(':') {
+        let colon = from + i;
+        let digits = hit[colon + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && hit[colon + 1 + digits..].starts_with(':') {
+            let head = &hit[..colon + digits + 2];
+            let (path, text) = (&hit[..colon], &hit[head.len()..]);
+            if key_file(path) && !text.contains("-----") {
+                return format!("{head}[REDACTED:private-key body]");
+            }
+            return format!("{head}{}", Redactor::default().line(text, unquoted_values_file(path)));
+        }
+        from = colon + 1;
+    }
+    Redactor::default().line(hit, false)
 }

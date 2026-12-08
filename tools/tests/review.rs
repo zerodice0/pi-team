@@ -34,6 +34,45 @@ fn search_hides_secret_values() {
     assert!(out.contains("REDACTED:github-token") && !out.contains(&token()), "{out}");
 }
 
+const PEM_LINE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+
+fn secrets_fixture() -> Fixture {
+    let f = fixture();
+    let key = format!("-----BEGIN PRIVATE KEY-----\n{PEM_LINE}\nshortTailOfTheKey0123==\n-----END PRIVATE KEY-----\n");
+    write(f.path(), "certs/server.pem", &key);
+    write(f.path(), "deploy/app.yml", "db:\n  password: Sup3rYamlSecret99\n");
+    write(f.path(), ".npmrc", "//registry.npmjs.org/:_authToken=abcDEF123456ghijk\n");
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "ship password=\"hunter2Hunter2Hunter2\" to prod\n\nAdds keys."]);
+    f
+}
+
+#[test]
+fn output_hides_key_bodies_npmrc_tokens_yaml_values_and_commit_secrets() {
+    let f = secrets_fixture();
+    let leaks = [PEM_LINE, "shortTailOfTheKey0123", "Sup3rYamlSecret99", "abcDEF123456ghijk"];
+    let outputs = [
+        ok(run_in(f.path(), "show", &["certs/server.pem"])),
+        // A range that starts inside the key still hides the body.
+        ok(run_in(f.path(), "show", &["certs/server.pem", "--start", "3"])),
+        ok(run_in(f.path(), "show", &["deploy/app.yml"])),
+        ok(run_in(f.path(), "show", &[".npmrc"])),
+        ok(run_in(f.path(), "search", &["Sup3rYaml|MIIEvQ|abcDEF|shortTail"])),
+        ok(run_in(f.path(), "diff", &[&format!("{}..HEAD", f.second)])),
+    ];
+    for out in &outputs {
+        for leak in leaks {
+            assert!(!out.contains(leak), "{leak} leaked in {out}");
+        }
+    }
+    assert!(outputs[0].contains("REDACTED:private-key body") && outputs[0].contains("-----END PRIVATE KEY-----"), "{}", outputs[0]);
+    assert!(outputs[2].contains("REDACTED:yaml-secret") && outputs[3].contains("REDACTED:npmrc-auth"), "{} {}", outputs[2], outputs[3]);
+    assert!(outputs[5].contains("REDACTED:yaml-secret") && outputs[5].contains("REDACTED:private-key body"), "{}", outputs[5]);
+    let log = ok(run_in(f.path(), "log", &["--max", "1"]));
+    assert!(log.contains("REDACTED:hardcoded-password"), "{log}");
+    assert!(!log.contains("hunter2Hunter2Hunter2"), "{log}");
+}
+
 #[test]
 fn show_prints_numbered_ranges_from_work_tree_and_commit() {
     let f = fixture();

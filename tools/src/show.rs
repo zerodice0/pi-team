@@ -3,7 +3,7 @@
 use crate::args::{Args, Spec};
 use crate::git::{clean_path, Repo};
 use crate::output::{clip, Out, DEFAULT_MAX_BYTES, HARD_MAX_BYTES};
-use crate::rules::{is_env_file, redact_in};
+use crate::rules::{unquoted_values_file, Redactor};
 use std::path::Path;
 
 pub const SPEC: Spec = Spec { values: &["repo", "rev", "path", "start", "end", "max-bytes"], flags: &[] };
@@ -75,9 +75,12 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     }
     let last = end.min(lines.len());
     out.line(&format!("{label}, lines {start}-{last} of {}", lines.len()));
-    let env_file = is_env_file(&path);
-    for (offset, line) in lines[start - 1..last].iter().enumerate() {
-        let shown = clip(&redact_in(line, env_file), 2000);
+    let unquoted = unquoted_values_file(&path);
+    // The lines before the range are read too, so a key that began above it is still recognised.
+    let mut redactor = Redactor::default();
+    let masked: Vec<String> = lines[..last].iter().map(|line| redactor.line(line, unquoted)).collect();
+    for (offset, line) in masked[start - 1..].iter().enumerate() {
+        let shown = clip(line, 2000);
         if !out.line(&format!("{:>6}\t{shown}", start + offset)) {
             break;
         }

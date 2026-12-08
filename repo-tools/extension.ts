@@ -5,8 +5,9 @@ import { reviewToolNames } from './names.ts';
 
 // Loaded only into members whose role lists mcp: ["review"] (scout, reviewer, security-reviewer, ux-reviewer).
 // Each tool runs one read-only command of the Rust CLI in tools/ against the member's checkout. The CLI never
-// writes to the repository, so these tools do not make a read-only role writable. Secret values in their
-// output are redacted. The binary is built in the background when the member starts.
+// writes to the repository, so these tools do not make a read-only role writable. Likely secret values in their
+// output are masked on a best-effort basis. That keeps secrets out of transcripts by accident and is not a
+// security boundary: the same files can be read with other tools. The binary is built in the background when the member starts.
 const names = new Set(reviewToolNames);
 const str = (description: string, maxLength = 500) => Type.String({ description, minLength: 1, maxLength });
 const list = (description: string) => Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { description, maxItems: 20 });
@@ -21,7 +22,7 @@ const flag = (name: string, value: unknown) => value === true ? [`--${name}`] : 
 
 const definitions: Definition[] = [
   { name: 'repo_search', label: 'Search tracked files', command: 'search',
-    description: 'Search the tracked files of the repository with a regular expression (git grep -E), optionally at a commit. Shows path:line:text, secret values redacted. Narrow with glob or path.',
+    description: 'Search the tracked files of the repository with a regular expression (git grep -E), optionally at a commit. Shows path:line:text; likely secret values are masked on a best-effort basis (not a security boundary). Narrow with glob or path.',
     parameters: Type.Object({ pattern: str('Regular expression (POSIX extended), or literal text with fixed.'), glob: Type.Optional(list('Path globs such as src/**/*.ts.')),
       path: Type.Optional(list('Directories or files to limit the search to.')), rev, ignoreCase: Type.Optional(Type.Boolean()), fixed: Type.Optional(Type.Boolean({ description: 'Treat pattern as literal text.' })),
       max: Type.Optional(count('Most matches to show (default 50).', 1000)) }),
@@ -41,7 +42,7 @@ const definitions: Definition[] = [
       author: Type.Optional(str('Author pattern.', 200)), grep: Type.Optional(str('Commit message pattern.', 200)) }),
     args: p => [...opt('rev', p.rev), ...many('path', p.path), ...opt('max', p.max), ...flag('files', p.files), ...opt('author', p.author), ...opt('grep', p.grep)] },
   { name: 'repo_scan', label: 'Scan for secrets and risky patterns', command: 'scan',
-    description: 'Scan tracked files (or a commit, or only the lines a range added) for private keys, cloud and API tokens, .env files, hard-coded passwords and risky shell patterns such as eval or curl | sh. Secret values are never printed.',
+    description: 'Scan tracked files (or a commit, or only the lines a range added) for private keys, cloud and API tokens, .env files, hard-coded passwords and risky shell patterns such as eval or curl | sh. Likely secret values are masked in the findings on a best-effort basis (not a security boundary).',
     parameters: Type.Object({ rev, range: Type.Optional(str('Scan only lines added in <base>..<target>.', 400)), glob: Type.Optional(list('Limit to these path globs.')),
       kind: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('secrets'), Type.Literal('risks')])), max: Type.Optional(count('Most findings to show (default 100).', 2000)) }),
     args: p => [...opt('rev', p.rev), ...opt('range', p.range), ...many('glob', p.glob), ...opt('kind', p.kind), ...opt('max', p.max)] },

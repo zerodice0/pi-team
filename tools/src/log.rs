@@ -3,6 +3,7 @@
 use crate::args::{Args, Spec};
 use crate::git::{literal_pathspec, Repo};
 use crate::output::{clip, Out, DEFAULT_MAX_BYTES, HARD_MAX_BYTES};
+use crate::rules::redact;
 
 pub const SPEC: Spec = Spec { values: &["repo", "rev", "path", "max", "max-bytes", "author", "grep"], flags: &["files"] };
 
@@ -53,7 +54,7 @@ pub fn run(argv: &[String]) -> Result<String, String> {
             continue;
         }
         count += 1;
-        if !out.line(&format!("{} {} {} {}", parts[0], parts[1], clip(parts[2], 30), clip(parts[3], 200))) {
+        if !out.line(&format!("{} {} {} {}", parts[0], parts[1], clip(parts[2], 30), clip(&redact(parts[3]), 200))) {
             break;
         }
         for file in lines.filter(|l| !l.trim().is_empty()) {
