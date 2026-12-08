@@ -77,7 +77,8 @@ fn hosts_compare_remote_hosts_with_a_fixed_command() {
     assert!(text.contains("all reachable hosts match"), "{text}");
     let args = std::fs::read_to_string(&log).unwrap();
     assert!(args.contains("BatchMode=yes") && args.contains("-- alpha exec /bin/sh -c '"), "{args}");
-    assert!(args.lines().filter(|l| l.contains("exec /bin/sh -c '")).count() == 2);
+    // The two hosts append concurrently and a long line may be written in pieces, so count occurrences.
+    assert_eq!(args.matches("exec /bin/sh -c '").count(), 2);
     assert!(!args.contains("dev@beta.example.org;"), "the host never enters the command");
 }
 
@@ -121,6 +122,55 @@ fn hosts_use_retro_hosts_from_main_json_and_flag_differences() {
         serde_json::from_str(&ok(Command::new(bin()).args(["hosts", "--no-local", "--json", "one"]).env("PATH", &path).output().unwrap()))
             .unwrap();
     assert_eq!(json["hosts"][0]["pi"], "1.8.0");
+}
+
+fn hosts_local_with_settings(settings: &str, prepare: impl Fn(&Path, &Path)) -> (String, String) {
+    let home = tempfile::tempdir().unwrap();
+    let agent = home.path().join("agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    let checkout = home.path().join("work/pi-team");
+    std::fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "-q", "-b", "main"]);
+    write(&checkout, "a.txt", "a\n");
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-q", "-m", "Local checkout"]);
+    write(&checkout, "dirty.txt", "x\n");
+    prepare(home.path(), &agent);
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    std::fs::write(agent.join("settings.json"), settings).unwrap();
+    let bindir = tempfile::tempdir().unwrap();
+    script(bindir.path(), "pi", "echo 'pi 9.9.9'");
+    let path = format!("{}:/usr/bin:/bin:/opt/homebrew/bin", bindir.path().display());
+    let before = snapshot(&checkout);
+    let out = Command::new(bin())
+        .args(["hosts"])
+        .env("PATH", &path)
+        .env("HOME", home.path())
+        .env("PI_CODING_AGENT_DIR", &agent)
+        .output()
+        .unwrap();
+    let text = ok(out);
+    assert_eq!(snapshot(&checkout), before, "reading the checkout must not change it");
+    (text, head)
+}
+
+#[test]
+fn hosts_show_a_local_path_package_instead_of_not_installed() {
+    // Relative to the agent directory, as a plain string.
+    let (text, head) = hosts_local_with_settings("{\"packages\":[\"../work/pi-team\",\"npm:other\"]}", |_, _| {});
+    assert!(text.contains(&format!("{} (local path)", &head[..9])) && !text.contains("not installed"), "{text}");
+    assert!(text.contains("[local path ") && text.contains("work/pi-team") && text.contains("Local checkout"), "{text}");
+    // An object entry with a source key, and a path given with ~/.
+    let (text, head) = hosts_local_with_settings("{\"packages\":[{\"source\":\"~/work/pi-team\",\"extensions\":[\"x\"]}]}", |_, _| {});
+    assert!(text.contains(&format!("{} (local path)", &head[..9])), "{text}");
+    // A local path package that is not a git checkout is still not "not installed".
+    let (text, _) = hosts_local_with_settings("{\"packages\":[\"../plain/pi-team\"]}", |home, _| {
+        std::fs::create_dir_all(home.join("plain/pi-team")).unwrap();
+    });
+    assert!(text.contains("local path (no git commit)") && !text.contains("not installed"), "{text}");
+    // No pi-team entry at all stays "not installed".
+    let (text, _) = hosts_local_with_settings("{\"packages\":[\"npm:other\"]}", |_, _| {});
+    assert!(text.contains("not installed"), "{text}");
 }
 
 #[test]

@@ -63,6 +63,23 @@ fn configured_hosts(path: &std::path::Path) -> Result<Vec<String>, String> {
     }
 }
 
+/// When pi-team is not under the git install directory, settings.json may list it as a local path package.
+/// This finds that path in the host's own settings with `tr` and shell patterns (there is no JSON parser to
+/// rely on), then reads the checkout the way the install directory is read. Entries with a colon (git:, npm:,
+/// URLs) are skipped, `~/` and relative paths are resolved the way pi resolves them (against the agent
+/// directory), and a path with spaces is not found. Nothing from the settings is run, only used as a path
+/// given to `git -C`, with the programs a repository could configure switched off.
+const LOCAL_PATH_PROBE: &str = concat!(
+    "if [ ! -d \"$d\" ]; then set -f; for w in $(head -c 65536 \"$a/settings.json\" 2>/dev/null | tr \"[],{}\" \" \"); do ",
+    "case \"$w\" in *pi-team*) ;; *) continue;; esac; ",
+    "w=${w#?source?:}; w=${w#?}; w=${w%?}; ",
+    "case \"$w\" in *:*) continue;; \"~/\"*) w=\"$HOME/${w#??}\";; /*) ;; *) w=\"$a/$w\";; esac; ",
+    "if [ -d \"$w\" ]; then echo \"localpath=$w\"; ",
+    "echo \"localhead=$(git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null -c log.showSignature=false -C \"$w\" log -1 --format=%H%x20%cs%x20%s 2>/dev/null)\"; ",
+    "echo \"localdirty=$(git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null -C \"$w\" status --porcelain 2>/dev/null | wc -l)\"; ",
+    "break; fi; done; fi"
+);
+
 /// The script every host runs. It has no single quotes or backslashes, so the login shell (POSIX, fish
 /// or csh) passes it through `exec /bin/sh -c '...'` unchanged, and it only reads.
 pub fn script() -> String {
@@ -74,6 +91,7 @@ pub fn script() -> String {
         "echo \"hostname=$(hostname 2>/dev/null)\"",
         "if command -v pi >/dev/null 2>&1; then echo \"pi=$(pi --version 2>&1 </dev/null | tail -n 1)\"; else echo pi=missing; fi",
         "if [ -d \"$d\" ]; then echo \"head=$(git --no-optional-locks -C \"$d\" log -1 --format=%H%x20%cs%x20%s 2>/dev/null)\"; echo \"dirty=$(git --no-optional-locks -C \"$d\" status --porcelain 2>/dev/null | wc -l)\"; else echo head=missing; fi",
+        LOCAL_PATH_PROBE,
         "echo PI_TEAM_SETTINGS_BEGIN; head -c 65536 \"$a/settings.json\" 2>/dev/null; echo; echo PI_TEAM_SETTINGS_END",
     ]
     .join("; ")
@@ -90,6 +108,32 @@ pub struct Host {
     pub subject: String,
     pub dirty: String,
     pub sources: Vec<String>,
+    /// Where pi-team lives when settings.json names a local path package instead of the git install.
+    pub local_path: String,
+}
+
+impl Host {
+    /// The checkout, wherever it was found, with the commit and cleanliness read from it.
+    pub fn has_commit(&self) -> bool {
+        !self.commit.is_empty() && self.commit != "missing"
+    }
+}
+
+fn set_head(host: &mut Host, value: &str) {
+    let mut parts = value.splitn(3, ' ');
+    host.commit = parts.next().unwrap_or("").to_string();
+    host.date = parts.next().unwrap_or("").to_string();
+    host.subject = parts.next().unwrap_or("").to_string();
+}
+
+/// What the commit column says about a host.
+fn commit_cell(h: &Host) -> String {
+    match (h.has_commit(), h.local_path.is_empty()) {
+        (true, true) => short(&h.commit),
+        (true, false) => format!("{} (local path)", short(&h.commit)),
+        (false, false) => "local path (no git commit)".into(),
+        (false, true) => "not installed".into(),
+    }
 }
 
 pub fn parse_report(name: &str, stdout: &str) -> Host {
@@ -102,6 +146,7 @@ pub fn parse_report(name: &str, stdout: &str) -> Host {
     let body = &stdout[at + marker.len()..];
     let mut settings = String::new();
     let mut in_settings = false;
+    let (mut local_head, mut local_dirty) = (String::new(), String::new());
     for line in body.lines() {
         match line {
             "PI_TEAM_SETTINGS_BEGIN" => in_settings = true,
@@ -117,17 +162,20 @@ pub fn parse_report(name: &str, stdout: &str) -> Host {
                         "hostname" => host.hostname = value.to_string(),
                         "pi" => host.pi = value.to_string(),
                         "dirty" => host.dirty = value.to_string(),
-                        "head" => {
-                            let mut parts = value.splitn(3, ' ');
-                            host.commit = parts.next().unwrap_or("").to_string();
-                            host.date = parts.next().unwrap_or("").to_string();
-                            host.subject = parts.next().unwrap_or("").to_string();
-                        }
+                        "head" => set_head(&mut host, value),
+                        "localpath" => host.local_path = value.to_string(),
+                        "localhead" => local_head = value.to_string(),
+                        "localdirty" => local_dirty = value.to_string(),
                         _ => {}
                     }
                 }
             }
         }
+    }
+    // The git install wins; a local path package is read only when there is no install.
+    if !host.has_commit() && !host.local_path.is_empty() && !local_head.is_empty() {
+        set_head(&mut host, &local_head);
+        host.dirty = local_dirty;
     }
     host.sources = match serde_json::from_str::<Value>(&settings) {
         Ok(v) => v
@@ -244,7 +292,9 @@ pub fn run(argv: &[String]) -> Result<String, String> {
             "{}\n",
             json!({ "hosts": hosts.iter().map(|h| json!({
                 "name": h.name, "error": h.error, "hostname": h.hostname, "pi": h.pi, "piTeamCommit": h.commit, "commitDate": h.date,
-                "commitSubject": h.subject, "dirtyFiles": h.dirty, "packageSources": h.sources })).collect::<Vec<_>>(),
+                "commitSubject": h.subject, "dirtyFiles": h.dirty, "packageSources": h.sources,
+                "install": if h.local_path.is_empty() { if h.has_commit() { "git" } else { "none" } } else { "local-path" },
+                "localPath": h.local_path })).collect::<Vec<_>>(),
                 "differences": differences(&hosts) })
         ));
     }
@@ -262,7 +312,7 @@ pub fn run(argv: &[String]) -> Result<String, String> {
             None => rows.push(vec![
                 h.name.clone(),
                 h.pi.clone(),
-                if h.commit == "missing" || h.commit.is_empty() { "not installed".into() } else { short(&h.commit) },
+                commit_cell(h),
                 h.date.clone(),
                 h.dirty.clone(),
                 if h.sources.is_empty() { "none".into() } else { h.sources.join(", ") },
@@ -279,7 +329,8 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     }
     out.push('\n');
     for h in hosts.iter().filter(|h| h.error.is_none() && !h.subject.is_empty()) {
-        out.push_str(&format!("{}: {} — {}\n", h.name, short(&h.commit), h.subject));
+        let at = if h.local_path.is_empty() { String::new() } else { format!(" [local path {}]", h.local_path) };
+        out.push_str(&format!("{}: {} — {}{at}\n", h.name, short(&h.commit), h.subject));
     }
     let diffs = differences(&hosts);
     out.push('\n');
@@ -327,6 +378,18 @@ mod tests {
         );
         assert_eq!(h.sources, vec!["git:github.com/zerodice0/pi-team"]);
         assert!(parse_report("x", "nothing").error.is_some());
+    }
+
+    #[test]
+    fn a_local_path_package_supplies_the_commit_only_without_an_install() {
+        let local = "\nPI_TEAM_HOSTS_V1\npi=1.8.0\nhead=missing\nlocalpath=/w/pi-team\nlocalhead=abcdef1234567890 2026-12-02 From path\nlocaldirty=  3\nPI_TEAM_SETTINGS_BEGIN\n{\"packages\":[\"../../w/pi-team\"]}\nPI_TEAM_SETTINGS_END\n";
+        let h = parse_report("rogallyx", local);
+        assert_eq!((h.commit.as_str(), h.dirty.as_str(), h.local_path.as_str()), ("abcdef1234567890", "3", "/w/pi-team"));
+        assert_eq!(commit_cell(&h), "abcdef123 (local path)");
+        let no_git = parse_report("x", "\nPI_TEAM_HOSTS_V1\nhead=missing\nlocalpath=/w/pi-team\nlocalhead=\nlocaldirty=0\n");
+        assert_eq!(commit_cell(&no_git), "local path (no git commit)");
+        let none = parse_report("y", "\nPI_TEAM_HOSTS_V1\nhead=missing\n");
+        assert_eq!(commit_cell(&none), "not installed");
     }
 
     #[test]
