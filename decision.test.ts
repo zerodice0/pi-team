@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders } from 'node:http';
-import { createConnection } from 'node:net';
+import { createConnection, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { decideTool, decisionMessage, registerDecisionSession, type DecisionLink } from './decision.ts';
 import { checkedAnswers, copyVisual, preparePage, renderDecisionPage } from './decision-page.ts';
-import { decisionServer } from './decision-server.ts';
+import { decisionServer, ensureDecisionServer } from './decision-server.ts';
 import { createTailscaleRunner, type TailscaleRunner } from './decision-setup.ts';
 import { mainHerdrState } from './herdr-status.ts';
 import { teamCompletions } from './index.ts';
@@ -295,6 +296,16 @@ test('an embedded runtime without a Node CLI falls back to a server that does no
   `], { cwd: repo, env: { ...process.env, PATH: '' }, timeout: 5000 });
   assert.equal(stdout.trim(), '404');
   await assert.rejects(raw(port, '/'), { code: 'ECONNREFUSED' });
+});
+
+test('a process that holds the control port cannot pass as the decision server by echoing public settings', async t => {
+  const dir = temporary(t);
+  const squatter = createNetServer(socket => socket.end(createHash('sha256').update(JSON.stringify([['pi-team', 'decision'].join('-') + '-v2', realpathSync(dir), loopback, 47999])).digest('hex')));
+  squatter.listen({ host: loopback, port: decisionLockPort, exclusive: true });
+  try { await once(squatter, 'listening'); } catch (e) { return t.skip(String(e)); }
+  t.after(() => { squatter.close(); });
+  await assert.rejects(ensureDecisionServer(dir, { bind: loopback, port: 47999 }), /different configuration or data directory/);
+  assert.match(readFileSync(join(dir, 'control.key'), 'utf8'), /^"[a-f0-9]{32}"\n$/);
 });
 
 function session(dir: string, owner: Owner | undefined, config: () => unknown, ensureServer?: Parameters<typeof registerDecisionSession>[1]['ensureServer'], access?: {
