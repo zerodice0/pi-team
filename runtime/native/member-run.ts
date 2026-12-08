@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { processIdentity, readJson, writeAtomic, writeJson } from '../../registry.ts';
 import { RUN_DIR_ENV } from '../config.ts';
 import { takeControls } from './control.ts';
+import { liveSnapshot } from './live.ts';
 import type { RunSpec, RunState, RunStatus } from './store.ts';
 
 export const STALL_MS = 10 * 60_000;
@@ -20,6 +21,8 @@ export const CHECKPOINT = 'Your time limit is close. Finish the current step, sa
 const TICK_MS = 15_000;
 /** Heads steer and follow-up text, which arrives as a user message: it is the lead's instruction, not the user's words. */
 const LEAD_INSTRUCTION = '[Team lead instruction]';
+/** The same for text the user typed in the member view: it is the user's own instruction. */
+const USER_INSTRUCTION = '[User instruction]';
 
 interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number }
 type Entry = { type: string; timestamp?: string; message?: { role?: string; content?: unknown; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string } };
@@ -56,6 +59,7 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
   let ending: { state: RunState; error?: string } | undefined;
   let ctxRef: ExtensionContext | undefined;
   const open = new Map<string, OpenCall>();
+  const live = liveSnapshot(dir);
   let waited = 0;
   let checkpointed = false;
   let lastStep = 0;
@@ -71,7 +75,7 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
   };
   const applyControls = () => {
     for (const control of takeControls(join(dir, 'control'))) {
-      if (control.type === 'steer' || control.type === 'follow_up') pi.sendUserMessage(`${LEAD_INSTRUCTION}\n${control.message}`, { deliverAs: control.type === 'steer' ? 'steer' : 'followUp' });
+      if (control.type === 'steer' || control.type === 'follow_up') pi.sendUserMessage(`${control.from === 'user' ? USER_INSTRUCTION : LEAD_INSTRUCTION}\n${control.message}`, { deliverAs: control.type === 'steer' ? 'steer' : 'followUp' });
       else if (control.type === 'interrupt') end('paused');
       else { end('stopped'); ctxRef?.shutdown(); }
     }
@@ -113,15 +117,19 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
     timer = setInterval(tick, TICK_MS); timer.unref();
     applyControls();
   });
+  pi.on('message_update', e => live.message(e.message as Record<string, unknown>));
+  pi.on('message_end', () => live.messageEnd());
   pi.on('tool_execution_start', e => {
     const now = clock.now();
+    live.toolStart(e.toolCallId, e.toolName, e.args);
     open.set(e.toolCallId, { tool: e.toolName, startedAt: now, lastOutput: now });
     const newStep = now - lastStep >= 5000;
     if (newStep) lastStep = now;
     if (newStep || WAIT_TOOLS.has(e.toolName)) write({ ...(newStep ? { step: e.toolName } : {}), ...(WAIT_TOOLS.has(e.toolName) ? { waitingSince: waitingSince() } : {}) });
   });
-  pi.on('tool_execution_update', e => { const call = open.get(e.toolCallId); if (call) call.lastOutput = clock.now(); });
+  pi.on('tool_execution_update', e => { const call = open.get(e.toolCallId); if (call) call.lastOutput = clock.now(); live.toolUpdate(e.toolCallId, e.partialResult); });
   pi.on('tool_execution_end', e => {
+    live.toolEnd(e.toolCallId);
     const call = open.get(e.toolCallId);
     open.delete(e.toolCallId);
     if (call && WAIT_TOOLS.has(call.tool)) { waited += clock.now() - call.startedAt; write({ waitedMs: waited, waitingSince: waitingSince() }); }
@@ -137,7 +145,7 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
       sessionFile: ctx.sessionManager.getSessionFile(), maxRssKB: process.resourceUsage().maxRSS, ...(error ? { error } : {}) });
   });
   pi.on('session_shutdown', () => {
-    watcher?.close(); clearInterval(timer); clearInterval(poll);
+    watcher?.close(); clearInterval(timer); clearInterval(poll); live.close();
     // Killed or shut down before the run settled: record it, so the owner does not wait for it.
     if (status.state === 'running') write({ state: ending?.state ?? 'stopped', endedAt: clock.now(), maxRssKB: process.resourceUsage().maxRSS, ...(ending?.error ? { error: ending.error } : {}) });
   });

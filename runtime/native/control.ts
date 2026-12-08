@@ -8,7 +8,8 @@ import { names } from '../../registry.ts';
 import { controlDir } from './store.ts';
 
 export type Control =
-  | { type: 'steer' | 'follow_up'; message: string }
+  /** `from: 'user'` marks text the user typed in the member view; the member shows it as the user's, not the lead's. */
+  | { type: 'steer' | 'follow_up'; message: string; from?: 'user' }
   | { type: 'interrupt' }
   | { type: 'stop' };
 

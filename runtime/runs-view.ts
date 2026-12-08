@@ -14,21 +14,34 @@ export interface RunView {
   step?: string;
   /** A tool call that has shown no output since `since`; shown, never sent to the lead. */
   quiet?: { tool: string; since: number };
+  /** Set once the run has ended. */
+  endedAt?: number;
+  /** The pi session file of the run, as the member recorded it. */
+  sessionFile?: string;
+  /** Tokens and cost the run recorded when it settled; a live run has none yet. */
+  usage?: { input: number; output: number; cost: number };
+  error?: string;
+  cwd?: string;
 }
-type Spec = { role?: string; label?: string; createdAt?: number };
-type Status = { state?: string; pid?: number; identity?: string; at?: number; startedAt?: number; step?: string; attention?: { tool: string; since: number } };
+type Spec = { role?: string; label?: string; createdAt?: number; cwd?: string };
+type Status = { state?: string; pid?: number; identity?: string; at?: number; startedAt?: number; endedAt?: number; step?: string; sessionFile?: string; error?: string; usage?: RunView['usage']; attention?: { tool: string; since: number } };
 const LIVE = new Set(['starting', 'running']);
 const STARTING_GRACE_MS = 30_000;
 
 /** Runs of a team the lead has not received yet: live ones and finished ones whose result is still on its way. */
-export function openRuns(team: string, now = Date.now()): RunView[] {
+export const openRuns = (team: string, now = Date.now()): RunView[] => runViews(team, now, false);
+/** Every run of a team, the delivered ones too, oldest first. Reads one more small file per run than `openRuns`. */
+export const teamRuns = (team: string, now = Date.now()): RunView[] => runViews(team, now, true);
+/** One run of a team, read the same way as in `teamRuns`. */
+export const teamRun = (team: string, runId: string, now = Date.now()): RunView | undefined => runViews(team, now, true, runId)[0];
+function runViews(team: string, now: number, delivered: boolean, only?: string): RunView[] {
   const dir = join(teamDir(team), 'runs');
   const rows: RunView[] = [];
-  for (const runId of names(dir)) {
+  for (const runId of only ? [only] : names(dir)) {
     if (!RUN_ID_PATTERN.test(runId)) continue;
     try {
       const delivery = readJson<{ state?: string }>(join(dir, runId, 'delivery.json'))?.state;
-      if (delivery === 'delivered' || delivery === 'inline') continue;
+      if (!delivered && (delivery === 'delivered' || delivery === 'inline')) continue;
       const spec = readJson<Spec>(join(dir, runId, 'spec.json'));
       const status = readJson<Status>(join(dir, runId, 'status.json'));
       if (!spec?.role || !status?.state) continue;
@@ -36,7 +49,8 @@ export function openRuns(team: string, now = Date.now()): RunView[] {
       const live = LIVE.has(status.state) && alive;
       rows.push({ runId, role: spec.role, label: spec.label ?? '', state: LIVE.has(status.state) && !alive ? 'lost' : status.state, live,
         startedAt: status.startedAt ?? spec.createdAt, ...(live && status.step ? { step: status.step } : {}),
-        ...(live && status.attention ? { quiet: { tool: status.attention.tool, since: status.attention.since } } : {}) });
+        ...(live && status.attention ? { quiet: { tool: status.attention.tool, since: status.attention.since } } : {}),
+        ...(delivered ? { endedAt: status.endedAt, sessionFile: status.sessionFile, usage: status.usage, error: status.error, cwd: spec.cwd } : {}) });
     } catch { /* a run being written; the next refresh reads it */ }
   }
   return rows.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));

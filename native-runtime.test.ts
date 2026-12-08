@@ -13,6 +13,7 @@ import { resultNotice } from './fence.ts';
 import { launchDefinition } from './native-lead.ts';
 import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
+import { readLive } from './runtime/viewer-data.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
 import { endRun, killTiming, overdue, workedMs } from './runtime/native/terminate.ts';
 import { isLiveState, readDelivery, readStatus, runFile, runIds, type RunSpec } from './runtime/native/store.ts';
@@ -605,6 +606,20 @@ function memberSetup(spec: Partial<RunSpec> = {}) {
   const handle = memberRun(s.pi, dir, { now: () => now })!;
   return { id, runId, dir, s, handle, advance(ms: number) { now += ms; } };
 }
+
+test('a steer typed in the viewer reaches the member as the user\'s instruction, and it writes a live snapshot only while a message streams', async () => {
+  const m = memberSetup();
+  await m.s.emit('session_start');
+  writeFileSync(join(m.dir, 'control', '000000001-a.json'), JSON.stringify({ type: 'steer', message: 'use b', from: 'user' }));
+  writeFileSync(join(m.dir, 'control', '000000002-b.json'), JSON.stringify({ type: 'follow_up', message: 'then c' }));
+  m.handle.applyControls();
+  assert.deepEqual(m.s.user.map(u => u.text), ['[User instruction]\nuse b', '[Team lead instruction]\nthen c']);
+  await m.s.emit('message_update', { message: { role: 'assistant', timestamp: 1, content: [{ type: 'text', text: 'partial' }] } });
+  assert.equal((readLive(m.dir)?.message as any)?.content[0].text, 'partial');
+  await m.s.emit('message_end', { message: { role: 'assistant', content: [] } });
+  assert.equal(readLive(m.dir)?.message, undefined);
+  await m.s.emit('session_shutdown');
+});
 
 test('the member applies control files and records how the run ended', async () => {
   const m = memberSetup();

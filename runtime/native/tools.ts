@@ -6,6 +6,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import { Type } from 'typebox';
 import { clip } from '../../fence.ts';
+import { memberActions, setMemberActions, type MemberActions } from '../actions.ts';
 import { readText } from '../../registry.ts';
 import { sendControl } from './control.ts';
 import { resultMessage, type RunDelivery } from './delivery.ts';
@@ -61,6 +62,42 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     return { ...text(resultMessage(spec, status, readText(runFile(spec.team, spec.runId, 'result.md')) ?? '')), details: { ...details, state: status.state } };
   };
 
+  const steer = (run: string, message: string, type: 'steer' | 'follow_up', from?: 'user') => {
+    const r = own(run);
+    if (!isLiveState(r.status.state)) throw new Error(`Run ${r.runId} is ${r.status.state}; use member_resume.`);
+    sendControl(r.team, r.runId, { type, message, ...(from ? { from } : {}) });
+    return `Sent to ${r.runId}.`;
+  };
+  const stop = (run: string, mode: 'interrupt' | 'stop' = 'interrupt') => {
+    const r = own(run);
+    if (!isLiveState(r.status.state)) return `Run ${r.runId} is already ${r.status.state}.`;
+    sendControl(r.team, r.runId, { type: mode });
+    // A member that has not ended by itself after the grace gets SIGTERM, then SIGKILL (see terminate.ts).
+    // The check is of the process, not the run's state: a member that recorded `stopped` and then hung
+    // while shutting down still gets the signals, and an exited one gets none.
+    if (mode === 'stop') setTimeout(() => { void endRun(r.team, r.runId, { state: 'stopped' }).catch(() => {}); }, killTiming.termGraceMs).unref();
+    return `${mode === 'stop' ? 'Stopping' : 'Interrupting'} ${r.runId}.`;
+  };
+  const resume = async (run: string, message: string, ctx: ExtensionContext, signal: AbortSignal | undefined, background: boolean, timeoutMinutes?: number) => {
+    const old = own(run);
+    if (isLiveState(old.status.state)) throw new Error(`Run ${old.runId} is still ${old.status.state}; use member_steer.`);
+    const sessionFile = old.status.sessionFile ?? old.spec.sessionFile;
+    if (!sessionFile || !inFolder(sessionFile, sessionsDir(old.team))) throw new Error(`Run ${old.runId} has no session of this team to resume.`);
+    const prepared = deps.prepare(old.spec.role, ctx, old.spec.skills);
+    const { skipped } = prepared.definition;
+    const request = { ...prepared, skills: old.spec.skills?.filter(name => !skipped.includes(name)), task: message, label: old.spec.label, background, timeoutMs: minutes(timeoutMinutes),
+      ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
+    const result = await start(request, background, signal);
+    if (skipped.length) result.content[0].text = `Not installed any more, left out: ${skipped.join(', ')}.\n${result.content[0].text}`;
+    return result;
+  };
+  const actions: MemberActions = {
+    steer: (run, message, from) => steer(run, message, 'steer', from),
+    stop,
+    resume: async (run, message, ctx) => (await resume(run, message, ctx, undefined, true)).content[0].text,
+  };
+  setMemberActions(actions);
+  pi.on('session_shutdown', () => { if (memberActions() === actions) setMemberActions(undefined); });
   pi.registerTool({ name: 'member_run', label: 'Run member',
     description: 'Start a team member on a task. Returns the run id at once and delivers the result as a message later; background=false waits and returns the result. Call it several times in one turn to run members in parallel.',
     parameters: Type.Object({
@@ -78,42 +115,14 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
   pi.registerTool({ name: 'member_resume', label: 'Resume member',
     description: 'Continue an ended or paused run in its own session with a new message; it keeps what it read.',
     parameters: Type.Object({ run: Type.String(), message: Type.String(), background: Type.Optional(Type.Boolean()), timeoutMinutes: Type.Optional(Type.Number()) }),
-    async execute(_id, p, signal, _update, ctx) {
-      const old = own(p.run);
-      if (isLiveState(old.status.state)) throw new Error(`Run ${old.runId} is still ${old.status.state}; use member_steer.`);
-      const sessionFile = old.status.sessionFile ?? old.spec.sessionFile;
-      if (!sessionFile || !inFolder(sessionFile, sessionsDir(old.team))) throw new Error(`Run ${old.runId} has no session of this team to resume.`);
-      const background = p.background !== false;
-      const prepared = deps.prepare(old.spec.role, ctx, old.spec.skills);
-      const { skipped } = prepared.definition;
-      const request = { ...prepared, skills: old.spec.skills?.filter(name => !skipped.includes(name)), task: p.message, label: old.spec.label, background, timeoutMs: minutes(p.timeoutMinutes),
-        ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
-      const result = await start(request, background, signal);
-      if (skipped.length) result.content[0].text = `Not installed any more, left out: ${skipped.join(', ')}.\n${result.content[0].text}`;
-      return result;
-    } });
+    execute: (_id, p, signal, _update, ctx) => resume(p.run, p.message, ctx, signal, p.background !== false, p.timeoutMinutes) });
   pi.registerTool({ name: 'member_steer', label: 'Steer member', description: 'Add guidance to a running member.',
     parameters: Type.Object({ run: Type.String(), message: Type.String(), afterTurn: Type.Optional(Type.Boolean()) }),
-    async execute(_id, p) {
-      const r = own(p.run);
-      if (!isLiveState(r.status.state)) throw new Error(`Run ${r.runId} is ${r.status.state}; use member_resume.`);
-      sendControl(r.team, r.runId, { type: p.afterTurn ? 'follow_up' : 'steer', message: p.message });
-      return text(`Sent to ${r.runId}.`);
-    } });
+    async execute(_id, p) { return text(steer(p.run, p.message, p.afterTurn ? 'follow_up' : 'steer')); } });
   pi.registerTool({ name: 'member_stop', label: 'Stop member',
     description: 'interrupt (default) ends the current turn and leaves the run resumable; stop ends the run and its processes.',
     parameters: Type.Object({ run: Type.String(), mode: Type.Optional(Type.Union([Type.Literal('interrupt'), Type.Literal('stop')])) }),
-    async execute(_id, p) {
-      const r = own(p.run);
-      if (!isLiveState(r.status.state)) return text(`Run ${r.runId} is already ${r.status.state}.`);
-      const mode = p.mode ?? 'interrupt';
-      sendControl(r.team, r.runId, { type: mode });
-      // A member that has not ended by itself after the grace gets SIGTERM, then SIGKILL (see terminate.ts).
-      // The check is of the process, not the run's state: a member that recorded `stopped` and then hung
-      // while shutting down still gets the signals, and an exited one gets none.
-      if (mode === 'stop') setTimeout(() => { void endRun(r.team, r.runId, { state: 'stopped' }).catch(() => {}); }, killTiming.termGraceMs).unref();
-      return text(`${mode === 'stop' ? 'Stopping' : 'Interrupting'} ${r.runId}.`);
-    } });
+    async execute(_id, p) { return text(stop(p.run, p.mode)); } });
   pi.registerTool({ name: 'member_status', label: 'Member status', description: 'One line per run of this team, or one run in detail.',
     parameters: Type.Object({ run: Type.Optional(Type.String()) }),
     async execute(_id, p) {
