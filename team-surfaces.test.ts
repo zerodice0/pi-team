@@ -1102,8 +1102,8 @@ test('the widget shows the shared main state label and clears when main mode is 
   const ctx = {
     cwd, hasUI: true, sessionManager: { getSessionId: () => 'widget-owner' },
     ui: {
-      setWidget(_key: string, factory?: (tui: { requestRender(): void }) => { render(width: number): string[] }) {
-        render = factory?.({ requestRender() {} }).render;
+      setWidget(_key: string, factory?: (tui: { requestRender(): void; terminal: { columns: number; rows: number } }) => { render(width: number): string[] }) {
+        render = factory?.({ requestRender() {}, terminal: { columns: 120, rows: 50 } }).render;
       },
       notify: (message: string) => assert.fail(message),
     },

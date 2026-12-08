@@ -5,12 +5,11 @@ import { status, teamLabel } from './board.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
-import { activity, clip, decisionLines, divider, edge, fg, glyph, headline, live, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, roleSkillsLine, row, routesLine, shortTokens, spin, SPIN_MS, teamDetails, teamHeadingRight, teamTokens, type Info, type Line, type Segment } from './frame.ts';
+import { activity, clip, decisionLines, divider, edge, elapsedText, fg, glyph, headline, live, showsTest, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, roleSkillsLine, row, routesLine, shortTokens, spin, SPIN_MS, teamDetails, teamHeadingRight, teamTokens, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
 import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
-import { visibleProgress } from './progress.ts';
 
 // A non-capturing side panel, so the user can keep typing while teams work.
 // By default it sits below quota-panel.ts (top-right, about ten rows) and shares that
@@ -33,10 +32,7 @@ const KEY = 10;
 const MODEL = 17;
 type PanelPerson = Pick<Participant, 'key' | 'model' | 'level' | 'fallback' | 'tool' | 'path' | 'error' | 'task' | 'step' | 'stepSince' | 'progress' | 'quiet'> & { tokens?: number };
 const modelCell = (p: PanelPerson): Segment[] => [[clip(modelName(p.model, p.level), MODEL), p.fallback ? 'warn' : 'label']];
-const panelTest = (p: PanelPerson, state: string, now: number) => {
-  const progress = visibleProgress(p.progress, now);
-  return progress && (progress.finished || live.has(state));
-};
+const panelTest = showsTest;
 function memberLine(p: PanelPerson, state: string, seed = 0, now = Date.now()): Line {
   const [still, tone] = glyph[state] ?? ['?', 'label'];
   const mark = state === 'working' ? spin(seed, now) : still;
@@ -51,7 +47,7 @@ function memberLine(p: PanelPerson, state: string, seed = 0, now = Date.now()): 
 }
 function taskLine(p: PanelPerson, inner: number, now: number, test: boolean): Line | undefined {
   const seconds = test ? undefined : stepSeconds(p, now);
-  const elapsed = seconds === undefined ? undefined : `${seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ` : ''}${seconds >= 60 ? `${Math.floor(seconds / 60) % 60}m ` : ''}${seconds % 60}s`;
+  const elapsed = seconds === undefined ? undefined : elapsedText(seconds);
   const tokens = p.tokens ? `${shortTokens(p.tokens)} tok` : '';
   const facts = [elapsed, tokens].filter(Boolean).join(' · ');
   if (!p.task && !facts && !test) return undefined;
@@ -280,6 +276,8 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
     let ticks = 0;
     timer = setInterval(() => { if (++ticks % (REFRESH_MS / SPIN_MS) === 0) load(); else check(); }, SPIN_MS).unref();
   };
+  // Whether the panel is on screen at this terminal size, as pi-tui decides it for the overlay.
+  const shown = (columns: number, rows: number) => visible && !!options.visible?.(columns, rows);
   const hide = () => { visible = false; cancelFocus(); clearInterval(timer); timer = undefined; handle?.setHidden(true); rerender?.(); };
   const toggle = (ctx: ExtensionContext) => visible ? hide() : show(ctx);
   // ctrl+shift+t needs a terminal that reports modified keys; alt+t works everywhere.
@@ -289,6 +287,7 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   pi.on('session_shutdown', () => { clearInterval(timer); timer = undefined; visible = false; cancelFocus(); close?.(); });
   return {
     toggle,
+    shown,
     command(args: string, ctx: ExtensionContext) {
       if (!ctx.hasUI) throw new Error('The team panel requires interactive Pi.');
       if (args === 'on') show(ctx);
