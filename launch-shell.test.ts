@@ -1,7 +1,7 @@
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -21,7 +21,8 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { launchScriptPath, portableQuote, start } = await import('./lifecycle.ts');
+const { launchScriptPath, portableQuote, resumeCommand, start } = await import('./lifecycle.ts');
+const { teamDir } = await import('./registry.ts');
 
 // A stand-in for pi that records every argument it receives, one per record, NUL separated.
 const bin = join(temp, 'bin');
@@ -90,4 +91,26 @@ test('a team directory whose path holds quotes and backslashes still resolves to
     writeFileSync(join(odd, 'run.sh'), '#!/bin/sh\nprintf ok\n');
     assert.equal(execFileSync(shell, ['-c', `/bin/sh ${portableQuote(join(odd, 'run.sh'))}`], { encoding: 'utf8' }), 'ok', shell);
   }
+});
+
+test('a resume never rewrites the script that an earlier start handed to a shell, and old scripts are cleaned up', () => {
+  const output = start(repo(), { preset: 'mix', name: 'launch-race', goal: 'first goal' });
+  const startCommand = output.split('Launch the lead:\n')[1];
+  const startScript = launchScriptPath('launch-race');
+  const before = readFileSync(startScript, 'utf8');
+  assert.ok(before.includes('first goal'));
+  const resumed = resumeCommand('launch-race').command;
+  assert.notEqual(resumed, startCommand, 'a resume uses a script of its own');
+  assert.equal(readFileSync(startScript, 'utf8'), before, 'the start script is untouched');
+  assert.ok(resumed.includes(launchScriptPath('launch-race')));
+  // Scripts from long ago are removed by the next run; recent ones stay.
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(startScript, old, old);
+  writeFileSync(join(teamDir('launch-race'), 'launch.sh'), '#!/bin/sh\n');
+  utimesSync(join(teamDir('launch-race'), 'launch.sh'), old, old);
+  const third = resumeCommand('launch-race').command;
+  const scripts = readdirSync(teamDir('launch-race')).filter(name => /^launch.*\.sh$/.test(name));
+  assert.equal(scripts.length, 2, scripts.join(', '));
+  assert.ok(!existsSync(startScript) && !existsSync(join(teamDir('launch-race'), 'launch.sh')));
+  assert.ok(third.includes(launchScriptPath('launch-race')) && resumed !== third);
 });

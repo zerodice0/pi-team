@@ -1,4 +1,4 @@
-import { cpSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { cpSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { cachedUsage, size } from './disk.ts';
 import { dirname, basename, isAbsolute, join, relative, sep } from 'node:path';
@@ -7,7 +7,7 @@ import { generateAgents, imageDisabled, readPresets, repositorySkillAssignments,
 import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
 import { reportQualityGuide } from './quality.ts';
-import { appendLedger, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
+import { appendLedger, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, names, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
 
 export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string }
 interface HerdrCreated { workspace: { workspace_id: string }; root_pane: { pane_id: string }; worktree: { path: string } }
@@ -283,16 +283,30 @@ export function refreshLeadPrompt(team: Team, presets: Presets) {
 // Without PI_TEAM_ROLE=lead and PI_TEAM_ID, pi-team starts as an ordinary main session.
 // What reaches the user's shell is only `/bin/sh <script>`: the script, a file in the team directory,
 // holds the goal, paths and session file, and /bin/sh is the one that parses them.
-export const launchScriptPath = (id: string) => join(teamDir(id), 'launch.sh');
+// Every run gets a script of its own name, so a later resume cannot rewrite the file that a shell is just
+// about to read for an earlier start. Scripts left by earlier runs are removed once they are old enough
+// that no shell can still be about to read them.
+const launchScriptName = /^launch(?:-[0-9a-f]{12})?\.sh$/;
+const launchScriptKeepMs = 10 * 60_000;
+function launchScripts(id: string) {
+  return names(teamDir(id)).filter(name => launchScriptName.test(name)).flatMap(name => {
+    const path = join(teamDir(id), name);
+    try { return [{ path, at: statSync(path).mtimeMs }]; } catch { return []; }
+  }).sort((a, b) => b.at - a.at);
+}
+/** The script written by the latest run. */
+export const launchScriptPath = (id: string) => launchScripts(id)[0]?.path ?? join(teamDir(id), 'launch.sh');
 function leadCommand(team: Team, presets: Presets, tail: string[]) {
   const orchestrator = presets[team.preset].orchestrator;
   const extra = orchestrator.extensions?.flatMap(path => ['--extension', path]) ?? [];
   const skillArgs = leadSkillArgs(orchestrator.skills, team.worktree, repositorySkillAssignments(team.worktree, team.preset));
   const launch = ['env', `PI_TEAM_ID=${team.id}`, 'PI_TEAM_ROLE=lead', `PI_CACHE_RETENTION=${cacheRetention()}`, `PI_SUBAGENT_CACHE_RETENTION=${memberCacheRetention()}`, 'pi',
     '--append-system-prompt', leadPromptPath(team.id), ...skillArgs, ...extra, ...tail].map(quote).join(' ');
-  const path = launchScriptPath(team.id);
+  const path = join(teamDir(team.id), `launch-${randomBytes(6).toString('hex')}.sh`);
   const command = `/bin/sh ${portableQuote(path)}`;
   writeAtomic(path, `#!/bin/sh\ncd ${quote(team.worktree)} || exit 1\nexec ${launch}\n`);
+  const now = Date.now();
+  for (const old of launchScripts(team.id)) if (old.path !== path && now - old.at > launchScriptKeepMs) remove(old.path);
   return command;
 }
 // rename within a disk, copy and remove across disks (worktrees and ~/.pi can sit on different volumes).
