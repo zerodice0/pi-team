@@ -79,7 +79,7 @@ test('all built-in presets resolve video-editor with its core and model-invocabl
         assert.match(agent.systemPrompt, /Core skill video-edit-process:[\s\S]*# Video editing process/);
         assert.match(agent.systemPrompt, /## 8\. Check the final files before delivery\n[^#]+In newly written titles and descriptions only[^#]+Never use this check to rewrite transcripts, quotes, dialogue, captions, or timing\./);
         assert.ok(agent.tools.includes('bash') && agent.tools.includes('write'));
-        assert.deepEqual(agent.subagentOnlyExtensions, mode === 'main' ? [modelsEntry] : []);
+        assert.deepEqual(agent.memberExtensions, mode === 'main' ? [modelsEntry] : []);
       }
     }
   }

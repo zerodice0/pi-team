@@ -7,13 +7,15 @@ import { readText } from '../../registry.ts';
 import { sendControl } from './control.ts';
 import { resultMessage, type RunDelivery } from './delivery.ts';
 import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
-import { currentStatus, findRun, isLiveState, listRuns, runFile, type RunRecord } from './store.ts';
+import { currentStatus, findRun, isLiveState, listRuns, runFile, type RunRecord, type RunSpec } from './store.ts';
 
 export interface MemberToolDeps {
   team(): string;
   /** Everything but the task for a role; throws a model-readable error for a role it cannot run. */
   prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]): Omit<LaunchRequest, 'task' | 'label' | 'background' | 'timeoutMs' | 'ownerSession' | 'resume'>;
   delivery: RunDelivery;
+  /** Called once a member process exists (the team is working again). */
+  launched?(spec: RunSpec): void;
 }
 const text = (value: string) => ({ content: [{ type: 'text' as const, text: value }], details: {} });
 const minutes = (value?: number) => value && value > 0 ? Math.round(value * 60_000) : undefined;
@@ -22,7 +24,8 @@ export function statusLine(r: RunRecord, now = Date.now()) {
   const s = r.status;
   const since = isLiveState(s.state) ? s.startedAt ?? r.spec.createdAt : s.endedAt ?? s.at;
   const label = r.spec.label.length > 60 ? `${r.spec.label.slice(0, 59)}…` : r.spec.label;
-  return `${r.runId} ${r.spec.role} ${s.state}${s.step && isLiveState(s.state) ? ` (${s.step})` : ''} ${ago(since, now)} · ${label}`;
+  const quiet = isLiveState(s.state) && s.attention ? ` · ${s.attention.tool} quiet ${ago(s.attention.since, now)}` : '';
+  return `${r.runId} ${r.spec.role} ${s.state}${s.step && isLiveState(s.state) ? ` (${s.step})` : ''} ${ago(since, now)}${quiet} · ${label}`;
 }
 const STOP_GRACE_MS = 10_000;
 
@@ -36,17 +39,20 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     let spec;
     try { spec = launch(request); }
     catch (e) { if (e instanceof LaunchRefused) throw new Error(e.message); throw e; }
-    if (background) { deps.delivery.kick(); return text(`Started ${spec.role} run ${spec.runId}. Its result arrives as a message; do not poll for it.`); }
+    deps.launched?.(spec);
+    // The board reads these details to pair the call with its run and the result message.
+    const details = { runId: spec.runId, role: spec.role, label: spec.label, ...(spec.resumedFrom ? { resumedFrom: spec.resumedFrom } : {}) };
+    if (background) { deps.delivery.kick(); return { ...text(`Started ${spec.role} run ${spec.runId}. Its result arrives as a message; do not poll for it.`), details }; }
     deps.delivery.hold(spec.runId);
     const how = await deps.delivery.wait([spec.runId], 7 * 24 * 3_600_000, signal);
     if (how !== 'ended') {
       sendControl(spec.team, spec.runId, { type: 'stop' });
       deps.delivery.release(spec.runId);
-      return text(`Cancelled; run ${spec.runId} was asked to stop.`);
+      return { ...text(`Cancelled; run ${spec.runId} was asked to stop.`), details: { ...details, state: 'stopped' } };
     }
     const status = currentStatus(spec.team, spec.runId)!;
     deps.delivery.inline(spec);
-    return text(resultMessage(spec, status, readText(runFile(spec.team, spec.runId, 'result.md')) ?? ''));
+    return { ...text(resultMessage(spec, status, readText(runFile(spec.team, spec.runId, 'result.md')) ?? '')), details: { ...details, state: status.state } };
   };
 
   pi.registerTool({ name: 'member_run', label: 'Run member',

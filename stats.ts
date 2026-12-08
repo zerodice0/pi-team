@@ -12,7 +12,7 @@ import { inside, isRepoSkill } from './skills.ts';
 import { maxSkillSearches, skillHitLines, skillHitSummary, skillSearchFrom, usedSkills, wholeReads, type SkillSearchRecord } from './skill-hits.ts';
 import { notifyCheckpoint, readCheckpointLimits, type CheckpointLimits, type CheckpointNotice } from './checkpoint.ts';
 import { candidateRework, coordinatorQuality, hasQualityInput, qualityLines, qualityTaskId, reviewerFindings, type QualityInput, type RunQuality } from './quality.ts';
-import { ASK_TOOL, runSessionFile } from './runtime/index.ts';
+import { runSessionFile } from './runtime/index.ts';
 
 // One record per participant session: which skills it was offered, read, or ran scripts from, and
 // what the run cost. Records outlive their teams (teams are archived), so role and skill choices can be
@@ -535,8 +535,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
       });
     } catch { /* statistics never block the team */ }
   };
-  // Use the same child events that keep the member row live on the board. The parent's
-  // pi-subagents status projection has no cost or compactions and is only read for display.
+  // Use the same child events that keep the member row live on the board.
   const checkpoint = () => {
     const p = row();
     if (!stat || !limits || p?.state !== 'working') return;
@@ -622,8 +621,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     const artifacts = realLocation(join(team.worktree, 'artifacts'));
     const written = ['write', 'edit', 'codex_generate_image'].includes(e.toolName) && typeof path === 'string' ? realLocation(resolve(ctx.cwd, path)) : undefined;
     const artifact = written !== undefined && (inside(artifacts, written) || e.toolName === 'codex_generate_image' && written === artifacts);
-    const report = (e.toolName === ASK_TOOL && e.input.reason === 'progress_update') ||
-      (e.toolName === 'team_send' && (e.input.to === 'lead' || e.input.to === `lead@${team.id}`) &&
+    const report = (e.toolName === 'team_send' && (e.input.to === 'lead' || e.input.to === `lead@${team.id}`) &&
         e.content.some(c => c.type === 'text' && /"state":"sent"/.test(c.text)));
     if (artifact || report) stat.lastOutputAt = Date.now();
   });

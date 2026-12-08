@@ -184,7 +184,7 @@ test('the first screen lists every item with its current value and closes withou
   await s.run();
   assert.deepEqual(s.fake.seen[0].options, [
     '기본 preset: alpha',
-    '캐시 보존: 메인 세션 long, 서브에이전트 지정 안 함 (cacheRetention이 있어 short)',
+    '캐시 보존: 메인 세션 long, 구성원 지정 안 함 (cacheRetention이 있어 short)',
     '회고 호스트: box, me@other',
     '장기 실행 알림: 비용 $3, 압축 2회',
     '결정 페이지: 127.0.0.1:47831',
@@ -216,22 +216,22 @@ test('default preset: pick one, return to the list, clear it, or go back', async
   assert.equal(s.fake.left(), 0);
 });
 
-test('cache retention sets main and subagent values separately and can unset them', async () => {
+test('cache retention sets main and member values separately and can unset them', async () => {
   const s = setup({ keep: true }, [
     ['select', '캐시 보존'], ['select', '메인 세션'], ['select', 'long'],
-    ['select', '서브에이전트'], ['select', 'none'],
+    ['select', '구성원'], ['select', 'none'],
     ['select', '← 뒤로'],
     ['select', '캐시 보존'], ['select', '메인 세션'], ['select', '지정 안 함'],
-    ['select', '서브에이전트'], ['select', '← 뒤로'],
+    ['select', '구성원'], ['select', '← 뒤로'],
     ['select', '← 뒤로'],
     ['select', '닫기'],
   ]);
   await s.run();
   assert.deepEqual(s.fake.seen[2].options, ['long', 'short', 'none', '지정 안 함', '← 뒤로']);
   assert.equal(s.fake.seen[3].options?.[0], '메인 세션: long');
-  assert.deepEqual(s.config(), { keep: true, subagentCacheRetention: 'none' });
+  assert.deepEqual(s.config(), { keep: true, memberCacheRetention: 'none' });
   assert.match(s.fake.notices[0].text, /메인 세션 캐시 보존을 long.*새로 시작하는 세션부터 적용.*PI_CACHE_RETENTION/);
-  assert.match(s.fake.notices[1].text, /PI_SUBAGENT_CACHE_RETENTION/);
+  assert.match(s.fake.notices[1].text, /PI_TEAM_MEMBER_CACHE_RETENTION/);
   assert.equal(s.fake.left(), 0);
 });
 
@@ -306,24 +306,24 @@ test('save messages say when each setting takes effect', async () => {
   assert.match(s.fake.notices[1].text, /새로 시작하거나 재개할 때 읽으므로.*이미 실행 중인 세션은 이전 값/);
 });
 
-test('cache retention shows the subagent value that cacheRetention implies', async () => {
+test('cache retention shows the member value that cacheRetention implies', async () => {
   const s = setup({ cacheRetention: 'long' }, [
-    ['select', '캐시 보존'], ['select', '서브에이전트'], ['select', '지정 안 함'], ['select', '← 뒤로'],
-    ['select', '캐시 보존'], ['select', '서브에이전트'], ['select', 'none'], ['select', '← 뒤로'],
+    ['select', '캐시 보존'], ['select', '구성원'], ['select', '지정 안 함'], ['select', '← 뒤로'],
+    ['select', '캐시 보존'], ['select', '구성원'], ['select', 'none'], ['select', '← 뒤로'],
     ['select', '캐시 보존'], ['select', '메인 세션'], ['select', '지정 안 함'], ['select', '← 뒤로'],
     ['select', '닫기'],
   ]);
   await s.run();
-  const implied = '서브에이전트: 지정 안 함 (cacheRetention이 있어 short)';
+  const implied = '구성원: 지정 안 함 (cacheRetention이 있어 short)';
   assert.equal(s.fake.seen[0].options![1], `캐시 보존: 메인 세션 long, ${implied.replace(': ', ' ')}`);
   assert.equal(s.fake.seen[1].options![1], implied);
   assert.match(s.fake.seen[2].title, /현재: 지정 안 함 \(cacheRetention이 있어 short\)/);
-  assert.match(s.fake.notices[0].text, /cacheRetention이 있어 서브에이전트는 short를 씁니다/);
-  // An explicit subagent value needs no such note, and without cacheRetention the value is plainly unset.
+  assert.match(s.fake.notices[0].text, /cacheRetention이 있어 구성원은 short를 씁니다/);
+  // An explicit member value needs no such note, and without cacheRetention the value is plainly unset.
   assert.doesNotMatch(s.fake.notices[1].text, /short를 씁니다/);
   assert.doesNotMatch(s.fake.notices[2].text, /short를 씁니다/);
-  assert.equal(s.fake.seen.at(-1)!.options![1], '캐시 보존: 메인 세션 지정 안 함, 서브에이전트 none');
-  assert.deepEqual(s.config(), { subagentCacheRetention: 'none' });
+  assert.equal(s.fake.seen.at(-1)!.options![1], '캐시 보존: 메인 세션 지정 안 함, 구성원 none');
+  assert.deepEqual(s.config(), { memberCacheRetention: 'none' });
   assert.equal(s.fake.left(), 0);
 });
 

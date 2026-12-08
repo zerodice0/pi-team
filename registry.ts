@@ -120,10 +120,14 @@ export function checkIcon(icon: unknown, where: string) {
 }
 export interface Participant {
   key: string; role: string; pid: number; sessionId: string; sessionFile?: string; at: number;
+  /** The run a member process was started for. */
+  runId?: string;
   startedAt?: number; processIdentity?: string; waitSince?: number;
   task?: string; step?: string; stepSince?: number; progress?: TestProgress;
   state: 'idle' | 'working' | 'waiting' | 'done' | 'failed' | 'stopped';
   model?: string; level?: string; fallback?: boolean; tool?: string; path?: string; tokens: number; sideEffects: boolean;
+  /** Display only: a tool of this member's run that has shown no output since then (from the run status). */
+  quiet?: { tool: string; since: number };
   // When the router last chose a model for this participant.
   routedAt?: number;
   result?: string; error?: string; diff?: string; changedPaths?: string[];
@@ -133,8 +137,7 @@ export function stepSeconds(p: Pick<Participant, 'step' | 'stepSince' | 'progres
   if (progress) return Math.max(0, Math.floor((progress.finished?.durationMs ?? now - progress.startedAt) / 1000));
   return p.step && p.stepSince !== undefined ? Math.max(0, Math.floor((now - p.stepSince) / 1000)) : undefined;
 }
-export interface FleetEntry { key: string; agent: string; model?: string; startedAt?: number; tokens?: { total?: number } }
-export interface Snapshot { at: number; members: Participant[]; fleet: FleetEntry[] }
+export interface Snapshot { at: number; members: Participant[] }
 export interface CheckpointMail { sessionId: string; level: number; cost: number; turns: number; compactions: number; lastOutputAt?: number }
 export interface LedgerEntry {
   event: 'sent' | 'delivered' | 'replied' | 'closed' | 'undelivered' | 'fallback' | 'route';
@@ -172,7 +175,7 @@ export function writeJson(path: string, value: unknown, createParent = true) { w
 // The host's main-session settings: the main-mode preset new sessions start in, which is also the
 // preset a team start uses when none is named, and cache retention (see cache.ts).
 export const mainConfigPath = join(root, 'main.json');
-export interface MainConfig { preset?: string; cacheRetention?: string; subagentCacheRetention?: string; retroHosts?: string[] }
+export interface MainConfig { preset?: string; cacheRetention?: string; memberCacheRetention?: string; subagentCacheRetention?: string; retroHosts?: string[] }
 export const hostPreset = () => readJson<MainConfig>(mainConfigPath)?.preset || undefined;
 export type MainConfigObject = Record<string, unknown>;
 const notObject = () => new Error('Invalid Pi teams/main.json configuration.');

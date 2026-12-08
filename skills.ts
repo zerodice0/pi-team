@@ -4,7 +4,6 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exists } from './registry.ts';
-import { nativeRuntime, RUNTIME_SKILL } from './runtime/index.ts';
 
 // Members find these skills through the role agent's private skillPath. The outer folder is not
 // named skills/, so pi does not discover them as package skills in main or lead sessions.
@@ -129,10 +128,9 @@ export const inside = (root: string, path: string) => { const rel = relative(roo
 // The lead coordinates; it does not need the whole skill catalogue in every request (79 skills were
 // about 45k characters of system prompt on each turn). Give it these skills, or the orchestrator's
 // own `skills` list, plus any skills the repository itself ships. `skills: ["*"]` keeps them all.
-export const leadSkills = ['fluent-korean', 'herdr-agent-messenger', RUNTIME_SKILL];
+export const leadSkills = ['fluent-korean', 'herdr-agent-messenger'];
 export function leadSkillArgs(wanted: string[] | undefined, worktree: string, assignments?: SkillAssignments) {
-  // The native runtime's member_* tools are explained in the lead prompt; the pi-subagents skill would only cost tokens.
-  const names = wanted ?? (nativeRuntime() ? leadSkills.filter(name => name !== RUNTIME_SKILL) : leadSkills);
+  const names = wanted ?? leadSkills;
   const all = names.includes('*');
   const repo = assignments && repoSkills(worktree);
   const scoped = repo && repoSkillsForRole(repo, assignments, 'orchestrator');

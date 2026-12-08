@@ -1,5 +1,5 @@
 import { commandStart, shellStatements, shellWords } from './shell.ts';
-import { ARTIFACT_FILE, RUN_FOLDER } from './runtime/index.ts';
+import { memberResultPath, RUN_FOLDER } from './runtime/index.ts';
 
 const gitCoordination = new Set(['commit', 'add', 'merge', 'rebase', 'cherry-pick', 'push', 'tag', 'stash', 'worktree']);
 const gitValueOptions = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
@@ -8,9 +8,7 @@ export type Coordination = 'reports' | 'ham' | 'git' | 'team' | 'mixed';
 export type LeadBash = Coordination | 'watch' | 'acceptance' | 'build' | 'test' | 'skill' | 'mixed-work' | 'mixed-activity';
 export const leadTeamPath = (path: string) =>
   /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,32}\/(?:lead|team|members)\.json$/.test(path) && !/(?:^|\/)\.\.(?:\/|$)/.test(path);
-export const memberReportPath = (path: string) =>
-  ARTIFACT_FILE.test(path) &&
-  /(?:^|[_/])output\.md$/.test(path);
+export const memberReportPath = memberResultPath;
 function simpleActivity(words: string[]): Coordination | 'git-check' | 'skill' | undefined {
   const [program, ...args] = words;
   const name = program?.split('/').pop();
@@ -153,7 +151,7 @@ function memberWatchPath(path: string) {
   if (!parts.length || parts.some(p => p === '..' || /[$\\{}'"`\[\]]/.test(p))) return false;
   const file = parts.at(-1)!;
   return /^(?:notes[^/]*\.md|[^/]*\.log)$/i.test(file) ||
-    RUN_FOLDER.test(parts.join('/'));
+    parts.slice(0, -1).includes('artifacts') || file === 'artifacts' || RUN_FOLDER.test(parts.join('/'));
 }
 
 const fileFlags: Record<string, RegExp> = {

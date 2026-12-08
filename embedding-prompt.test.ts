@@ -85,11 +85,6 @@ test('a team lead does not ask', async () => {
   const worktree = join(temp, 'lead-worktree');
   mkdirSync(worktree);
   process.chdir(worktree);
-  // The lead loads pi-subagents' required-child API from the agent directory; a stub stands in for it.
-  const stub = join(temp, 'agent', 'npm', 'node_modules', 'pi-subagents');
-  mkdirSync(stub, { recursive: true });
-  writeFileSync(join(stub, 'package.json'), JSON.stringify({ name: 'pi-subagents', type: 'module', exports: { './required-child-extensions': './required.js' } }));
-  writeFileSync(join(stub, 'required.js'), 'export function registerRequiredChildExtensions() { return { dispose() {} }; }\n');
   writeTeam({ id: 'lead-1', preset: 'mix', repo: worktree, worktree, branch: 'pi-team/lead-1', base: 'HEAD', baseCommit: '', goal: 'x', createdAt: Date.now() });
   let lead: Awaited<ReturnType<typeof startSession>> | undefined;
   try { lead = await startSession({ lead: 'lead-1' }); }

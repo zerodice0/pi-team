@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { compact, getPackageDir, type CompactionSettings, type ExtensionAPI, type ExtensionContext, type SessionEntry, type TurnEndEvent } from "@earendil-works/pi-coding-agent";
 
 const COMPACT_TIMEOUT_MS = Number(process.env.PI_AUTO_HANDOFF_TIMEOUT_MS ?? 180_000);
-export const AUTO_INSTRUCTIONS = "Keep the original goal, user instructions and decisions, verified state, remaining work and exact next step, completed subagent results, worktree, branch, commits and artifact paths. Omit secrets and verbose tool output.";
+export const AUTO_INSTRUCTIONS = "Keep the original goal, user instructions and decisions, verified state, remaining work and exact next step, finished member results, worktree, branch, commits and artifact paths. Omit secrets and verbose tool output.";
 
 type Prepare = (entries: SessionEntry[], settings: CompactionSettings) => Parameters<typeof compact>[0] | undefined;
 // prepareCompaction is not exported; load it from the running pi so the cut follows pi's own rules.

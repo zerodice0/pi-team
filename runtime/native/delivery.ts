@@ -1,14 +1,16 @@
 // The owner side of native runs: one watcher per lead or main session, active only while that team has
 // live runs. When a run ends, its result goes into the session that leads the team at that moment and
 // counts as delivered only once the entry is in the session. Size limits keep the messages under what
-// pi-subagents sent (design 5.17): result ≤ 2,700 characters, attention notice ≤ 300.
+// pi-subagents sent (design 5.17): result ≤ 2,700 characters.
+// A run whose tool shows no output for a while is not reported here: such notices cost the lead a turn
+// over its whole context, and the lead nearly always chose to wait. member_status, the panel and the
+// board show it from the run status instead.
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { watch } from 'node:fs';
 import { exists, mkdir, readText, writeJson } from '../../registry.ts';
 import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunStatus } from './store.ts';
 
 export const RESULT_TYPE = 'pi-team-run-result';
-export const ATTENTION_TYPE = 'pi-team-run-attention';
 export const REANNOUNCE_TYPE = 'pi-team-run-reannounce';
 export const RESULT_TEXT_MAX = 2500;
 const POLL_MS = 3000;
@@ -21,10 +23,6 @@ export function resultMessage(spec: Pick<RunSpec, 'team' | 'runId' | 'role' | 'l
   const head = `Member ${spec.role} ${status.state}: ${oneLine(spec.label, 80)}`;
   const meta = `Run ${spec.runId} · ${status.state}${status.error ? ` · ${oneLine(status.error, 60)}` : ''} · ${cut ? 'full result' : 'result'}: ${path}`;
   return `${head}\n\n${cut ? `${body.slice(0, RESULT_TEXT_MAX)}\n[cut]` : body}\n\n${meta}`;
-}
-export function attentionMessage(spec: Pick<RunSpec, 'runId' | 'role'>, attention: NonNullable<RunStatus['attention']>, now = Date.now()) {
-  const minutes = Math.max(1, Math.round((now - attention.since) / 60_000));
-  return oneLine(`Member ${spec.role} (${spec.runId}): ${attention.tool} has shown no output for ${minutes} min. It may be a server or watch command that never returns. Check it, then member_steer or member_stop.`, 300);
 }
 
 export interface Owner {
@@ -79,16 +77,7 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
       const spec = readSpec(team, runId);
       const status = spec && currentStatus(team, runId);
       if (!spec || !status) continue;
-      if (isLiveState(status.state)) {
-        pending = true;
-        const attention = status.attention;
-        if (mine && attention && !delivery?.attentionCallIds?.includes(attention.callId)) {
-          pi.sendMessage({ customType: ATTENTION_TYPE, content: attentionMessage(spec, attention), display: true, details: { runId, callId: attention.callId } },
-            { deliverAs: 'followUp', triggerTurn: true });
-          writeDelivery(spec, { attentionCallIds: [...delivery?.attentionCallIds ?? [], attention.callId] });
-        }
-        continue;
-      }
+      if (isLiveState(status.state)) { pending = true; continue; }
       if (!finalStates.has(status.state) || foreground.has(runId)) continue;
       if (delivery?.state === 'queued' && delivery.sessionId === sessionId()) {
         if (inSession.has(runId)) writeDelivery(spec, { state: 'delivered' });

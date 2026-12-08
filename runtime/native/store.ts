@@ -24,7 +24,7 @@ export interface RunSpec {
 export interface RunStatus {
   v: 1; state: RunState; pid?: number; identity?: string; at: number; startedAt?: number; endedAt?: number;
   sessionFile?: string; step?: string; error?: string;
-  /** A tool call that has shown no output for a while; delivered once to the lead as a notice. */
+  /** A tool call that has shown no output for a while; shown by member_status, the panel and the board. */
   attention?: { tool: string; since: number; callId: string };
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number };
   /** Peak resident memory of the member process in KB, recorded when it ends. */
@@ -32,7 +32,7 @@ export interface RunStatus {
   /** Mail to this member still waiting when it exited, recorded as undelivered by the mailbox. */
   unreadMail?: number;
 }
-export interface Delivery { v: 1; state?: 'queued' | 'delivered' | 'inline'; sessionId?: string; at: number; attentionCallIds?: string[] }
+export interface Delivery { v: 1; state?: 'queued' | 'delivered' | 'inline'; sessionId?: string; at: number }
 
 export const runsDir = (team: string) => join(teamDir(team), 'runs');
 export const runDir = (team: string, runId: string) => join(runsDir(team), runId);

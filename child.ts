@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { join, resolve } from 'node:path';
 import { lstatSync, realpathSync } from 'node:fs';
-import { registerMailbox, sendProgressUpdate } from './mailbox.ts';
+import { registerMailbox } from './mailbox.ts';
 import { participant } from './participant.ts';
 import { imageDisabled, readPresets, registerModels, reportFilesRequired, type Presets } from './presets.ts';
 import { getTeam, root, writeJson, type Team } from './registry.ts';
@@ -10,16 +10,16 @@ import { trackRun } from './stats.ts';
 import { memberCompaction } from './compact.ts';
 import { skillGate } from './skill-gate.ts';
 import { setupHostOnly } from './main-setup.ts';
-import { ASK_TOOL, loadNativeRuntime, RUN_DIR_ENV } from './runtime/index.ts';
+import { loadNativeRuntime, RUN_DIR_ENV } from './runtime/index.ts';
 
 export default async function child(pi: ExtensionAPI) {
   const id = process.env.PI_TEAM_ID;
   const team = id && getTeam(id);
-  if (!team || team.kind === 'main') throw new Error('The required pi-team child extension has no registered worktree team.');
+  if (!team || team.kind === 'main') throw new Error('The pi-team member extension has no registered worktree team.');
   teamMember(pi, team, readPresets(team.worktree, team.id));
   await nativeRun(pi);
 }
-// A member the native runtime started reports to its run folder; pi-subagents members never load this.
+// A member reports to the run folder it was started for.
 export async function nativeRun(pi: ExtensionAPI) {
   if (process.env[RUN_DIR_ENV]) (await loadNativeRuntime()).memberRun(pi);
 }
@@ -44,19 +44,6 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
     { checkpoints: true, role: role => presets[team.preset]?.[role] });
   registerModels(pi, presets, state.routed, { skipOrchestrator: main });
   registerMailbox(pi, state.owner, state.update);
-  // Native progress only reaches the subagents widget. The child's regular Pi tool event also
-  // carries the successful call and its full input, so relay it through the normal team mailbox.
-  pi.on('tool_result', e => {
-    if (e.toolName !== ASK_TOOL || e.isError || e.input.reason !== 'progress_update' || typeof e.input.message !== 'string') return;
-    const owner = state.owner();
-    if (!owner) return;
-    try {
-      sendProgressUpdate(owner, e.input.message);
-      return { content: [...e.content, { type: 'text', text: 'Also queued for the lead without starting a turn.' }] };
-    } catch (error) {
-      return { content: [...e.content, { type: 'text', text: `Not sent as team mail: ${error instanceof Error ? error.message : String(error)} Use team_send if the lead needs to act.` }] };
-    }
-  });
   memberCompaction(pi);
   skillGate(pi);
   pi.registerCommand('team', { description: 'Open the team board', async handler(args, ctx) {

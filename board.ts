@@ -3,15 +3,15 @@ import { Editor, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent }
 import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
-import { activity, BG, BG_OFF, clip, decisionLines, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, teamDetails, teamHeadingRight, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
+import { activity, BG, BG_OFF, clip, decisionLines, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, shortTokens, teamDetails, teamHeadingRight, teamTokens, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, takeLedgerWarnings, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
+import { openRuns } from './runtime/index.ts';
 import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
 import { mainLeadLive } from './main-team.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
-import { subagentFeed } from './runtime/index.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 import { pendingDecisionLink } from './decision.ts';
 
@@ -41,24 +41,22 @@ export function status(t: Team) {
     state: live.has(m.state) && !isLive(m) ? 'stopped' : m.state }));
   const events = ledger(t.id);
   const sent = events.filter(e => e.event === 'sent');
-  const prefix = `pi-team.${t.preset}-`;
-  const pending = [];
-  const matched = new Set<string>();
-  for (const entry of snapshot?.fleet ?? []) {
-    if (!entry.agent.startsWith(prefix) || Date.now() - snapshot!.at >= 10_000) continue;
-    const role = entry.agent.slice(prefix.length).replace(`.team-${t.id}`, '');
-    const registered = rows.filter(m => m.role === role && !matched.has(m.key))
-      .sort((a, b) => Math.abs((a.startedAt ?? 0) - (entry.startedAt ?? 0)) - Math.abs((b.startedAt ?? 0) - (entry.startedAt ?? 0)))[0];
-    if (registered && Math.abs((registered.startedAt ?? 0) - (entry.startedAt ?? 0)) <= 30_000) matched.add(registered.key);
-    else pending.push({ role, ...entry });
+  // Runs the lead has not received yet: one still starting has no member row; a finished one waits for delivery.
+  const runs = openRuns(t.id);
+  const byRun = new Map(rows.flatMap(m => m.runId ? [[m.runId, m] as const] : []));
+  for (const r of runs) {
+    const m = byRun.get(r.runId);
+    if (m && r.quiet) m.quiet = r.quiet;
   }
+  const pending = runs.filter(r => r.live && !byRun.has(r.runId));
+  const undelivered = runs.filter(r => !r.live);
   const leadPhase = leadState(lead, t.createdAt);
   const state = lead?.state === 'done' && isLive(lead) && (pending.length || rows.some(p => live.has(p.state))) ? 'working' : leadPhase;
   // A stopped lead may miss its last write under contention although its Pi process stays open.
   const mainOnline = t.kind === 'main' && leadPhase !== 'stale' && mainLeadLive(lead, t.session);
   const mainOwner = t.mainOwner ?? t.session;
   const decision = t.kind === 'main' ? (mainOwner ? pendingDecisionLink(`main:${mainOwner}`) : undefined) : pendingDecisionLink(`lead:${t.id}`);
-  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, decision };
+  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, undelivered, decision };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;
 const home = process.env.HOME ?? '';
@@ -78,7 +76,7 @@ function mainMessages(history: MainExchange[], inner: number, lead: string): Lin
     .slice(0, 4).map((s): Line => ({ left: [[indent], [s, 'label']] }));
   for (const r of history) {
     if (lines.length) lines.push(blank);
-    const role = oneLine(r.agent.slice('pi-team.'.length));
+    const role = oneLine(r.agent);
     lines.push({ left: [['  '], [`${lead} → ${role}`, 'name', true], ['  '], [oneLine(r.label), 'name']], right: [['brief', 'label'], [`  ${clock(r.at)}`, 'label']] },
       ...body(r.task ?? 'No brief recorded.', '    '));
     if (r.outcome) {
@@ -103,7 +101,7 @@ function card(d: Info, selected: boolean, inner: number, thisSession: boolean): 
     ...decisionLines(d.decision, inner - 2).map(line => ({ left: [rail, ...line.left] })),
     ...details.map(text => ({ left: [rail, ['  '], [text, selected ? 'name' : 'label']] as Segment[] })),
     { left: [rail, ['  '], [teamIds(t), 'label']] },
-    { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), count(d.sent.length, 'message'), diff].filter(Boolean).join(' · '), 'label']] },
+    { left: [rail, ['  '], [[count(d.rows.length + d.pending.length, 'member'), count(d.sent.length, 'message'), `${shortTokens(teamTokens(d))} tokens`, diff].filter(Boolean).join(' · '), 'label']] },
     { left: [rail, ['  '], [[tilde(t.worktree), !main && t.branch].filter(Boolean).join(' · '), 'label']] },
     ...disk(d, rail),
   ];
@@ -131,8 +129,15 @@ function roster(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): 
   const people: Row[] = [
     ...(d.lead ? [{ role: 'lead', key: 'lead', model: modelName(d.lead.model, d.lead.level), fallback: d.lead.fallback, state: d.state, now: activity(d.lead, d.state), mail: mail('lead'), tokens: d.lead.tokens.toLocaleString('en-US') }] : []),
     ...d.rows.map(p => ({ role: p.role, key: p.key, model: modelName(p.model, p.level), fallback: p.fallback, state: p.state, now: activity(p, p.state), mail: mail(p.key), tokens: p.tokens.toLocaleString('en-US') })),
-    ...d.pending.map(p => ({ role: p.role, key: p.key, model: modelName(p.model), state: 'starting', now: 'starting', mail: '0/0', tokens: (p.tokens?.total ?? 0).toLocaleString('en-US') })),
+    ...d.pending.map(r => ({ role: r.role, key: r.runId, model: '', state: 'starting', now: r.label || 'starting', mail: '0/0', tokens: '—' })),
   ];
+  // A finished run whose result has not reached the lead yet; its member row may already say done.
+  for (const r of d.undelivered) {
+    const member = d.rows.find(p => p.runId === r.runId);
+    const row = member && people.find(x => x.key === member.key);
+    if (row) row.now = 'result not delivered yet';
+    else people.push({ role: r.role, key: r.runId, model: '', state: r.state, now: 'result not delivered yet', mail: '0/0', tokens: '—' });
+  }
   // "Now" repeats the state word when a member is not in a tool; show a dash instead.
   for (const r of people) if (r.now === r.state || (r.state === 'idle' && r.now === 'idle')) r.now = '—';
   const widest = (pick: (r: Row) => string, head: string, cap: number) => Math.min(cap, Math.max(head.length, ...people.map(r => visibleWidth(pick(r)))));
@@ -414,7 +419,6 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
   const refresh = () => {
     if (!ctx?.hasUI) return;
     const mainPreset = options.mainPreset?.();
-    if (mainPreset) feed.start(); else feed.stop();
     const viewer = { session: ctx.sessionManager.getSessionId(), team: options.team };
     const active = displayTeams(ctx.cwd, viewer).here.map(status);
     const ownTest = options.test?.();
@@ -461,7 +465,7 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       else rerender();
     }
     before = next;
-    // A foreground member may register before pi-subagents emits anything the widget can refresh on.
+    // A member may register between refreshes, so poll while anything in the teams is live.
     const polling = !!mainPreset || teamTests.length > 0 ||
       active.some(d => d.decision || d.rows.some(isLive) || (d.team.kind !== 'main' && isLive(d.lead) && d.state !== 'done'));
     if (polling && !timer) timer = setInterval(safeRefresh, 2000).unref();
@@ -471,9 +475,8 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
     try { refresh(); } catch (e) { ctx?.ui.notify(String(e), 'warning'); }
     for (const warning of takeLedgerWarnings()) ctx?.ui.notify(warning, 'warning');
   };
-  const feed = subagentFeed(pi, a => !a.startsWith('pi-team.'), safeRefresh);
   pi.on('session_start', (_e, c) => { ctx = c; safeRefresh(); });
   pi.on('agent_settled', safeRefresh);
-  pi.on('session_shutdown', () => { feed.stop(); clearInterval(timer); timer = undefined; ctx = undefined; before = ''; rerender = undefined; });
+  pi.on('session_shutdown', () => { clearInterval(timer); timer = undefined; ctx = undefined; before = ''; rerender = undefined; });
   return safeRefresh;
 }

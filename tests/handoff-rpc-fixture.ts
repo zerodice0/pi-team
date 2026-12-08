@@ -2,6 +2,7 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ownTeam, root, scopedTeams, teams } from '../registry.ts';
 import { status } from '../board.ts';
@@ -26,16 +27,20 @@ export default function fixture(pi: ExtensionAPI) {
   });
   if (scenario === 'duplicate') pi.registerCommand('handoff', { async handler() {} });
   if (scenario === 'repeat') {
-    // An installed pi-subagents tool, but no upstream status responder.
-    pi.registerTool({ name: 'subagents_enable', label: 'Fixture subagents', description: 'Signals subagents availability.',
-      parameters: Type.Object({}), async execute() { throw new Error('Not expected to run'); } });
     pi.registerCommand('fixture-work-status', { async handler(_args, ctx) {
       const probe: { version: 1; sessionId: string; status?: HandoffStatus } = { version: 1, sessionId: ctx.sessionManager.getSessionId() };
       pi.events.emit(HANDOFF_STATUS, probe);
       trace(`work-status ${probe.status?.noRun} ${probe.status?.clear}`);
     } });
-    pi.registerCommand('fixture-hold', { async handler(_args, ctx) {
-      pi.events.emit('subagent:async-started', { id: 'fixture-run', sessionId: ctx.sessionManager.getSessionId() });
+    let held = false;
+    pi.registerCommand('fixture-hold', { async handler() {
+      if (held) return;
+      held = true;
+      // Registered after pi-team's responder, so it runs later and reports work still running.
+      pi.events.on(HANDOFF_STATUS, raw => {
+        const probe = raw as { status?: HandoffStatus };
+        if (probe.status) probe.status = { ...probe.status, clear: false, noRun: false };
+      });
     } });
   }
   const main = scenario?.startsWith('main-');
@@ -82,27 +87,21 @@ export default function fixture(pi: ExtensionAPI) {
     });
     pi.registerCommand('fixture-before', { async handler() { stage('before'); } });
   }
-  if (scenario === 'upstream-blocked' || scenario === 'upstream-clear') {
-    let session: string | undefined;
-    pi.on('session_start', (_event, ctx) => { session = ctx.sessionManager.getSessionFile() ?? ctx.sessionManager.getSessionId(); });
-    pi.events.on('subagents:rpc:v1:request', raw => {
-      const { requestId, method, params } = raw as { requestId: string; method: string; params: { includeSessionSwitchBlockers?: boolean } };
-      if (method !== 'status' || !params.includeSessionSwitchBlockers) return;
-      pi.events.emit(`subagents:rpc:v1:reply:${requestId}`, { version: 1, requestId, success: true, data: {
-        sessionSwitchBlockers: { version: 1, sessionId: session, activeRunCount: 0, hasNestedWork: false,
-          hasPendingResults: scenario === 'upstream-blocked', hasPendingSupervisorRequest: false },
-      } });
-    });
-  }
-  pi.events.on('pi-subagents:runtime-agent-register:v1', raw => {
-    (raw as { result?: unknown }).result = { ok: true, registration: { dispose() {} } };
-  });
   pi.on('before_agent_start', (e, ctx) => {
     if (e.messageType !== 'user') return;
     if (++users !== 2) return;
-    if (scenario === 'running') pi.events.emit('subagent:async-started', { id: 'fixture-run', sessionId: ctx.sessionManager.getSessionId() });
-    if (scenario === 'supervisor') pi.sendMessage({ customType: 'subagent_supervisor_request', content: 'Synthetic question', display: false, details: { requestId: 'fixture-question' } });
-    if (scenario === 'notice' || scenario === 'upstream-clear') pi.events.emit('subagent:async-complete', { runId: 'fixture-run', sessionId: ctx.sessionManager.getSessionId() });
+    if (scenario === 'main-running' || scenario === 'main-result') {
+      // A member run of this main session: still running, or finished with its result not yet delivered.
+      const [team] = teams().filter(t => t.kind === 'main' && t.session === ctx.sessionManager.getSessionId());
+      if (!team) throw new Error('Fixture has no main team');
+      const dir = join(root, team.id, 'runs', 'r-fixture1-00000a');
+      mkdirSync(dir, { recursive: true });
+      const now = Date.now();
+      writeFileSync(join(dir, 'status.json'), JSON.stringify(scenario === 'main-running'
+        ? { state: 'running', pid: process.pid, at: now, startedAt: now }
+        : { state: 'done', at: now, startedAt: now, endedAt: now }));
+      trace(`run ${scenario}`);
+    }
   });
   pi.on('session_before_switch', () => {
     trace('before_switch');
@@ -127,7 +126,7 @@ export default function fixture(pi: ExtensionAPI) {
       if (doc) trace('document');
       const content = tool || peer ? [{ type: 'toolCall' as const, id: 'fixture-tool', name: peer ? 'team_peers' : 'handoff_fixture', arguments: {} }] : [{
         type: 'text' as const,
-        text: doc ? ['Goal and user constraints', 'User decisions', 'State and verification', 'Open items and next step', 'Finished subagent runs', 'Worktrees, branches, files and artifacts']
+        text: doc ? ['Goal and user constraints', 'User decisions', 'State and verification', 'Open items and next step', 'Finished member runs', 'Worktrees, branches, files and artifacts']
           .map(h => `## ${h}\n\nSynthetic blue-sparrow.`).join('\n\n') : 'Synthetic blue-sparrow.',
       }];
       const input = main && !doc && !prompt.includes('Reply OK') ? 1_000 : 10_000;

@@ -37,7 +37,7 @@ async function saveDocument(doc: string, sessionFile: string | undefined): Promi
 }
 
 async function generateDocument(ctx: ExtensionCommandContext, goal: string): Promise<GenerateResult> {
-	// The model-visible context: compaction-aware, with custom messages (subagent-notify, mail, ...),
+	// The model-visible context: compaction-aware, with custom messages (member results, mail, ...),
 	// branch summaries and context edits, exactly as the agent sees it.
 	const messages = ctx.sessionManager.buildSessionProjection().messages;
 	if (messages.length === 0) return { ok: false, reason: "error", message: "conversation is empty" };

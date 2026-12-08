@@ -1,16 +1,15 @@
 # pi-team
 
-`pi-team`은 [pi](https://pi.dev) 1.6+ 확장으로, 필요할 때만 서브에이전트 **팀**을 띄워 작업을 맡깁니다. `/team start`로 만든 팀은 git worktree 하나와 branch `pi-team/<team>`을 따로 받고, 그 worktree에서 사용자가 직접 대화하는 **팀장**(실제 orchestrator 모델로 도는 대화형 pi 세션)이 작은 일은 직접 하고 나머지는 [pi-subagents](https://www.npmjs.com/package/pi-subagents)로 역할별 팀원(task, scout, reviewer, vision, art-reviewer, image, modeler, animator, video-editor 등)에게 맡깁니다. `/team main`을 켜면 별도 worktree 없이 메인 세션이 자기 팀의 팀장이 되며, 팀장과 구성원의 상태와 실행 통계는 worktree 팀과 같은 방식으로 기록합니다. `/team main`을 실행하지 않으면 메인 세션의 모델과 도구는 바뀌지 않습니다.
+`pi-team`은 [pi](https://pi.dev) 1.6+ 확장으로, 필요할 때만 구성원 **팀**을 띄워 작업을 맡깁니다. `/team start`로 만든 팀은 git worktree 하나와 branch `pi-team/<team>`을 따로 받고, 그 worktree에서 사용자가 직접 대화하는 **팀장**(실제 orchestrator 모델로 도는 대화형 pi 세션)이 작은 일은 직접 하고 나머지는 `member_run`으로 역할별 팀원(task, scout, reviewer, vision, art-reviewer, image, modeler, animator, video-editor 등)에게 맡깁니다. 구성원은 각자 별도의 `pi --mode json` 프로세스로 돌고, 상태와 결과는 팀 폴더의 실행 기록(`runs/<run id>/`)에 남습니다. 서버나 다른 확장은 필요하지 않습니다. `/team main`을 켜면 별도 worktree 없이 메인 세션이 자기 팀의 팀장이 되며, 팀장과 구성원의 상태와 실행 통계는 worktree 팀과 같은 방식으로 기록합니다. `/team main`을 실행하지 않으면 메인 세션의 모델과 도구는 바뀌지 않습니다.
 
 ## 요구 사항과 설치
 
-- pi 1.6 이상과 [pi-subagents](https://www.npmjs.com/package/pi-subagents)가 필요합니다. worktree 팀은 Git 저장소에서 만듭니다.
+- pi 1.6 이상이 필요합니다. worktree 팀은 Git 저장소에서 만듭니다.
 - [Herdr](https://herdr.dev)는 선택 사항입니다. Herdr 안에서 실행하면 팀마다 workspace를 만들고 팀장을 띄우며, Herdr 밖에서는 worktree만 만들고 팀장 실행 명령을 안내합니다.
 - 일부 역할은 외부 프로그램(Blender, OpenToonz, REA 등)이 필요합니다. 자세한 내용은 [역할과 스킬](docs/roles-and-skills.md)에 있습니다.
 - 읽기 전용 검토 도구와 `/team ops`는 이 저장소의 Rust 프로그램(`tools/`)을 씁니다. [Rust 툴체인](https://rustup.rs)(`cargo`)이 있으면 처음 필요할 때 `cargo build --release`로 자동 빌드하고, 없거나 빌드가 실패하면 그 도구만 꺼진 채로 나머지 기능은 그대로 동작합니다. [검토 도구와 운영 명령](docs/roles-and-skills.md#읽기-전용-검토-도구와-운영-명령)
 
 ```sh
-pi install npm:pi-subagents
 pi install git:github.com/zerodice0/pi-team
 # 선택: image 역할(Codex OAuth)
 npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
@@ -20,7 +19,7 @@ npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
 
 ## 빠르게 시작하기
 
-**메인 모드:** 메인 세션이 preset의 orchestrator 모델로 바뀌고, 역할별 agent(`pi-team.<role>`)에게 바로 위임합니다.
+**메인 모드:** 메인 세션이 preset의 orchestrator 모델로 바뀌고, `member_run`으로 역할별 구성원에게 바로 위임합니다.
 
 ```text
 /team main mix --default      # 메인 모드를 켜고 이 호스트의 기본 preset으로 저장합니다
@@ -80,7 +79,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 | 파일 | 주요 키 |
 |---|---|
-| `~/.pi/agent/teams/main.json` | `preset`(메인 모드와 팀 시작의 기본값), `cacheRetention`·`subagentCacheRetention`, `checkpoint`(장기 실행 알림), `decisionPages`(결정 페이지 접근), `retroHosts`(회고를 모을 SSH 호스트). `/team setup`으로 바꿀 수 있습니다. |
+| `~/.pi/agent/teams/main.json` | `preset`(메인 모드와 팀 시작의 기본값), `cacheRetention`·`memberCacheRetention`, `checkpoint`(장기 실행 알림), `decisionPages`(결정 페이지 접근), `retroHosts`(회고를 모을 SSH 호스트). `/team setup`으로 바꿀 수 있습니다. |
 | `~/.pi/agent/embedding.json` | `mode`(`on`·`off`), `url`(임베딩 서버 주소), `timeoutMs`. 팀장의 `team_skills` 검색이 단어 일치 대신 의미 유사도로 순위를 매길 때 씁니다. pi-autolearn과 같은 파일을 공유하며 `/team setup`으로 바꿀 수 있습니다. 서버가 없으면 단어 검색을 씁니다. |
 | `~/.pi/agent/teams/presets.json`, `<repo>/.pi/teams/presets.json` | 기본 [`presets.default.json`](presets.default.json) 위에 겹치는 `"version": 2` 설정입니다. `models`(모델 별칭), `presets.<이름>`의 `extends`·`slots`·`roles` |
 | `~/.pi/agent/teams/aliases.json`, `<repo>/.pi/teams/aliases.json` | 팀 별칭 |

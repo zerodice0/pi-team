@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { registerGuards } from './handoff/guards.ts';
-import { expectAutomaticHandoff, trackHandoffWork } from './handoff/work.ts';
 import { registerHandoffStatus } from './handoff.ts';
 
 function fixture(toolNames: string[] = []) {
@@ -19,12 +18,10 @@ function fixture(toolNames: string[] = []) {
   const ctx = { mode: 'tui', isIdle: () => idle, hasPendingMessages: () => pending, ui: { getEditorText: () => draft },
     sessionManager: { getSessionId: () => 'fixture', getSessionFile: () => '/fixture/new.jsonl', getBranch: () => entries, getEntries: () => entries } } as unknown as ExtensionContext;
   const hook = (key: string, data: unknown = {}) => emit(hooks, key, data, ctx);
-  const event = (key: string, value: unknown) => emit(events, key, value);
-  const work = trackHandoffWork(pi);
-  registerHandoffStatus(pi, () => ({ kind: 'ordinary', clear: work.clear(ctx), noRun: work.noRun() }));
+  registerHandoffStatus(pi, () => ({ kind: 'ordinary', clear: true, noRun: true }));
   const guards = registerGuards(pi);
   hook('session_start');
-  return { guards, ctx, hook, event, entries, setDraft: (text: string) => { draft = text; },
+  return { guards, ctx, hook, entries, setDraft: (text: string) => { draft = text; },
     setPending: (value: boolean) => { pending = value; }, setIdle: (value: boolean) => { idle = value; } };
 }
 
@@ -44,57 +41,4 @@ test('a TUI draft, prompt, pending input, or active turn vetoes automatic switch
   assert.equal(f.guards.clear(f.ctx), undefined);
   f.setIdle(true);
   assert.equal(f.guards.clear(f.ctx)?.clear, true);
-});
-
-test('warming is gated on active runs but not on a notice waiting for delivery', () => {
-  const f = fixture();
-  f.event('subagent:async-started', { id: 'run', sessionId: 'fixture' });
-  assert.equal(f.guards.noRun(f.ctx), false);
-  assert.equal(f.guards.clear(f.ctx), undefined);
-  f.event('subagent:async-complete', { runId: 'run', sessionId: 'fixture' });
-  assert.equal(f.guards.noRun(f.ctx), true);
-  assert.equal(f.guards.clear(f.ctx), undefined);
-  f.entries.push({ type: 'custom_message', customType: 'subagent-notify', content: 'result', details: { runs: [{ runId: 'run' }] } } as SessionEntry);
-  assert.equal(f.guards.clear(f.ctx)?.clear, true);
-});
-
-test('foreground work and observed unresolved nested work hold switching', () => {
-  const f = fixture();
-  f.event('task:subagent:lifecycle', { id: 'front', status: 'started' });
-  assert.equal(f.guards.noRun(f.ctx), false);
-  f.event('task:subagent:lifecycle', { id: 'front', status: 'completed' });
-  assert.equal(f.guards.clear(f.ctx)?.clear, true);
-  f.event('subagent:async-complete', { runId: 'parent', sessionId: 'fixture', nestedChildren: [{ state: 'running' }] });
-  assert.equal(f.guards.noRun(f.ctx), false);
-  assert.equal(f.guards.clear(f.ctx), undefined);
-});
-
-test('intercom-delivered completions do not require a duplicate session notice', () => {
-  const f = fixture();
-  f.event('subagent:async-started', { id: 'run' });
-  f.event('subagent:async-complete', { id: 'run', intercomDelivered: true });
-  assert.equal(f.guards.clear(f.ctx)?.clear, true);
-});
-
-
-test('only the matching automatic replacement can use fresh local work tracking', () => {
-  const f = fixture(['subagents_enable']);
-  const forget = expectAutomaticHandoff('/fixture/old.jsonl', '/fixture/new.jsonl');
-  try {
-    f.hook('session_start', { reason: 'new', previousSessionFile: '/fixture/unrelated.jsonl' });
-    assert.equal(f.guards.noRun(f.ctx), false);
-    f.hook('session_start', { reason: 'new', previousSessionFile: '/fixture/old.jsonl' });
-    assert.equal(f.guards.noRun(f.ctx), true);
-    assert.equal(f.guards.clear(f.ctx)?.clear, true);
-    f.hook('session_start', { reason: 'new', previousSessionFile: '/fixture/old.jsonl' });
-    assert.equal(f.guards.noRun(f.ctx), false);
-  } finally { forget(); }
-});
-
-test('a manually replaced session with no status responder can have inherited unseen work', () => {
-  const f = fixture(['subagents_enable']);
-  assert.equal(f.guards.noRun(f.ctx), true);
-  f.hook('session_start', { reason: 'new' });
-  assert.equal(f.guards.noRun(f.ctx), false);
-  assert.equal(f.guards.clear(f.ctx), undefined);
 });

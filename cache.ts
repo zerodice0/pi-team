@@ -1,16 +1,18 @@
 import { join } from 'node:path';
 import { getLead, mainConfigPath, members, readJson, readText, root, writeJson, type Team } from './registry.ts';
 import { cacheRetention, memberCacheRetention } from './lifecycle.ts';
-import { MEMBER_CACHE_ENV } from './runtime/index.ts';
+import { LEGACY_MEMBER_CACHE_ENV, MEMBER_CACHE_ENV } from './runtime/index.ts';
 
 // Prompt-cache retention is an environment setting only (pi has no settings key). Leads and members
 // get theirs from pi-team; a main session and a session Herdr restores take the shell's. This module
 // reports what applies and what recent turns actually wrote, and lets main.json stand in for the shell.
 
 // What the shell gave this process, before pi-team fills anything in.
-export const shellCache = { lead: process.env.PI_CACHE_RETENTION, member: process.env[MEMBER_CACHE_ENV] };
+export const shellCache = { lead: process.env.PI_CACHE_RETENTION, member: process.env[MEMBER_CACHE_ENV] || process.env[LEGACY_MEMBER_CACHE_ENV] };
 const mainPath = mainConfigPath;
-interface MainCache { cacheRetention?: string; subagentCacheRetention?: string }
+// memberCacheRetention was called subagentCacheRetention before pi-team ran members itself; both are read.
+interface MainCache { cacheRetention?: string; memberCacheRetention?: string; subagentCacheRetention?: string }
+export const memberCacheSetting = (conf: MainCache) => conf.memberCacheRetention ?? conf.subagentCacheRetention;
 const valid = (v: unknown): v is string => v === 'long' || v === 'short' || v === 'none';
 // main.json fills what the shell left empty, for main sessions: shell env > main.json > unset (pi's 5 minutes).
 // With cacheRetention set there, children of the main session default to short, as team members do.
@@ -18,8 +20,9 @@ export function applyMainCache() {
   const conf = readJson<MainCache>(mainPath) ?? {};
   const applied: string[] = [];
   if (!process.env.PI_CACHE_RETENTION && valid(conf.cacheRetention)) { process.env.PI_CACHE_RETENTION = conf.cacheRetention; applied.push('PI_CACHE_RETENTION'); }
-  const member = valid(conf.subagentCacheRetention) ? conf.subagentCacheRetention : valid(conf.cacheRetention) ? 'short' : undefined;
-  if (!process.env[MEMBER_CACHE_ENV] && member) { process.env[MEMBER_CACHE_ENV] = member; applied.push(MEMBER_CACHE_ENV); }
+  const setting = memberCacheSetting(conf);
+  const member = valid(setting) ? setting : valid(conf.cacheRetention) ? 'short' : undefined;
+  if (!shellCache.member && member) { process.env[MEMBER_CACHE_ENV] = member; applied.push(MEMBER_CACHE_ENV); }
   return applied;
 }
 
@@ -70,8 +73,8 @@ export function cacheReport(sessionFile: string | undefined, scope: Team[]) {
   const lines = [
     'Prompt cache retention',
     `  this session:            PI_CACHE_RETENTION=${src(process.env.PI_CACHE_RETENTION, shellCache.lead)}`,
-    `  its subagents:           ${MEMBER_CACHE_ENV}=${src(process.env[MEMBER_CACHE_ENV], shellCache.member)}`,
-    `  main.json:               cacheRetention=${conf.cacheRetention ?? 'not set'}, subagentCacheRetention=${conf.subagentCacheRetention ?? 'not set'}`,
+    `  its members:             ${MEMBER_CACHE_ENV}=${src(process.env[MEMBER_CACHE_ENV] || shellCache.member, shellCache.member)}`,
+    `  main.json:               cacheRetention=${conf.cacheRetention ?? 'not set'}, memberCacheRetention=${memberCacheSetting(conf) ?? 'not set'}`,
     `  leads started now:       ${cacheRetention()}, their members ${memberCacheRetention()}`,
     'Observed (last 20 turns that wrote to the cache)',
     `  this session:            ${describe(sessionWrites(sessionFile))}`,

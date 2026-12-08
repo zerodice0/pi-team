@@ -1,56 +1,19 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
-import { diffStatAsync, errorCode, getLead, getTeam, isLive, locked, members, mkdir, RegistryLockBusy, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
+import { join, relative, resolve } from 'node:path';
+import { diffStatAsync, errorCode, getLead, getTeam, isLive, locked, members, mkdir, readJson, RegistryLockBusy, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
 import { recordFailure } from './presets.ts';
 import { mainLeadLive, processIdentity } from './main-team.ts';
-import { childTaskText, isRevivalNotice, maskSecrets, pathPreview, resumedTaskLabel, revivalFollowUp, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
+import { isRevivalNotice, maskSecrets, pathPreview, summarizeStep, taskLabel } from './step.ts';
 import type { TestProgress } from './progress.ts';
 import { trackTestProgress } from './test-progress.ts';
-import { LAUNCH_TOOL } from './runtime/index.ts';
+import { RUN_DIR_ENV } from './runtime/index.ts';
 
-// Intercom can replace the display name with a routing ID. Recover an explicit label from the
-// launch call in Pi's linked parent session, but never guess between same-role, same-brief calls.
-function parentTaskLabel(parent: string | undefined, child: string | undefined, agent: string, scopedAgent: string, brief: string) {
-  if (!parent || parent === child) return undefined;
-  type Call = { id: string; type: string; name: string; arguments?: { agent?: string; task?: string; label?: string; options?: { label?: string } } };
-  type Entry = { type?: string; message?: { role: string; content?: Call[]; toolCallId?: string; toolName?: string; details?: { runId?: string; asyncId?: string } } };
-  try {
-    const fd = openSync(parent, 'r');
-    let lines: string[];
-    try {
-      const size = fstatSync(fd).size;
-      const buffer = Buffer.alloc(Math.min(size, 1_048_576));
-      const offset = size - buffer.length;
-      lines = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, offset)).toString('utf8').split('\n');
-      if (offset) lines.shift();
-    } finally { closeSync(fd); }
-    const runId = child ? basename(dirname(dirname(child))) : undefined;
-    const candidates = new Map<string, string | undefined>();
-    let launchId: string | undefined;
-    const prompt = childTaskText(brief);
-    for (const line of lines) {
-      if (!line.startsWith('{')) continue;
-      let entry: Entry;
-      try { entry = JSON.parse(line); } catch { continue; }
-      const message = entry.type === 'message' && entry.message;
-      if (!message) continue;
-      if (message.role === 'assistant' && Array.isArray(message.content)) {
-        for (const c of message.content) {
-          const args = c.arguments;
-          if (c.type !== 'toolCall' || c.name !== LAUNCH_TOOL || !args || (args.agent !== agent && args.agent !== scopedAgent) || args.task?.trim() !== prompt) continue;
-          const label = args.label ?? args.options?.label;
-          candidates.set(c.id, typeof label === 'string' ? label.trim() || undefined : undefined);
-        }
-      } else if (message.role === 'toolResult' && message.toolName === LAUNCH_TOOL && runId &&
-          (message.details?.runId === runId || message.details?.asyncId === runId)) launchId = message.toolCallId;
-    }
-    if (launchId && candidates.has(launchId)) return candidates.get(launchId);
-    const labels = new Set(candidates.values());
-    if (labels.size === 1) return labels.values().next().value;
-  } catch { /* Missing or inaccessible parent history does not prevent brief fallback. */ }
-  return undefined;
+// A member started by the runtime knows its run: the id from its environment, the label from the run spec.
+function runOfMember() {
+  const dir = process.env[RUN_DIR_ENV];
+  const label = dir ? readJson<{ label?: unknown }>(join(dir, 'spec.json'))?.label : undefined;
+  return { runId: process.env.PI_TEAM_RUN_ID || undefined, label: typeof label === 'string' && label.trim() ? label : undefined };
 }
 
 export interface ParticipantRuntime {
@@ -79,8 +42,6 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
   let stopped = false;
   let finished = false;
   let initialBrief: string | undefined;
-  let oldSessionName: string | undefined;
-  let oldBrief: string | undefined;
   let taskResolved = lead;
   type ActiveTool = Pick<Participant, 'tool' | 'path' | 'step' | 'stepSince'>;
   const activeTools = new Map<string, ActiveTool>();
@@ -201,13 +162,12 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
       const now = Date.now();
       finished = false;
       initialBrief = undefined;
-      taskResolved = lead || (!!previous?.task?.trim() && !isRevivalNotice(previous.task));
-      oldSessionName = !taskResolved ? ctx.sessionManager.getSessionName() : undefined;
-      oldBrief = !taskResolved ? ctx.sessionManager.getBranch().flatMap(e => e.type === 'message' && e.message.role === 'user'
-        ? [typeof e.message.content === 'string' ? e.message.content : e.message.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('\n')] : [])
-        .find(text => text.trim() && !isRevivalNotice(text)) : undefined;
-      const task = taskResolved ? previous?.task : previous ? resumedTaskLabel(partRole, previous.task, oldSessionName, oldBrief) : undefined;
-      row = { key, role: partRole, sessionId, sessionFile, pid: process.pid, at: now, startedAt: now,
+      const run = lead ? undefined : runOfMember();
+      // A resumed member keeps the task it showed; a new one shows its launch label, or its brief once it starts.
+      const kept = previous?.task?.trim() && !isRevivalNotice(previous.task) ? previous.task : undefined;
+      const task = kept ?? (run?.label ? taskLabel(run.label, '') : undefined);
+      taskResolved = lead || !!task;
+      row = { key, role: partRole, sessionId, sessionFile, pid: process.pid, at: now, startedAt: now, ...(run?.runId ? { runId: run.runId } : {}),
         processIdentity: lead ? processIdentity(process.pid) : undefined, state: 'idle', tokens: previous?.tokens ?? 0,
         model: lastModel ?? (ctx.model && `${ctx.model.provider}/${ctx.model.id}`), level: lastLevel ?? pi.getThinkingLevel(), fallback,
         task, progress: progress(), sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
@@ -239,21 +199,9 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
   pi.on('before_agent_start', e => {
     if (!taskResolved && row && e.messageType === 'user') initialBrief ??= e.prompt;
   });
-  pi.on('agent_start', (_e, ctx) => {
-    // pi-subagents sets the child session name during before_agent_start, not at session_start.
-    if (!taskResolved && row && team && initialBrief !== undefined) {
-      const manager = ctx.sessionManager;
-      const { role, sessionFile } = row;
-      const agent = team.kind === 'main' ? `pi-team.${role}` : `pi-team.${team.preset}-${role}`;
-      const parent = manager.getHeader()?.parentSession ?? (team.kind === 'main' ? getLead(team.id)?.sessionFile : undefined);
-      const scopedAgent = `${agent}.team-${team.id}`;
-      const fromLaunch = (brief: string) => parentTaskLabel(parent, sessionFile, agent, scopedAgent, brief);
-      if (isRevivalNotice(initialBrief)) {
-        const label = oldBrief ? fromLaunch(oldBrief) : undefined;
-        row.task = resumedTaskLabel(row.role, label ? taskLabel(label, '') : undefined, oldSessionName, oldBrief, manager.getSessionName(), revivalFollowUp(initialBrief));
-      } else {
-        row.task = sessionTaskLabel(manager.getSessionName(), initialBrief) ?? taskLabel(fromLaunch(initialBrief), initialBrief);
-      }
+  pi.on('agent_start', () => {
+    if (!taskResolved && row && initialBrief !== undefined) {
+      row.task = taskLabel(undefined, initialBrief);
       taskResolved = true;
       initialBrief = undefined;
     }

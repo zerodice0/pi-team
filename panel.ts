@@ -5,14 +5,12 @@ import { status, teamLabel } from './board.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
-import { activity, clip, decisionLines, divider, edge, fg, glyph, headline, live, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, roleSkillsLine, row, routesLine, spin, SPIN_MS, teamDetails, teamHeadingRight, type Info, type Line, type Segment } from './frame.ts';
+import { activity, clip, decisionLines, divider, edge, fg, glyph, headline, live, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, roleSkillsLine, row, routesLine, shortTokens, spin, SPIN_MS, teamDetails, teamHeadingRight, teamTokens, type Info, type Line, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
 import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { visibleProgress } from './progress.ts';
-import { hasParticipantRow, quietAsyncWidget, subagentFeed } from './runtime/index.ts';
-import { subagentLines } from './members-view.ts';
 
 // A non-capturing side panel, so the user can keep typing while teams work.
 // By default it sits below quota-panel.ts (top-right, about ten rows) and shares that
@@ -33,7 +31,7 @@ const REFRESH_MS = 2000;
 const positionFile = join(root, 'panel.json');
 const KEY = 10;
 const MODEL = 17;
-type PanelPerson = Pick<Participant, 'key' | 'model' | 'level' | 'fallback' | 'tool' | 'path' | 'error' | 'task' | 'step' | 'stepSince' | 'progress'>;
+type PanelPerson = Pick<Participant, 'key' | 'model' | 'level' | 'fallback' | 'tool' | 'path' | 'error' | 'task' | 'step' | 'stepSince' | 'progress' | 'quiet'> & { tokens?: number };
 const modelCell = (p: PanelPerson): Segment[] => [[clip(modelName(p.model, p.level), MODEL), p.fallback ? 'warn' : 'label']];
 const panelTest = (p: PanelPerson, state: string, now: number) => {
   const progress = visibleProgress(p.progress, now);
@@ -54,8 +52,10 @@ function memberLine(p: PanelPerson, state: string, seed = 0, now = Date.now()): 
 function taskLine(p: PanelPerson, inner: number, now: number, test: boolean): Line | undefined {
   const seconds = test ? undefined : stepSeconds(p, now);
   const elapsed = seconds === undefined ? undefined : `${seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ` : ''}${seconds >= 60 ? `${Math.floor(seconds / 60) % 60}m ` : ''}${seconds % 60}s`;
-  if (!p.task && !elapsed && !test) return undefined;
-  const detail = elapsed ? p.task ? ` · ${elapsed}` : elapsed : '';
+  const tokens = p.tokens ? `${shortTokens(p.tokens)} tok` : '';
+  const facts = [elapsed, tokens].filter(Boolean).join(' · ');
+  if (!p.task && !facts && !test) return undefined;
+  const detail = facts ? p.task ? ` · ${facts}` : facts : '';
   const indent = '      ';
   const right = test ? modelCell(p) : undefined;
   const task = p.task ? clip(p.task, inner - indent.length - visibleWidth(detail) - (test ? MODEL + 1 : 0)) : '';
@@ -65,7 +65,8 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   listed: readonly Team[] = [d.team], routeSummary?: TeamRoutes, own = false): Line[] {
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   const { state, mark, tone, summary, summaryTone, finished } = headline(d);
-  const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished`;
+  const used = teamTokens(d);
+  const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished${used ? ` · ${shortTokens(used)} tok` : ''}`;
   const lines: Line[] = [{
     left: [[state === 'working' ? spin(0, now) : mark, tone], [' '], [teamLabel(d.team), 'name', true]],
     right: teamHeadingRight(own, mode === 'summary' && d.team.kind !== 'main' && !d.decision ? counts : summary, summaryTone),
@@ -89,7 +90,7 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   const people: { p: Parameters<typeof memberLine>[0]; state: string }[] = [
     ...(showLead ? [{ p: { ...lead, key: 'lead' }, state: d.state }] : []),
     ...rows.filter(shownNow).map(p => ({ p, state: p.state })),
-    ...d.pending.map(p => ({ p: { key: p.role, model: p.model }, state: 'starting' })),
+    ...d.pending.map(r => ({ p: { key: r.role, task: r.label }, state: 'starting' })),
   ];
   const done = rows.filter(p => !shownNow(p));
   const shown = people.slice(0, LIVE_ROWS);
@@ -98,6 +99,8 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   // With nothing live, finished members are the story; otherwise fold them into one line.
   if (done.length && people.length <= 1 && done.length <= LIVE_ROWS - shown.length) shown.push(...done.map(p => ({ p, state: p.state })));
   else if (done.length) tail.push({ left: [['    '], [glyph.done[0], 'good'], [' '], [`${done.length} finished: ${done.map(p => p.key).join(', ')}`, 'label']] });
+  // Finished runs whose result the lead has not received yet; it arrives on the lead's next turn.
+  if (d.undelivered.length) tail.push({ left: [['    '], ['⧗', 'ok'], [' '], [`${d.undelivered.length} result${d.undelivered.length > 1 ? 's' : ''} on the way: ${d.undelivered.map(r => r.role).join(', ')}`, 'label']] });
   const members = [...shown.flatMap(({ p, state }, i) => {
     const line = memberLine(p, state, i + 1, now);
     const test = !!panelTest(p, state, now);
@@ -160,21 +163,11 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
   };
   // Heartbeats rewrite lead.json and members every two seconds without changing what the panel shows.
   // Ask for a frame only when the drawn content changes; pi still calls render() on every frame it draws.
-  let terminalSize: { columns: number; rows: number } = { columns: 0, rows: 0 };
   let drawnWidth = WIDTH;
   let drawn = '';
-  // This session's background subagents. A lead's members are already in its team block.
-  const feed = subagentFeed(pi, agent => !!current && agent.endsWith(`.team-${current}`), () => load());
-  const subsAt = (inner: number) => {
-    const d = feed.data();
-    const people = data.find(t => t.team.kind === 'main' && mine(t))?.rows ?? [];
-    const rows = d.rows.filter(r => !hasParticipantRow(r, people));
-    const tokens = d.fleet.filter(e => rows.some(r => r.agent === e.agent)).reduce((sum, e) => sum + (e.tokens?.total ?? 0), 0);
-    return subagentLines({ rows, tokens }, inner);
-  };
   const check = () => {
     const now = Date.now();
-    const next = JSON.stringify([loadError, elsewhere, inRepo, data.map(d => teamBlock(d, drawnWidth - 4, now)), subsAt(drawnWidth - 4)]);
+    const next = JSON.stringify([loadError, elsewhere, inRepo, data.map(d => teamBlock(d, drawnWidth - 4, now))]);
     if (next !== drawn) { drawn = next; rerender?.(); }
   };
   const load = () => {
@@ -196,13 +189,9 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
     cwd = ctx.cwd;
     session = ctx.sessionManager.getSessionId();
     load();
-    feed.start();
-    // While the panel is drawn (not when a small terminal hides it), pi-subagents' widget gives way.
-    quietAsyncWidget(eventCtx ?? ctx, () => visible && !!handle && !!options.visible?.(terminalSize.columns, terminalSize.rows));
     if (handle) handle.setHidden(false);
     else void ctx.ui.custom<void>((tui, _theme, _keys, done) => {
       rerender = () => tui.requestRender();
-      terminalSize = tui.terminal;
       close = () => done();
       const blank: Line = { left: [] };
       const herdr = herdrEnvironment();
@@ -221,18 +210,15 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
           drawnWidth = width;
           const inner = width - 4;
           const active = data.filter(d => d.state !== 'done').length;
-          const subs = subsAt(inner);
           const now = Date.now();
           const blocks: Line[][] = loadError ? [[{ left: [[oneLine(loadError), 'crit']] }]]
             : data.length ? data.map(d => teamBlock(d, inner, now))
-            : subs.length ? []
             : [[{ left: [[!inRepo ? 'This folder is not a Git repository' : elsewhere ? 'No teams in this repository' : 'No teams running', 'name', true]] }, { left: [['/team start <preset> -- <goal>', 'label']] },
               { left: [['Drag this title to move · alt+t to hide', 'label']] }]];
           // Fit the stack between the panel's top row and the editor, keeping whole teams where possible.
           const top = MARGIN + Math.min(options.offsetY ?? DEFAULT_Y, maxY(tui.terminal.rows));
           const room = Math.max(MIN_BODY, tui.terminal.rows - top - FRAME - RESERVE);
-          // Teams come first, but keep the subagents' rule and header line in view.
-          const teamRoom = subs.length && blocks.length && room > MIN_BODY + 2 ? room - 2 : room;
+          const teamRoom = room;
           const body: (Line | 'rule')[] = [];
           teamRows.clear();
           const addBlock = (lines: Line[], i: number) => {
@@ -251,14 +237,6 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
             }
             if (i) body.push('rule');
             addBlock(block, i);
-          }
-          if (subs.length) {
-            const rule = body.length ? 1 : 0;
-            const left = room - body.length - rule;
-            if (left > 0 && rule) body.push('rule');
-            if (subs.length <= left) body.push(...subs);
-            else if (left > 1) body.push(...subs.slice(0, left - 1), { left: [['    '], ['… more in /subagents-fleet', 'label']] });
-            else if (left === 1) body.push(subs[0]);
           }
           const dragging = !!drag;
           const title = ` ${fg(dragging ? 'ok' : 'title', 'pi-team', true)} `;
@@ -302,16 +280,13 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
     let ticks = 0;
     timer = setInterval(() => { if (++ticks % (REFRESH_MS / SPIN_MS) === 0) load(); else check(); }, SPIN_MS).unref();
   };
-  const hide = () => { visible = false; cancelFocus(); clearInterval(timer); timer = undefined; feed.stop(); handle?.setHidden(true); rerender?.(); };
+  const hide = () => { visible = false; cancelFocus(); clearInterval(timer); timer = undefined; handle?.setHidden(true); rerender?.(); };
   const toggle = (ctx: ExtensionContext) => visible ? hide() : show(ctx);
   // ctrl+shift+t needs a terminal that reports modified keys; alt+t works everywhere.
   for (const key of ['ctrl+shift+t', 'alt+t'] as const) {
     pi.registerShortcut(key, { description: 'Toggle the pi-team side panel', handler: async ctx => { if (ctx.hasUI) toggle(ctx); } });
   }
-  // Contexts from event handlers share the ui object other extensions call; see quietAsyncWidget.
-  let eventCtx: ExtensionContext | undefined;
-  pi.on('session_start', (_e, ctx) => { eventCtx = ctx; });
-  pi.on('session_shutdown', () => { eventCtx = undefined; clearInterval(timer); timer = undefined; visible = false; cancelFocus(); feed.stop(); close?.(); });
+  pi.on('session_shutdown', () => { clearInterval(timer); timer = undefined; visible = false; cancelFocus(); close?.(); });
   return {
     toggle,
     command(args: string, ctx: ExtensionContext) {

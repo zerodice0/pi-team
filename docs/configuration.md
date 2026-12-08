@@ -5,7 +5,6 @@
 ## 설치
 
 ```sh
-pi install npm:pi-subagents
 pi install git:github.com/zerodice0/pi-team
 # 선택: image 역할(Codex OAuth)
 npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
@@ -13,17 +12,19 @@ npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
 
 pi는 저장소를 `~/.pi/agent/git/github.com/zerodice0/pi-team`에 받아 두고, `pi update --extensions`로 다른 확장과 함께 최신 `main`으로 갱신합니다. pi-team만 갱신하려면 `pi update git:github.com/zerodice0/pi-team`을 실행합니다. 갱신한 뒤 실행 중인 세션은 `/reload`해야 새 코드를 쓰며, 그때까지 입력창 위에 갱신 알림 줄이 나옵니다.
 
+pi-team은 구성원을 직접 실행하므로 다른 확장이 필요하지 않습니다. 예전 안내에 따라 설치한 pi-subagents는 pi-team이 더 이상 쓰지 않습니다. 다른 용도로 쓰지 않는다면 `pi remove npm:pi-subagents`로 지워도 됩니다.
+
 pi-team을 고치며 쓰는 개발 기기에서는 저장소를 직접 받아 `pi install <경로>`로 연결합니다. 이 경우에는 그 체크아웃이 그대로 실행됩니다.
 
 ## 캐시 보존
 
-이 설정은 선택 사항입니다. 팀장과 구성원은 pi-team이 캐시 보존을 정하지만, 메인 세션은 셸의 `PI_CACHE_RETENTION`을 따릅니다(pi에는 이 값을 정하는 설정 키가 없습니다). 메인 세션도 5분 넘게 쉬는 일이 잦다면 셸에 지정하거나 `~/.pi/agent/teams/main.json`에 `"cacheRetention": "long"`을 넣습니다. 메인 세션은 pi의 유휴 캐시 데우기가 동작하므로 필수는 아닙니다. 셸에 두 값(`PI_CACHE_RETENTION`, `PI_SUBAGENT_CACHE_RETENTION`)이 모두 없으면, 그 호스트에서 처음 메인 세션을 시작할 때 한 번 안내합니다(기록: `~/.pi/agent/teams/notices.json`). `/team cache`는 지금 세션의 값과 출처, `main.json` 값, 새 팀장과 구성원이 받을 값, 그리고 이 세션·현재 저장소 팀장·최근 구성원 3명의 최근 캐시 쓰기 20회 가운데 1시간 캐시(`cacheWrite1h`)를 쓴 비율을 보여 줍니다. 적용 여부는 세션 기록의 이 값으로 판단합니다(macOS의 `ps eww`는 다른 프로세스의 환경을 보여 주지 않습니다).
+이 설정은 선택 사항입니다. 팀장과 구성원은 pi-team이 캐시 보존을 정하지만, 메인 세션은 셸의 `PI_CACHE_RETENTION`을 따릅니다(pi에는 이 값을 정하는 설정 키가 없습니다). 메인 세션도 5분 넘게 쉬는 일이 잦다면 셸에 지정하거나 `~/.pi/agent/teams/main.json`에 `"cacheRetention": "long"`을 넣습니다. 메인 세션은 pi의 유휴 캐시 데우기가 동작하므로 필수는 아닙니다. 셸에 두 값(`PI_CACHE_RETENTION`, `PI_TEAM_MEMBER_CACHE_RETENTION`)이 모두 없으면, 그 호스트에서 처음 메인 세션을 시작할 때 한 번 안내합니다(기록: `~/.pi/agent/teams/notices.json`). `/team cache`는 지금 세션의 값과 출처, `main.json` 값, 새 팀장과 구성원이 받을 값, 그리고 이 세션·현재 저장소 팀장·최근 구성원 3명의 최근 캐시 쓰기 20회 가운데 1시간 캐시(`cacheWrite1h`)를 쓴 비율을 보여 줍니다. 적용 여부는 세션 기록의 이 값으로 판단합니다(macOS의 `ps eww`는 다른 프로세스의 환경을 보여 주지 않습니다).
 
 우선순위는 다음과 같습니다.
-- 메인 세션: 셸 환경 변수 → `main.json`의 `cacheRetention`·`subagentCacheRetention` → pi 기본값(5분). `main.json`에 `cacheRetention`만 있으면 메인 세션의 서브에이전트는 `short`가 되며, `/team setup`도 이 경우 서브에이전트 값을 「지정 안 함 (cacheRetention이 있어 short)」로 보여 줍니다. `main.json`은 메인 모드를 켰는지와 관계없이 그 호스트의 모든 메인 세션에 적용됩니다.
+- 메인 세션: 셸 환경 변수 → `main.json`의 `cacheRetention`·`memberCacheRetention` → pi 기본값(5분). `main.json`에 `cacheRetention`만 있으면 메인 세션의 구성원은 `short`가 되며, `/team setup`도 이 경우 구성원 값을 「지정 안 함 (cacheRetention이 있어 short)」로 보여 줍니다. `main.json`은 메인 모드를 켰는지와 관계없이 그 호스트의 모든 메인 세션에 적용됩니다.
 - 팀장과 구성원: 셸 환경 변수 → pi-team 기본값(팀장 `long`, 구성원 `short`). `main.json` 값은 팀장과 구성원에게 넘어가지 않습니다.
 
-역할별 캐시 보존은 지원하지 않습니다. pi-subagents는 실행을 요청한 프로세스의 `PI_SUBAGENT_CACHE_RETENTION`을 읽으며, 역할 설정이나 개별 실행 옵션으로 값을 받지 않습니다. `mobile-dev`, `modeler`, `qa-tester`만 따로 1시간으로 설정할 수는 없습니다. 셸에 `PI_SUBAGENT_CACHE_RETENTION=long`을 지정하면 기존 우선순위대로 해당 세션에서 시작하는 구성원 전체에 적용됩니다.
+역할별 캐시 보존은 지원하지 않습니다. 구성원은 실행을 요청한 세션의 `PI_TEAM_MEMBER_CACHE_RETENTION`을 받으며, 역할 설정이나 개별 실행 옵션으로 값을 받지 않습니다. `mobile-dev`, `modeler`, `qa-tester`만 따로 1시간으로 설정할 수는 없습니다. 셸에 `PI_TEAM_MEMBER_CACHE_RETENTION=long`을 지정하면 기존 우선순위대로 해당 세션에서 시작하는 구성원 전체에 적용됩니다. 예전 이름인 `PI_SUBAGENT_CACHE_RETENTION`과 `main.json`의 `subagentCacheRetention`도 계속 읽습니다.
 
 ```sh
 # fish
@@ -38,7 +39,7 @@ export PI_CACHE_RETENTION=long
 - `/auto-handoff on|off|<퍼센트>|status`로 자동 기능을 제어합니다. `PI_AUTO_HANDOFF_THRESHOLD`는 일반 세션과 메인 모드의 초기 문맥 임계값이며 기본값은 50%, `0`은 끔입니다. 명령으로 바꾼 값은 이 호스트의 `handoffs/auto-handoff.json`에 저장되며 환경 변수의 초기값보다 우선합니다. 워크트리 리드는 `PI_TEAM_LEAD_COMPACT_TOKENS`(기본 400,000토큰, 문맥 창의 최대 80%)를 사용합니다. 구성원 세션의 컴팩션은 그대로 동작합니다.
 - 자동 인계는 실행 중에 임계값을 기록하고 실행이 끝난 뒤에만 세션을 바꿉니다. pi-autolearn이 먼저 캡처를 요청하면 기다립니다. 도구 호출을 막은 요약 턴을 작성하고, 새 세션에서는 사용자의 다음 입력을 기다립니다. 여유가 부족하거나 전환이 안전하지 않으면 현재 세션에서 컴팩션을 시도합니다(pi의 컴팩션 설정을 따릅니다).
 - Anthropic에 직접 연결하는 1시간 캐시만 pi-team이 워밍합니다. 캐시에 적중하면 일반적으로 마지막 캐시 요청을 기준으로 54분 뒤에 다시 갱신하며, `cache_warm_ext`로 사용량을 기록합니다. 입력을 편집하거나 작업 중일 때는 새 갱신을 보내지 않습니다. 캐시 미스·재작성·오류가 나면 멈춥니다. 마지막 사용자 입력에서 4시간이 지나면 워밍을 멈추고, 안전한 경우에만 한 번 인계를 시도합니다. 5분 캐시는 pi 기본 기능에 맡깁니다. Pi가 확장의 사용량을 기록할 수 없는 버전에서는 1시간 워밍도 시작하지 않습니다.
-- 전환 전에는 구성원 실행, 미응답 supervisor 요청, 미전달 결과, 팀 질문·결정·메일과 TUI 입력을 확인합니다. pi-subagents가 [전환 차단 상태](https://github.com/nicobailon/pi-subagents/pull/3464)를 응답하면 그 결과를 확인합니다. 응답이 없거나 세션이 일치하지 않으면 pi-team이 관측한 상태로 판단합니다. 자동 인계로 막 열린 세션에서도 같은 방식으로 전환과 워밍을 판단하지만, 재개하거나 수동으로 바꾼 세션에서 이전 작업을 확인할 수 없다면 전환과 워밍을 보류합니다. pi-subagents의 자체 전환 검사도 계속 실행됩니다. pi-team이 놓친 작업이 있거나 확인 직후 새 작업이 생기면 pi-subagents가 확인 창을 띄울 수 있습니다. pi-team은 이미 열린 창을 닫을 수 없습니다. 전환을 취소하려면 `Stay here`를 선택하세요.
+- 전환 전에는 실행 중인 구성원, 아직 전달하지 않은 구성원 결과, 팀 질문·결정·메일과 TUI 입력을 확인합니다. 구성원 실행은 팀 폴더의 실행 기록(`runs/<run id>/status.json`, `delivery.json`)으로 판단합니다. 팀장도 메인 모드도 아닌 세션은 구성원을 실행하지 않으므로 이 확인을 건너뜁니다. 자동 인계로 막 열린 세션에서도 같은 방식으로 전환과 워밍을 판단하지만, 재개하거나 수동으로 바꾼 세션에서 이전 작업을 확인할 수 없다면 전환과 워밍을 보류합니다.
 - 메인 모드의 자동 전환은 기본으로 켜집니다. 새 세션이 같은 팀 ID와 프리셋을 사용하고, 전환 중 도착한 메일과 결정 답변을 이어받습니다. 활성 작업이나 미전달 메일이 이미 있다면 전환을 보류합니다. `PI_AUTO_HANDOFF_MAIN_SWITCH=0`을 설정하면 메인 모드에서는 전환 대신 제자리 컴팩션을 시도합니다.
 - 이전 `~/.pi/agent/extensions/handoff.ts`가 함께 로드되면 중복 명령을 감지한 pi-team이 자체 자동 인계와 워밍을 끄고 한 줄로 알립니다. 이때 Pi는 두 수동 명령에 `/handoff:1`, `/handoff:2`라는 이름을 붙입니다. 호스트마다 새 pi-team 버전을 설치한 뒤 기존 파일을 `extensions/` 밖에 백업하고 새 세션을 열거나 `/reload`하세요. `/auto-handoff status`로 새 명령의 상태를 확인할 수 있습니다.
 
@@ -49,7 +50,7 @@ export PI_CACHE_RETENTION=long
 | 키 | 값 | `/team setup` 항목 | 적용 시점 |
 |---|---|---|---|
 | `preset` | preset 이름 | 기본 preset | preset 없이 시작하는 `/team start`·`team_start`는 호출할 때마다 읽어 바로 적용, 메인 모드는 새로 시작하는 세션 |
-| `cacheRetention`, `subagentCacheRetention` | `long`, `short`, `none` | 캐시 보존 | 새로 시작하는 세션(셸 환경 변수가 우선) |
+| `cacheRetention`, `memberCacheRetention` | `long`, `short`, `none` | 캐시 보존 | 새로 시작하는 세션(셸 환경 변수가 우선) |
 | `retroHosts` | SSH 대상 배열 | 회고 호스트 | `/team retro --hosts`와 호스트를 지정하지 않은 `/team ops hosts`를 실행할 때만 읽음 |
 | `checkpoint` | `false` 또는 `{ "cost", "compactions" }` | 장기 실행 알림 | 구성원 세션을 시작하거나 재개할 때 |
 | `decisionPages` | [결정 페이지](decision-pages.md) 참고 | 결정 페이지 | 이후 게시하는 페이지 |

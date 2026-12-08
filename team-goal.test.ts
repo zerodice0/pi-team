@@ -164,11 +164,6 @@ test('a lead session writes one team-goal ctx-probe at start and another once a 
   const team = makeTeam('goal-lead', longGoal);
   process.chdir(team.worktree);
   t.after(() => process.chdir(cwd));
-  // The lead loads pi-subagents' required-child API from the agent directory; a stub stands in for it.
-  const stub = join(temp, 'agent', 'npm', 'node_modules', 'pi-subagents');
-  mkdirSync(stub, { recursive: true });
-  writeFileSync(join(stub, 'package.json'), JSON.stringify({ name: 'pi-subagents', type: 'module', exports: { './required-child-extensions': './required.js' } }));
-  writeFileSync(join(stub, 'required.js'), 'export function registerRequiredChildExtensions() { return { dispose() {} }; }\n');
   process.env.PI_TEAM_ROLE = 'lead';
   process.env.PI_TEAM_ID = team.id;
   t.after(() => { delete process.env.PI_TEAM_ROLE; delete process.env.PI_TEAM_ID; });

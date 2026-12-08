@@ -29,13 +29,13 @@ test('the read-only review roles get the repository tools and stay read-only', (
     assert.ok(!agent.tools.some(tool => tool === 'write' || tool === 'edit'), `${name} must not write`);
     assert.ok(agent.excludeTools.includes('write') && agent.excludeTools.includes('edit'));
     assert.equal(reportFilesRequired(name, role as never), false, `${name} would be asked to write report files`);
-    assert.ok(agent.subagentOnlyExtensions.some(path => path.endsWith('repo-tools/extension.ts')), `${name} does not load the tools`);
+    assert.ok(agent.memberExtensions.some(path => path.endsWith('repo-tools/extension.ts')), `${name} does not load the tools`);
     assert.match(agent.systemPrompt, /repo_search, repo_show/);
   }
   // A role that was not asked for the tools does not get them.
   const other = roleAgent('default', 'vision', roles.vision as never, 'team');
   assert.ok(!other.tools.includes('repo_search'));
-  assert.ok(!other.subagentOnlyExtensions.some(path => path.endsWith('repo-tools/extension.ts')));
+  assert.ok(!other.memberExtensions.some(path => path.endsWith('repo-tools/extension.ts')));
 });
 
 test('a reviewer or scout is not forced through the skill choice to use the repository tools', () => {

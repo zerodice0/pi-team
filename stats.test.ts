@@ -105,20 +105,20 @@ test('lead direct work excludes Git history/index actions, HAM coordination and 
     'python3 "$HOME/.agents/skills/herdr-agent-messenger/scripts/herdr_agent_messenger.py" status',
     'herdr_agent_messenger.py state', 'env -u PANE python3 -m ham status',
     'cat ~/.agents/skills/fluent-korean/SKILL.md', 'git status --short', 'git diff --cached', 'git log -1 --format=%B',
-    'head -n 60 "/sessions/x/subagent-artifacts/123_pi-team.task_output.md"',
-    'sed -n "35,60p" .pi/subagents/artifacts/123_task_output.md',
+    'head -n 60 "$HOME/.pi/agent/teams/t-1/runs/r-abc12345-0000ff/result.md"',
+    'sed -n "35,60p" /home/user/.pi/agent/teams/t-1/runs/r-abc12345-0000ff/result.md',
   ]) assert.equal(bash(command), false, command);
   for (const command of [
     'git apply fix.patch', 'git apply --cached --check fix.patch',
     'git add --dry-run .', 'git push -n', 'git tag', 'git tag --list', 'git stash list', 'git worktree list',
     'git add a; npm test', 'echo "git add a"', 'git add "$(make)"', 'git commit -m ok >file',
     'python3 -m hamster status', 'python3 -c "print(1)" herdr_agent_messenger.py', 'make -n',
-    'sed -i "1d" subagent-artifacts/123_task_output.md',
+    'sed -i "1d" /home/user/.pi/agent/teams/t-1/runs/r-abc12345-0000ff/result.md',
   ]) assert.equal(bash(command), true, command);
   assert.equal(directWork('read', { path: '/file.ts' }), true);
   assert.equal(directWork('read', { path: '/skills/fluent-korean/SKILL.md' }), false);
-  assert.equal(directWork('read', { path: '/sessions/x/subagent-artifacts/123_task_output.md' }), false);
-  assert.equal(directWork('read', { path: '/sessions/x/subagent-artifacts/123_task_input.md' }), true);
+  assert.equal(directWork('read', { path: '/home/user/.pi/agent/teams/t-1/runs/r-abc12345-0000ff/result.md' }), false);
+  assert.equal(directWork('read', { path: '/home/user/.pi/agent/teams/t-1/runs/r-abc12345-0000ff/brief.md' }), true);
   assert.equal(directWork('read', { path: './artifacts/foo_output.md' }), true);
   assert.equal(directWork('edit', {}), true);
   assert.equal(directWork('write', {}), true);
@@ -138,7 +138,7 @@ test('coordination supports a cwd prefix, literal HAM bodies, script bindings an
     ['python3 -m ham list | head; git add README.md', 'mixed'],
     ['cd /repo; pgrep -fl "emulator|xcodebuild"; date +%H:%M:%S; ps -axo pid,etime,command | grep -E build; tail -30 artifacts/notes.md', 'watch'],
     ['ls artifacts 2>/dev/null; sed -n "2,5p" notes.md | cut -c1-40; cat notes.md | wc -l; sleep 3', 'watch'],
-    ['cat /sessions/x/subagent-artifacts/123_task_output.md src/index.ts', undefined],
+    ['cat /home/user/.pi/agent/teams/t-1/runs/r-abc12345-0000ff/result.md src/index.ts', undefined],
     [`sleep 60; H="${script}"; python3 "$H" status`, 'mixed-activity'],
     ['cd /repo; git push | grep done status.log', 'mixed-activity'],
     ['cd /repo; git push | tee push.log', 'mixed-work'],
@@ -166,9 +166,9 @@ test('watch calls inspect only processes, time, or member notes, logs and artifa
   for (const command of [
     'cat notes-draft.md /tmp/member.log', 'tail -n 5 /tmp/*.log | grep -Ev debug',
     'grep -A2 -e warning -e failed artifacts/run.log notes.md', 'grep -rn missing artifacts/',
-    'sed -n "1,20p" -- .pi/subagents/runs/run-01/events.jsonl',
-    'wc -lc /tmp/pi-subagents-uid-1000/async-subagent-runs/run-01/status.json',
-    'ls -lt "$HOME/.pi/agent/pi-subagents/artifacts" /tmp/subagent-runs | head -2',
+    'sed -n "1,20p" -- ~/.pi/agent/teams/t-1/runs/r-abc12345-0000ff/events.jsonl',
+    'wc -lc /home/user/.pi/agent/teams/t-1/runs/r-abc12345-0000ff/status.json',
+    'ls -lt "$HOME/.pi/agent/teams/t-1/runs" | head -2',
     'date -u +%H:%M; pgrep -fl xcodebuild; ps aux | grep -v grep; sleep .5',
   ]) {
     assert.equal(classifyLeadBash(command), 'watch', command);

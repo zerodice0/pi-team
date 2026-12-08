@@ -8,7 +8,6 @@ import type { TeamRoutes } from './overrides.ts';
 import { mainState, mainStateLabel, optionLetter, type MainState } from './main-state.ts';
 import type { DecisionLink } from './decision.ts';
 import { maskSecrets } from './step.ts';
-import { LAUNCH_TOOL } from './runtime/index.ts';
 
 // Shared drawing for the side panel and the board: one titanium surface, a quiet border, gold for
 // the product's name and the current choice, and color only where a state means something.
@@ -31,7 +30,7 @@ export const glyph: Record<string, [string, Tone]> = {
   failed: ['✗', 'crit'], stopped: ['■', 'label'], stale: ['!', 'warn'], starting: ['…', 'label'],
 };
 export const live = new Set(['working', 'waiting', 'idle', 'starting']);
-// What is working spins, as in pi-subagents' async widget: a braille frame that advances once a
+// What is working spins: a braille frame that advances once a
 // second. `seed` offsets rows so they do not turn in lockstep. The board keeps the static ▶.
 const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 export const SPIN_MS = 1000;
@@ -79,6 +78,8 @@ export function teamDetails(team: Team, width: number, lines = 2) {
   if (team.kind !== 'main') return wrap(goalDetail(team), width, lines);
   return [clip([teamFolder(team), oneLine(team.branch), oneLine(team.preset)].filter(Boolean).join(' · '), width)];
 }
+/** Tokens the lead and every member of a team have used so far. */
+export const teamTokens = (d: Info) => (d.lead?.tokens ?? 0) + d.rows.reduce((sum, p) => sum + (p.tokens ?? 0), 0);
 export const mainRosterEmpty = (d: Info) => d.team.kind === 'main' && !d.rows.length && !d.pending.length;
 export const noMembersLine = (indent = '  '): Line => ({ left: [[indent], ['no members yet · delegated work shows here', 'dim']] });
 export const teamHeadingRight = (own: boolean, summary: string, tone: Tone): Segment[] =>
@@ -131,13 +132,20 @@ function cardListLine(prefix: string, entries: string[], width: number): Line | 
     if (!kept && more.length <= width) return { left: [[indent.slice(0, width - more.length)], [more, 'dim']] };
   }
 }
-const tools: Record<string, string> = { team_wait: 'waiting for mail', team_send: 'sending mail', team_inbox: 'reading mail', team_peers: 'checking team', [LAUNCH_TOOL]: 'delegating', team_report: 'reporting' };
+const tools: Record<string, string> = { team_wait: 'waiting for mail', team_send: 'sending mail', team_inbox: 'reading mail', team_peers: 'checking team', member_run: 'delegating', member_resume: 'delegating', member_wait: 'waiting for members', team_report: 'reporting' };
 const idleWords: Record<string, string> = { working: 'thinking', waiting: 'waiting for mail', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped', starting: 'starting', stale: 'offline' };
-export function activity(p: { tool?: string; path?: string; step?: string; error?: string; progress?: TestProgress }, state: string, now = Date.now()) {
+/** Token counts in a few columns: 950, 12.3k, 4.5M. */
+export function shortTokens(n: number) {
+  return n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)}M`;
+}
+// A tool that has shown no output for a while, as the run recorded it; shown here, never sent to the lead.
+type Quiet = { tool: string; since: number };
+const quietText = (q: Quiet | undefined, state: string, now: number) => q && live.has(state) ? ` · quiet ${ago(now - q.since)}` : '';
+export function activity(p: { tool?: string; path?: string; step?: string; error?: string; progress?: TestProgress; quiet?: Quiet }, state: string, now = Date.now()) {
   const progress = visibleProgress(p.progress, now);
   if (progress && (progress.finished || live.has(state))) return formatProgress(progress, now);
-  if (p.step) return p.step;
-  if (p.tool) return tools[p.tool] ?? `${p.tool}${p.path ? ` ${basename(p.path)}` : ''}`;
+  if (p.step) return p.step + quietText(p.quiet, state, now);
+  if (p.tool) return (tools[p.tool] ?? `${p.tool}${p.path ? ` ${basename(p.path)}` : ''}`) + quietText(p.quiet, state, now);
   return state === 'failed' && p.error ? `failed: ${oneLine(p.error)}` : idleWords[state] ?? state;
 }
 export function diffShort(diff: string) {

@@ -1,19 +1,11 @@
-// Which member runtime this host uses, read without loading either backend. Every pi session loads
-// pi-team, so this file stays small: the native backend itself is imported only by a session that
+// Names and settings of the member runtime, read without loading its backend. Every pi session loads
+// pi-team, so this file stays small: the backend in runtime/native/ is imported only by a session that
 // becomes a lead or turns on main mode, and by member processes (see runtime/README.md).
 import { join } from 'node:path';
 import { mainConfigPath, readJson } from '../registry.ts';
 
-export type RuntimeName = 'pi-subagents' | 'native';
-interface RuntimeConfig { runtime?: unknown; maxMembersPerHost?: unknown }
+interface RuntimeConfig { maxMembersPerHost?: unknown }
 const config = () => { try { return readJson<RuntimeConfig>(mainConfigPath) ?? {}; } catch { return {}; } };
-
-/** `PI_TEAM_RUNTIME` overrides `runtime` in teams/main.json; the default stays pi-subagents until stage 4. */
-export function runtimeName(): RuntimeName {
-  const value = process.env.PI_TEAM_RUNTIME || config().runtime;
-  return value === 'native' ? 'native' : 'pi-subagents';
-}
-export const nativeRuntime = () => runtimeName() === 'native';
 
 export const DEFAULT_MAX_MEMBERS_PER_HOST = 20;
 /** Live members allowed on this host across every team and session; 0 means no cap. */
@@ -25,8 +17,20 @@ export function maxMembersPerHost() {
 /** Set in a member process the native runtime started: the run folder it reports to. */
 export const RUN_DIR_ENV = 'PI_TEAM_RUN_DIR';
 export const NATIVE_MEMBER_ENV = 'PI_TEAM_MEMBER';
-/** Tools the native runtime gives a lead or main session in place of the pi-subagents ones. */
+/** Set to "1" in every member process too. Other extensions (pi-autolearn's embedding search among
+ * them) skip member processes by this name, which pi-subagents introduced. */
+export const MEMBER_ENV = 'PI_SUBAGENT_CHILD';
+/** A pi-team member, or a child another delegation extension started. */
+export const isMemberProcess = () => process.env[NATIVE_MEMBER_ENV] === '1' || process.env[MEMBER_ENV] === '1';
+/** The prompt cache retention members start with; the older name is still read from the shell. */
+export const MEMBER_CACHE_ENV = 'PI_TEAM_MEMBER_CACHE_RETENTION';
+export const LEGACY_MEMBER_CACHE_ENV = 'PI_SUBAGENT_CACHE_RETENTION';
+/** Tools a lead or main session delegates with. */
 export const MEMBER_TOOLS = ['member_run', 'member_resume', 'member_steer', 'member_stop', 'member_status', 'member_wait'] as const;
+
+/** A run folder under a team, and a member's result file in it. */
+export const RUN_FOLDER = /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,40}\/runs(?:\/|$)/;
+export const memberResultPath = (path: string) => /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,40}\/runs\/r-[0-9a-z]+-[0-9a-f]{6}\/result\.md$/.test(path);
 
 /** A native run id, as member_run reports it. */
 export const RUN_ID_PATTERN = /^r-[0-9a-z]+-[0-9a-f]{6}$/;

@@ -24,7 +24,7 @@ const back = '← 뒤로';
 const close = '닫기';
 const cacheKeys = [
   { key: 'cacheRetention', name: '메인 세션' },
-  { key: 'subagentCacheRetention', name: '서브에이전트' },
+  { key: 'memberCacheRetention', name: '구성원' },
 ] as const;
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -35,10 +35,10 @@ const invalid = '올바르지 않은 값';
 function presetLabel(config: MainConfigObject) {
   return typeof config.preset === 'string' && config.preset ? config.preset : none;
 }
-// What a cache key shows. Without subagentCacheRetention, a valid cacheRetention makes subagents use short (see cache.ts).
+// What a cache key shows. Without memberCacheRetention, a valid cacheRetention makes members use short (see cache.ts).
 function cacheValue(config: MainConfigObject, key: (typeof cacheKeys)[number]['key']) {
-  const value = config[key];
-  if (value === undefined) return key === 'subagentCacheRetention' && cacheValues.includes(config.cacheRetention as string) ? `${unset} (cacheRetention이 있어 short)` : unset;
+  const value = key === 'memberCacheRetention' ? config.memberCacheRetention ?? config.subagentCacheRetention : config[key];
+  if (value === undefined) return key === 'memberCacheRetention' && cacheValues.includes(config.cacheRetention as string) ? `${unset} (cacheRetention이 있어 short)` : unset;
   return cacheValues.includes(value as string) ? String(value) : invalid;
 }
 function cacheLabel(config: MainConfigObject) {
@@ -147,11 +147,12 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
       if (choice === undefined || choice === back) continue;
       const value = choice === unset ? undefined : choice;
       if (value !== undefined && !cacheValues.includes(value)) continue;
-      // Say what subagents get after this save when that comes from cacheRetention rather than the named value.
+      // Say what members get after this save when that comes from cacheRetention rather than the named value.
       const after = { ...config };
       if (value === undefined) delete after[key]; else after[key] = value;
-      const inherited = after.subagentCacheRetention === undefined && cacheValues.includes(after.cacheRetention as string) ? ' 서브에이전트 값은 지정하지 않았지만 cacheRetention이 있어 서브에이전트는 short를 씁니다.' : '';
-      save(c => { if (value === undefined) delete c[key]; else c[key] = value; },
+      if (key === 'memberCacheRetention') delete after.subagentCacheRetention;
+      const inherited = after.memberCacheRetention === undefined && cacheValues.includes(after.cacheRetention as string) ? ' 구성원 값은 지정하지 않았지만 cacheRetention이 있어 구성원은 short를 씁니다.' : '';
+      save(c => { if (value === undefined) delete c[key]; else c[key] = value; if (key === 'memberCacheRetention') delete c.subagentCacheRetention; },
         c => { if (c[key] !== undefined && !cacheValues.includes(c[key] as string)) throw new Error(`${key}는 long, short, none 중 하나여야 합니다.`); },
         `${name} 캐시 보존을 ${value ?? unset}(으)로 저장했습니다. 새로 시작하는 세션부터 적용됩니다.${inherited} 셸에 ${key === 'cacheRetention' ? 'PI_CACHE_RETENTION' : MEMBER_CACHE_ENV}이 지정되어 있으면 그 값이 우선합니다.`);
     }

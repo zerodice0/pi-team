@@ -5,8 +5,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { writeAtomic } from '../../registry.ts';
-import { maxMembersPerHost, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
-import { MEMBER_ENV } from '../pi-subagents/names.ts';
+import { maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
 import { createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
 
 /** Everything the child needs, prepared by the caller from the team's preset. */

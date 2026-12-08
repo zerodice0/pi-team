@@ -98,7 +98,7 @@ export function startNamed(cwd: string, targets: TeamTargets, params: Start) {
 export function delegate(cwd: string, targets: TeamTargets, input: string, task: string, fromDirty = false,
   label: { title?: string; name?: string } = {}, sender?: Address) {
   const id = input.trim().toLowerCase();
-  if (namePattern.test(id) && getTeam(id)?.kind === 'main') throw new Error('A main team only takes delegations from its own session through subagent.');
+  if (namePattern.test(id) && getTeam(id)?.kind === 'main') throw new Error('A main team only takes delegations from its own session through member_run.');
   const { preset, alias } = resolveTarget(targets, input);
   if (!alias) return start(cwd, { preset, goal: task, fromDirty, title: label.title, name: label.name });
   return locked(join(root, `.alias-${alias.key}.lock`), () => {

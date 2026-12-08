@@ -11,9 +11,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLI = ROOT / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
-CASES = ('settled', 'repeat', 'midrun', 'running', 'supervisor', 'notice', 'fallback', 'veto', 'autolearn', 'main-before', 'main-during', 'main-after', 'main-slow', 'main-off', 'upstream-blocked', 'upstream-clear', 'lead', 'decision', 'duplicate')
+CASES = ('settled', 'repeat', 'midrun', 'fallback', 'veto', 'autolearn', 'main-before', 'main-during', 'main-after', 'main-slow', 'main-off', 'main-running', 'main-result', 'lead', 'decision', 'duplicate')
 MAIN_SWITCHES = {'main-before', 'main-during', 'main-after', 'main-slow'}
-SWITCHES = MAIN_SWITCHES | {'settled', 'repeat', 'midrun', 'autolearn', 'lead', 'upstream-clear'}
+SWITCHES = MAIN_SWITCHES | {'settled', 'repeat', 'midrun', 'autolearn', 'lead'}
 
 
 async def trial(case, cli):
@@ -38,10 +38,6 @@ async def trial(case, cli):
             team.mkdir(parents=True)
             (team / 'team.json').write_text(json.dumps({'id': 'smoke', 'preset': 'claude', 'repo': str(base), 'worktree': str(base),
                 'branch': 'rpc-test', 'base': 'main', 'baseCommit': '', 'goal': 'Synthetic fixture.', 'createdAt': int(time.time()*1000)}))
-            stub = agent / 'npm/node_modules/pi-subagents'
-            stub.mkdir(parents=True)
-            (stub / 'package.json').write_text('{"type":"module","exports":{"./required-child-extensions":"./fixture.js"}}')
-            (stub / 'fixture.js').write_text('export const registerRequiredChildExtensions = () => ({dispose(){}});')
             env.update(PI_TEAM_ROLE='lead', PI_TEAM_ID='smoke', PI_TEAM_LEAD_COMPACT_TOKENS='5000')
         (agent / 'embedding.json').write_text('{"mode":"off"}')
         if case == 'decision':
@@ -166,7 +162,7 @@ async def trial(case, cli):
             else:
                 assert state['sessionFile'] == previous and doc_turns == int(case == 'veto'), (state, notices)
                 assert any(e['type'] == 'compaction' for e in old) == (case != 'duplicate'), (case, notices)
-                if case == 'main-off':
+                if case in {'main-off', 'main-running', 'main-result'}:
                     team, = (agent / 'teams').glob('m-*/team.json')
                     assert json.loads(team.read_text())['session'] == state['sessionId']
             if main_switch:
@@ -210,6 +206,8 @@ async def trial(case, cli):
             assert 'work-status true true' in trace and trace.count('before_switch') == 2, trace
         if case == 'midrun':
             assert trace.index('tool_turn idle=false') < trace.index('document') < trace.index('before_switch'), trace
+        if case in {'main-running', 'main-result'}:
+            assert f'run {case}' in trace, trace
         if case not in SWITCHES | {'veto'}:
             assert 'before_switch' not in trace, trace
         print(f'{case}: PASS', flush=True)

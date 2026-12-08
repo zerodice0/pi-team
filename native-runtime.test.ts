@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { teamDir, writeJson, writeTeam } from './registry.ts';
 import { loadNativeRuntime } from './runtime/index.ts';
-import { attentionMessage, resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
+import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
 import { readDelivery, readStatus, runFile, type RunSpec } from './runtime/native/store.ts';
@@ -153,6 +153,23 @@ test('steer goes to a live run, stop ends it, and resume reuses its session', as
   await s.emit('session_shutdown');
 });
 
+test('a tool with no output is shown in member_status but never sent to the lead', async () => {
+  const id = team();
+  const s = await lead(id);
+  const runId = 'r-abcdefgh-000002';
+  mkdirSync(join(teamDir(id), 'runs', runId, 'control'), { recursive: true });
+  writeJson(runFile(id, runId, 'spec.json'), { v: 1, runId, team: id, role: 'coder', preset: 'example', label: 'serve', cwd: '/', ownerSession: 'x', background: true, createdAt: 0 });
+  const now = Date.now();
+  writeJson(runFile(id, runId, 'status.json'), { v: 1, state: 'running', pid: process.pid, at: now, startedAt: now - 15 * 60_000,
+    attention: { tool: 'bash', since: now - 12 * 60_000, callId: 'c1' } });
+  s.delivery.kick();
+  assert.equal(s.sent.length, 0);
+  assert.match((await s.call('member_status', {})).content[0].text, /r-abcdefgh-000002 coder running 15m · bash quiet 12m · serve/);
+  assert.equal(s.delivery.blockers().activeRuns, 1);
+  writeJson(runFile(id, runId, 'status.json'), { v: 1, state: 'done', at: now, endedAt: now });
+  await s.emit('session_shutdown');
+});
+
 test('a process that dies without a final record is lost and still delivered', async () => {
   const id = team();
   const s = await lead(id);
@@ -172,7 +189,6 @@ test('messages stay within their size limits', () => {
   assert.ok(long.length <= 2700 + 200, String(long.length));
   assert.ok(long.includes('[cut]'));
   assert.ok(RESULT_TEXT_MAX <= 2500);
-  assert.ok(attentionMessage(spec, { tool: 'bash', since: Date.now() - 11 * 60_000, callId: 'c' }).length <= 300);
 });
 
 test('lead compaction names results the lead never answered, without a new turn', async () => {

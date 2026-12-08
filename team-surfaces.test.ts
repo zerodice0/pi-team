@@ -7,7 +7,6 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { visibleWidth, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import type { MainState } from './main-state.ts';
 import { after, test, type TestContext } from 'node:test';
@@ -32,8 +31,9 @@ const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
 const { presetCatalog } = await import('./presets.ts');
 const { formatSkillsForPrompt, loadSkills } = await import('@earendil-works/pi-coding-agent');
-const { guardDelegation, registerTeamReport } = await import('./index.ts');
-const { teamRunHint } = await import('./runtime/index.ts');
+const { registerTeamReport } = await import('./index.ts');
+// Members start as a stand-in for pi that reports to its run folder and exits.
+process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, join(dirname(new URL(import.meta.url).pathname), 'runtime/native/fixtures/fake-pi.mjs')]);
 const { closeGuide, closeTeam, leadPrompt } = await import('./lifecycle.ts');
 const { loadStats, retroAsk, retroDraft, retroReport, statsDir, trackRun } = await import('./stats.ts');
 const { board, status, widget } = await import('./board.ts');
@@ -112,6 +112,36 @@ test('the empty main panel card has details, routes, and an explanation instead 
   ]);
   assert.equal(lines[0].right?.[0][0], 'this session');
   assert.equal(lines.at(-1)?.left.at(-1)?.[1], 'dim');
+});
+
+test('panel and board show member tokens, runs still starting, quiet tools and results not yet delivered', () => {
+  const cwd = checkout('runs-view');
+  const team = fixture('runs-view', cwd);
+  lead(team, { state: 'working', tokens: 120_000 });
+  const now = Date.now();
+  const run = (runId: string, label: string, status: object, delivery?: object) => {
+    const dir = join(teamDir(team.id), 'runs', runId);
+    writeJson(join(dir, 'spec.json'), { v: 1, runId, team: team.id, role: label.split(' ')[0], preset: 'claude', label, cwd, ownerSession: 'x', background: true, createdAt: now - 60_000 });
+    writeJson(join(dir, 'status.json'), { v: 1, at: now, ...status });
+    if (delivery) writeJson(join(dir, 'delivery.json'), { v: 1, at: now, ...delivery });
+  };
+  run('r-aaaaaaaa-00000a', 'task fix the timeout', { state: 'running', pid: process.pid, startedAt: now - 60_000,
+    attention: { tool: 'bash', since: now - 12 * 60_000, callId: 'c1' } });
+  run('r-aaaaaaaa-00000b', 'scout read the logs', { state: 'starting', at: now });
+  run('r-aaaaaaaa-00000c', 'reviewer check the diff', { state: 'done', endedAt: now });
+  run('r-aaaaaaaa-00000d', 'task old work', { state: 'done', endedAt: now }, { state: 'delivered' });
+  writeJson(join(teamDir(team.id), 'members', 'task-1.json'), { key: 'task-1', role: 'task', runId: 'r-aaaaaaaa-00000a', pid: process.pid,
+    sessionId: 'task-session', at: now, startedAt: now - 60_000, state: 'working', tool: 'bash', task: 'Fix the timeout', tokens: 45_300, sideEffects: true });
+  const d = status(team);
+  assert.deepEqual(d.pending.map(r => r.runId), ['r-aaaaaaaa-00000b']);
+  assert.deepEqual(d.undelivered.map(r => r.runId), ['r-aaaaaaaa-00000c']);
+  const text = (lines: { left: [string, ...unknown[]][] }[]) => lines.map(l => l.left.map(([t]) => t).join('').trim());
+  const panel = text(teamLines(d, 60, now, 'detail', [team], undefined, true));
+  assert.ok(panel.some(l => /task-1\s+bash · quiet 12m/.test(l)), panel.join('\n'));
+  assert.ok(panel.some(l => /Fix the timeout · .*45k tok/.test(l)), panel.join('\n'));
+  assert.ok(panel.some(l => /scout\s+starting/.test(l)), panel.join('\n'));
+  assert.ok(panel.includes('⧗ 1 result on the way: reviewer'), panel.join('\n'));
+  assert.match(JSON.stringify(teamLines(d, 60, now, 'summary')[0].right), /2 live · 0 finished · 165k tok/);
 });
 
 test('the main headings keep the full state label and only the owner sees the clipped question', () => {
@@ -201,7 +231,6 @@ function session(cwd: string, key: string, installMain = true,
   const handlers = new Map<string, ((event: any, context: ExtensionContext) => unknown)[]>();
   const listeners = new Map<string, (event: unknown) => void>();
   const blocked: unknown[] = [];
-  const agents = new Map<string, { tools: string[]; excludeTools: string[]; systemPrompt: string; skills: string[] }>();
   const notices: [string, string][] = [];
   const sent: { customType: string; content: string }[] = [];
   const tools = new Map<string, { name: string; execute(id: string, args: object, signal?: AbortSignal, update?: unknown, ctx?: ExtensionContext): Promise<{ content: { text: string }[] }> }>();
@@ -214,12 +243,7 @@ function session(cwd: string, key: string, installMain = true,
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
     events: {
-      emit(name: string, value: { name: string; definition: NonNullable<ReturnType<typeof agents.get>>; result?: unknown }) {
-        if (name === 'pi-subagents:runtime-agent-register:v1') {
-          assert.ok(!agents.has(value.name));
-          agents.set(value.name, value.definition);
-          value.result = { ok: true, registration: { dispose() { assert.ok(agents.delete(value.name)); } } };
-        }
+      emit(name: string, value: unknown) {
         if (name === 'herdr:blocked') blocked.push(value);
         listeners.get(name)?.(value);
       },
@@ -235,7 +259,7 @@ function session(cwd: string, key: string, installMain = true,
     sendMessage(message: { customType: string; content: string }) { sent.push(message); },
   };
   const ctx = {
-    cwd, hasUI: false, isIdle: () => idle,
+    cwd, hasUI: false, isIdle: () => idle, isProjectTrusted: () => false,
     ui: { notify: (message: string, level: string) => notices.push([message, level]) },
     sessionManager: { getSessionId: () => key, getSessionFile: () => undefined, getEntries: () => [],
       getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset } }], buildSessionProjection: () => ({ messages: [] }) },
@@ -249,7 +273,16 @@ function session(cwd: string, key: string, installMain = true,
     }
   };
   const team = () => getTeam(mainTeamId(key))!;
-  return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, agents, notices, state: () => team().mainState,
+  // The roles member_run can start now, by role name, with the definition each runs with.
+  const agents = { has: (role: string) => main.memberRoles().has(role), get: (role: string) => main.memberRoles().get(role),
+    keys: () => main.memberRoles().keys(), get size() { return main.memberRoles().size; } };
+  // Starts a member as the main session would; returns the refusal, or undefined once it started.
+  const run = async (role: string) => {
+    await waitFor(() => tools.has('member_run'));
+    try { await tools.get('member_run')!.execute('run', { role, task: `Brief for ${role}` }, undefined, undefined, ctx); return undefined; }
+    catch (e) { return e instanceof Error ? e.message : String(e); }
+  };
+  return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, agents, run, notices, state: () => team().mainState,
     setIdle: (value: boolean) => { idle = value; }, active: () => active, sent };
 }
 
@@ -262,35 +295,28 @@ async function mainPrompt(emit: ReturnType<typeof session>['emit']) {
 test('main mode reconciles added and removed roles without restarting', async t => {
   const cwd = checkout('live-roles');
   let presets = structuredClone(sessionPresets);
-  const { agents, emit, main } = session(cwd, 'live-roles-owner', true, () => ({ presets, problems: {}, warnings: {}, dropped: {} }));
+  const { agents, emit, main, run } = session(cwd, 'live-roles-owner', true, () => ({ presets, problems: {}, warnings: {}, dropped: {} }));
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
   const prompt = () => mainPrompt(emit);
-  const launch = (input: object, toolName = 'subagent') => emit('tool_call', { toolName, toolCallId: 'call', input });
-  assert.match(await prompt(), /- pi-team\.scout\b/);
-  assert.ok(agents.has('pi-team.scout'));
-  assert.equal(await launch({ agent: 'pi-team.scout' }), undefined);
+  assert.match(await prompt(), /^- scout\b/m);
+  assert.ok(agents.has('scout'));
 
   const { scout, ...remaining } = presets.test;
   presets = { test: { ...remaining, artist: { models: scout.models, description: 'Illustrates.' } } };
   const refreshed = await prompt();
-  assert.doesNotMatch(refreshed, /pi-team\.scout\b/);
-  assert.match(refreshed, /- pi-team\.artist: Illustrates\./);
-  assert.ok(!agents.has('pi-team.scout'));
-  assert.ok(agents.has('pi-team.artist'));
+  assert.doesNotMatch(refreshed, /^- scout\b/m);
+  assert.match(refreshed, /^- artist: Illustrates\./m);
+  assert.ok(!agents.has('scout'));
+  assert.ok(agents.has('artist'));
   assert.equal(main.preset(), 'test');
-  for (const input of [{ agent: 'pi-team.scout' }, { tasks: [{ agent: 'pi-team.scout' }] },
-    { options: { chain: [{ parallel: [{ agent: 'pi-team.scout' }] }] } }]) {
-    assert.match((await launch(input))?.reason ?? '', /pi-team\.scout is no longer in preset test.*\/reload.*\/team main test/);
-  }
-  assert.equal(await launch({ agent: 'pi-team.artist' }), undefined);
+  assert.match(await run('scout') ?? '', /^Role scout is not available in preset test\. Use one of: .*artist/);
 
   // A preset edit between the prompt and a tool call must take effect too.
   delete presets.test.artist;
-  assert.match((await launch({ agent: 'pi-team.artist' }, 'subagent_launch'))?.reason ?? '', /no longer in preset test/);
-  assert.ok(!agents.has('pi-team.artist'));
-  assert.ok(agents.has('pi-team.task'));
-  assert.equal(await launch({ agent: 'outside-team' }), undefined);
+  assert.match(await run('artist') ?? '', /^Role artist is not available in preset test/);
+  assert.ok(!agents.has('artist'));
+  assert.ok(agents.has('task'));
 });
 
 test('main mode gives the reason when its active preset becomes invalid or missing', async t => {
@@ -300,30 +326,28 @@ test('main mode gives the reason when its active preset becomes invalid or missi
   const orchestrator = { models: ['mock/main:off'] };
   const scout = { models: ['mock/member:off'], description: 'Inspect.' };
   writePreset({ orchestrator, scout });
-  const { agents, emit } = session(cwd, 'live-preset-errors-owner', true, () => presetCatalog(cwd));
+  const { agents, emit, run } = session(cwd, 'live-preset-errors-owner', true, () => presetCatalog(cwd));
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
-  const launch = (agent = 'pi-team.scout') => emit('tool_call', { toolName: 'subagent', toolCallId: 'call', input: { agent } });
-  assert.equal(await launch(), undefined);
+  assert.ok(agents.has('scout'));
 
   writePreset({ orchestrator: { models: ['@missing'] }, scout });
   const invalid = 'Preset test is invalid: role orchestrator uses slot @missing, which this preset does not define';
   assert.ok((await mainPrompt(emit)).includes(invalid));
   assert.equal(agents.size, 0);
-  assert.equal((await launch())?.reason, `${invalid}. Check the preset, then run /reload or /team main test.`);
-  assert.equal(await launch('outside-team'), undefined);
+  assert.equal(await run('scout'), `${invalid}. Check the preset, then run /reload or /team main test.`);
 
   writeJson(file, { version: 3 });
   const unreadable = `Cannot read preset test: Unsupported presets version in ${file}: 3`;
-  assert.ok((await launch())?.reason.includes(unreadable));
+  assert.ok((await run('scout'))?.includes(unreadable));
   assert.ok((await mainPrompt(emit)).includes(unreadable));
 
   rmSync(file);
-  assert.match((await launch())?.reason ?? '', /^Unknown preset: test\./);
+  assert.match(await run('scout') ?? '', /^Unknown preset: test\. Check the preset/);
   assert.match(await mainPrompt(emit), /Unknown preset: test\. Delegation is unavailable/);
   writePreset({ orchestrator, scout });
-  assert.equal(await launch(), undefined);
-  assert.ok(agents.has('pi-team.scout'));
+  await mainPrompt(emit);
+  assert.ok(agents.has('scout'));
 });
 
 test('main mode refuses a formerly registered role when a live preset edit drops it', async t => {
@@ -334,20 +358,20 @@ test('main mode refuses a formerly registered role when a live preset edit drops
     mix: { roles: { retired: { ...retired, description } } },
   } });
   writePatch('A temporary role.');
-  const { agents, ctx, emit, notices } = session(cwd, 'live-preset-warnings-owner', true, () => presetCatalog(cwd), 'mix');
+  const { agents, ctx, emit, notices, run } = session(cwd, 'live-preset-warnings-owner', true, () => presetCatalog(cwd), 'mix');
   ctx.hasUI = true;
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
-  assert.ok(agents.has('pi-team.retired'));
+  assert.ok(agents.has('retired'));
   assert.equal(notices.length, 0);
 
   writePatch();
-  const refusal = await emit('tool_call', { toolName: 'subagent_launch', toolCallId: 'call', input: { agent: 'pi-team.retired' } });
   const reason = presetCatalog(cwd).dropped.mix?.retired;
-  assert.deepEqual(refusal, { block: true, reason });
-  assert.doesNotMatch(refusal!.reason, /\/reload/);
-  assert.ok(!agents.has('pi-team.retired'));
-  assert.ok(agents.has('pi-team.scout'));
+  assert.ok(reason);
+  assert.equal(await run('retired'), reason);
+  assert.doesNotMatch(reason, /\/reload/);
+  assert.ok(!agents.has('retired'));
+  assert.ok(agents.has('scout'));
   assert.deepEqual(notices, [[`Warning: ${reason}`, 'warning']]);
 });
 
@@ -356,7 +380,7 @@ test('main mode hides host skills from the active preset only in the prompt', as
   const hostFile = join(root, 'presets.json');
   const projectFile = join(cwd, '.pi/teams/presets.json');
   const names = ['cloudflare', 'reference-to-3d', 'host-optional-fixture', 'host-core-fixture', 'other-preset-fixture',
-    'lead-only-fixture', 'herdr-agent-messenger', 'fluent-korean', 'pi-subagents', 'bitwarden-agent', 'remote-adb', 'report-page', 'herdr-gpui-browser'];
+    'lead-only-fixture', 'herdr-agent-messenger', 'fluent-korean', 'bitwarden-agent', 'remote-adb', 'report-page', 'herdr-gpui-browser'];
   const home = checkout('host-skill-filter-home');
   const previousHome = process.env.HOME;
   process.env.HOME = home;
@@ -371,7 +395,7 @@ test('main mode hides host skills from the active preset only in the prompt', as
     writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Fixture ${name}.\n---\nWorkflow for ${name}.\n`);
   }
   writeJson(hostFile, { version: 2, presets: {
-    mix: { roles: { orchestrator: { skills: ['lead-only-fixture'] }, 'cloud-dev': { optionalSkills: ['host-optional-fixture', 'pi-subagents'] } } },
+    mix: { roles: { orchestrator: { skills: ['lead-only-fixture'] }, 'cloud-dev': { optionalSkills: ['host-optional-fixture'] } } },
     other: { extends: 'mix', roles: { 'cloud-dev': { skills: ['other-preset-fixture'] } } },
   } });
   const writeRoles = (roles: object) => writeJson(projectFile, { version: 2, presets: { mix: { roles } } });
@@ -400,10 +424,10 @@ test('main mode hides host skills from the active preset only in the prompt', as
   assert.deepEqual([...first.text.matchAll(/<name>([^<]+)<\/name>/g)].map(match => match[1]), first.skills.map(skill => skill.name));
   assert.equal((await turn(runtime)).text, first.text);
 
-  const cloud = runtime.agents.get('pi-team.cloud-dev')!;
-  for (const name of ['cloudflare', 'host-optional-fixture', 'pi-subagents']) assert.ok(cloud.skills.includes(name));
+  const cloud = runtime.agents.get('cloud-dev')!;
+  for (const name of ['cloudflare', 'host-optional-fixture']) assert.ok(cloud.skills.includes(name));
   assert.match(cloud.systemPrompt, /Core skill host-core-fixture:.*\n\nWorkflow for host-core-fixture\./);
-  assert.ok(runtime.agents.get('pi-team.modeler')!.skills.includes('reference-to-3d'));
+  assert.ok(runtime.agents.get('modeler')!.skills.includes('reference-to-3d'));
   const loaded = await runtime.tools.get('team_role_skills')!.execute('load-cloud', { action: 'load', role: 'cloud-dev' });
   assert.match(loaded.content[0].text, /Loaded cloud-dev skills:/);
   assert.match(loaded.content[0].text, /Core skill host-core-fixture/);
@@ -451,21 +475,21 @@ test('main mode keeps repository skill scoping and treats skills at home as host
     };
     await emit('session_start', { reason: 'startup' });
     assert.deepEqual(await promptSkills(), isHome ? [] : [name, hostName]);
-    assert.ok(agents.get('pi-team.reviewer')?.skills.includes(name));
-    assert.ok(agents.get('pi-team.reviewer')?.skills.includes(hostName));
+    assert.ok(agents.get('reviewer')?.skills.includes(name));
+    assert.ok(agents.get('reviewer')?.skills.includes(hostName));
     const localPresetFile = join(cwd, '.pi/teams/presets.json');
     if (!isHome) {
       mkdirSync(dirname(localPresetFile), { recursive: true });
       symlinkSync(hostPresetFile, localPresetFile);
       assert.deepEqual(await promptSkills(), [name, hostName]);
-      assert.ok(agents.get('pi-team.reviewer')?.skills.includes(hostName));
+      assert.ok(agents.get('reviewer')?.skills.includes(hostName));
       rmSync(localPresetFile);
     }
     writeJson(localPresetFile, { version: 2, presets: { mix: { roles: { task: { skills: [name] } } } } });
     assert.deepEqual(await promptSkills(), isHome ? [] : [hostName]);
-    assert.equal(agents.get('pi-team.reviewer')?.skills.includes(name), isHome);
-    assert.ok(agents.get('pi-team.reviewer')?.skills.includes(hostName));
-    assert.ok(agents.get('pi-team.task')?.skills.includes(name));
+    assert.equal(agents.get('reviewer')?.skills.includes(name), isHome);
+    assert.ok(agents.get('reviewer')?.skills.includes(hostName));
+    assert.ok(agents.get('task')?.skills.includes(name));
   }
 });
 
@@ -474,7 +498,7 @@ test('restored main mode keeps mix members and does not repeat a dropped-role wa
   const file = join(cwd, '.pi', 'teams', 'presets.json');
   const load = () => presetCatalog(cwd);
   const expected = Object.keys(load().presets.mix).filter(role => role !== 'orchestrator' && role !== 'image')
-    .map(role => `pi-team.${role}`).sort();
+    .sort();
   const models = ['anthropic/claude-opus-5-5:max'];
   writeJson(file, { version: 2, presets: { mix: { roles: { modeler: { models }, 'mech-modeler': { models } } } } });
   const make = () => {
@@ -490,7 +514,7 @@ test('restored main mode keeps mix members and does not repeat a dropped-role wa
   assert.equal(first.main.preset(), 'mix');
   assert.deepEqual([...first.agents.keys()].sort(), expected);
   assert.deepEqual(first.notices, [[`Warning: ${reason}`, 'warning']]);
-  assert.doesNotMatch(await mainPrompt(first.emit), /pi-team\.mech-modeler/);
+  assert.doesNotMatch(await mainPrompt(first.emit), /^- mech-modeler\b/m);
   await mainPrompt(first.emit);
   assert.equal(first.notices.length, 1);
   await first.emit('session_shutdown', { reason: 'reload' });
@@ -500,143 +524,36 @@ test('restored main mode keeps mix members and does not repeat a dropped-role wa
   await reloaded.emit('session_start', { reason: 'reload' });
   assert.equal(reloaded.main.preset(), 'mix');
   assert.deepEqual([...reloaded.agents.keys()].sort(), expected);
-  const refusal = await reloaded.emit('tool_call', { toolName: 'subagent', toolCallId: 'call', input: { agent: 'pi-team.mech-modeler' } });
-  assert.deepEqual(refusal, { block: true, reason });
-  assert.match(refusal!.reason, /Add a one-line description or remove the role from that file\./);
-  assert.doesNotMatch(refusal!.reason, /\/reload/);
+  const refusal = await reloaded.run('mech-modeler');
+  assert.equal(refusal, reason);
+  assert.match(refusal!, /Add a one-line description or remove the role from that file\./);
+  assert.doesNotMatch(refusal!, /\/reload/);
   await mainPrompt(reloaded.emit);
   await mainPrompt(reloaded.emit);
   assert.deepEqual(reloaded.notices, []);
 });
 
-test('main mode re-registers a kept role only when its agent definition changes', async t => {
+test('main mode rebuilds a kept role only when its definition changes', async t => {
   const cwd = checkout('live-role-definition');
   const presets = structuredClone(sessionPresets);
   const { agents, emit } = session(cwd, 'live-role-definition-owner', true, () => ({ presets, problems: {}, warnings: {}, dropped: {} }));
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
-  const editor = agents.get('pi-team.editor')!;
-  const scout = agents.get('pi-team.scout')!;
+  const editor = agents.get('editor')!;
+  const scout = agents.get('scout')!;
   await mainPrompt(emit);
-  assert.equal(agents.get('pi-team.editor'), editor);
+  assert.equal(agents.get('editor'), editor);
 
   presets.test.editor = { ...presets.test.editor, readOnly: true, prompt: 'Inspect the change without editing.' };
-  const launch = () => emit('tool_call', { toolName: 'subagent', toolCallId: 'call', input: { agent: 'pi-team.editor' } });
-  assert.equal(await launch(), undefined);
-  const updated = agents.get('pi-team.editor')!;
+  await mainPrompt(emit);
+  const updated = agents.get('editor')!;
   assert.notEqual(updated, editor);
   assert.ok(!updated.tools.includes('edit'));
   assert.ok(updated.excludeTools.includes('edit'));
   assert.match(updated.systemPrompt, /Inspect the change without editing\./);
-  assert.equal(agents.get('pi-team.scout'), scout);
+  assert.equal(agents.get('scout'), scout);
   await mainPrompt(emit);
-  assert.equal(agents.get('pi-team.editor'), updated);
-});
-
-test('main mode resolves direct and structured team outputs against the caller cwd', async t => {
-  const cwd = checkout('main-output');
-  const { emit } = session(cwd, 'main-output-owner');
-  t.after(() => emit('session_shutdown', { reason: 'quit' }));
-  await emit('session_start', { reason: 'startup' });
-  const call = (input: object) => emit('tool_call', { toolName: 'subagent', toolCallId: 'out', input });
-  const scout = { agent: 'pi-team.scout', task: 'Inspect the routes.', cwd: 'child' };
-  const editor = { agent: 'pi-team.editor', task: 'Revise the notes.' };
-  const out = 'artifacts/notes/x.md';
-  for (const input of [
-    { ...scout, output: out }, { ...scout, options: { output: out } },
-    { ...scout, action: 'null', options: { output: out } },
-    { tasks: [editor, scout], output: out }, { chain: [scout, { parallel: [editor] }], options: { output: out } },
-  ]) {
-    assert.equal(await call(input), undefined);
-    assert.equal(input.output ?? input.options?.output, join(cwd, out));
-  }
-  for (const output of [false, true, 'null', 'false', 'true', '', join(cwd, 'absolute.md')]) {
-    const input = { ...scout, options: { output } };
-    assert.equal(await call(input), undefined);
-    assert.equal(input.options.output, output);
-  }
-  for (const input of [{ agent: 'outside-team', output: out }, { action: 'resume', id: 'original', output: out }]) {
-    assert.equal(await call(input), undefined);
-    assert.equal(input.output, out);
-  }
-});
-
-test('the lead resolves read-only team outputs in its worktree and still disallows workflows', async t => {
-  const cwd = checkout('lead-output');
-  const team = { ...fixture('lead-output', cwd), preset: 'test' };
-  const { emit, api } = session(cwd, 'lead-output-owner', false);
-  t.after(() => emit('session_shutdown', { reason: 'quit' }));
-  const roles = new Map([['scout', { dispose() {} }]]);
-  guardDelegation(api, team, sessionPresets, roles, () => {});
-  const call = (input: object) => emit('tool_call', { toolName: 'subagent', toolCallId: 'out', input });
-  const scout = { agent: 'pi-team.test-scout', task: 'Inspect the routes.' };
-  const out = 'artifacts/notes/x.md';
-  const input = { ...scout, options: { output: out } };
-  assert.equal(await call(input), undefined);
-  assert.equal(input.options.output, join(cwd, out));
-  const workflow = { tasks: [scout], output: out };
-  assert.ok((await call(workflow))?.block);
-  assert.equal(workflow.output, out);
-  for (const input of [{ workflow: 'return 1;' }, { agent: 'unknown', options: { workflow: '' } }]) {
-    const denied = await call(input);
-    assert.ok(denied?.block);
-    assert.match(denied.reason, /workflow.*subagent\(\{"agent":"pi-team.test-scout","task":/);
-    assert.doesNotMatch(denied.reason, /Unknown team agent/);
-  }
-});
-
-test('run results retain native errors and add team-specific next steps', async () => {
-  const id = 'fixture-run';
-  const { api } = session(checkout('run-hints'), 'run-hints-owner', false);
-  let reads = 0;
-  let statusText = `Run: ${id}\nState: running`;
-  api.events.on('subagents:rpc:v1:request', raw => {
-    const request = raw as { requestId: string; method: string; params: { id: string } };
-    assert.deepEqual([request.method, request.params.id], ['status', id]);
-    reads++;
-    api.events.emit(`subagents:rpc:v1:reply:${request.requestId}`, { success: true, data: { text: statusText } });
-  });
-  const result = (action: string, text: string, isError = true) => teamRunHint(api, {
-    type: 'tool_result', toolCallId: 'call', toolName: 'subagent', input: { action, ...(action === 'steer' ? { runId: id } : { id }) },
-    isError, content: [{ type: 'text', text }], details: undefined,
-  });
-  for (const [action, text, error, hint] of [
-    ['resume', `Async child '${id}' index 0 is still running.`, true, /"fixture-run".*team_send/],
-    ['steer', `Async run '${id}' is complete and cannot be steered.`, true, /"fixture-run".*"action":"resume","id":"fixture-run"/],
-    ['status', 'Async run not found. Provide id or dir.', true, /"fixture-run".*subagent\(\{"action":"status"\}\)/],
-    ['status', `Run: ${id}\nState: live foreground\nAgent: task`, false, /"fixture-run".*team_send/],
-    ['status', `Run: ${id}\nState: completed\nAgent: task`, false, /"fixture-run".*"action":"resume"/],
-  ] as const) {
-    const patched = await result(action, text, error);
-    assert.equal(patched?.content[0].type === 'text' && patched.content[0].text, text);
-    const extra = patched?.content.at(-1);
-    assert.match(extra?.type === 'text' ? extra.text : '', hint);
-  }
-  assert.equal(await result('resume', 'Successfully resumed', false), undefined);
-  assert.equal(await result('steer', 'Missing message'), undefined);
-  assert.equal(reads, 0);
-  const fallback = async () => {
-    const extra = (await result('steer', `No active foreground run found for '${id}'.`))?.content.at(-1);
-    return extra?.type === 'text' ? extra.text : '';
-  };
-  assert.match(await fallback(), /"fixture-run".*team_send/);
-  statusText = `Run: ${id}\nState: complete\nRevive child: subagent({ action: "resume", id: "${id}", message: "...", options: { index: 2 } })`;
-  assert.match(await fallback(), /"fixture-run".*index: 2/);
-  statusText = `Run: ${id}\nState: failed\nResume: unavailable; no child session file was persisted.`;
-  assert.match(await fallback(), /"fixture-run" cannot be resumed/);
-  assert.equal(reads, 3);
-});
-
-test('main and lead prompts treat a long-running tool notice as a status signal only', async t => {
-  const cwd = checkout('attention');
-  const { emit } = session(cwd, 'attention-owner');
-  t.after(() => emit('session_shutdown', { reason: 'quit' }));
-  await emit('session_start', { reason: 'startup' });
-  const sections: Record<string, string> = {};
-  await emit('before_agent_start', { systemPromptOptions: { sections } });
-  const pattern = /^- If a needs-attention notice only reports a long-running tool or no recent output, check status once if unsure; do not steer or tell the user unless the run is stuck or failed\.$/m;
-  assert.match(sections['pi-team-main'], pattern);
-  assert.match(leadPrompt({ ...fixture('lead-attention', cwd), preset: 'test' }, sessionPresets), pattern);
+  assert.equal(agents.get('editor'), updated);
 });
 
 test('both coordinator prompts delegate command-heavy work and consolidate user reports', async t => {
@@ -818,7 +735,7 @@ test('scout telemetry saves distinct successful read paths without merging resum
   await read('a.ts');
   await read(join(cwd, 'a.ts'));
   await read('b.ts', true);
-  await read('subagent-artifacts/123_task_output.md');
+  await read('/home/user/.pi/agent/teams/other-team/runs/r-abc12345-0000ff/result.md');
   await before('You are reviving a previous subagent conversation. Original run: scout-1');
   await read('c.ts');
   await emit('agent_settled');
@@ -1011,9 +928,8 @@ test('checkpoints resume from stats after reload and from the original mail afte
 
 test('main mode persists waiting and done, delivers questions even with a busy registry, and releases blocked on off', async t => {
   const cwd = checkout('lifecycle');
-  const run = join(temp, 'async-run');
   herdrEnv(t, { PATH: `${fakeBin}:${process.env.PATH}` });
-  const { tools, ctx, emit, blocked, main, listeners, team, state, setIdle, active } = session(cwd, 'lifecycle-owner');
+  const { tools, ctx, emit, blocked, main, team, state, setIdle, active } = session(cwd, 'lifecycle-owner');
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   assert.equal(tools.has('team_ask'), false);
   assert.equal(tools.has('team_role_skills'), false);
@@ -1028,27 +944,12 @@ test('main mode persists waiting and done, delivers questions even with a busy r
   setIdle(false);
   await emit('agent_start');
   assert.deepEqual(state(), { phase: 'working' });
-  const launch = { toolName: 'subagent', toolCallId: 'call', input: { agent: 'pi-team.task' } };
-  await emit('tool_call', launch);
-  await emit('tool_result', { ...launch, details: { asyncId: 'async-run', asyncDir: run } });
-  setIdle(true);
-  await emit('agent_settled');
-  assert.deepEqual(state(), { phase: 'waiting', count: 1 });
   member(team(), 'working');
-  const file = join(run, 'status.json');
-  writeJson(file, { state: 'complete' });
+  setIdle(true);
   await emit('agent_settled');
   assert.deepEqual(state(), { phase: 'waiting', count: 1 });
   member(team());
-  const second = { ...launch, toolCallId: 'second' };
-  setIdle(false);
-  await emit('agent_start');
-  await emit('tool_call', second);
-  await emit('tool_result', { ...second, details: { asyncId: 'second-run' } });
-  setIdle(true);
   await emit('agent_settled');
-  assert.deepEqual(state(), { phase: 'waiting', count: 1 });
-  listeners.get('subagent:async-complete')?.({ runId: 'second-run' });
   assert.deepEqual(state(), { phase: 'done' });
 
   setIdle(false);
@@ -1144,7 +1045,7 @@ test('main mode records and updates quality without changing its lifecycle', asy
   await assert.rejects(record([{ member: p.key, firstResultAccepted: false }]), /only available in main mode/);
 });
 
-test('reload carries pending starts; shutdown clears the published phase and resume defers its question', async t => {
+test('reload carries live members; shutdown clears the published phase and resume defers its question', async t => {
   const cwd = checkout('reload');
   herdrEnv(t, { PATH: `${fakeBin}:${process.env.PATH}` });
   const key = 'reload-owner';
@@ -1158,9 +1059,7 @@ test('reload carries pending starts; shutdown clears the published phase and res
   await setImmediate();
   first.setIdle(false);
   await first.emit('agent_start');
-  const launch = { toolName: 'subagent', toolCallId: 'call', input: { agent: 'pi-team.task' } };
-  await first.emit('tool_call', launch);
-  await first.emit('tool_result', { ...launch, details: { asyncId: 'pending-run' } });
+  member(first.team(), 'working');
   first.setIdle(true);
   await first.emit('agent_settled');
   assert.deepEqual(first.state(), { phase: 'waiting', count: 1 });
@@ -1171,7 +1070,8 @@ test('reload carries pending starts; shutdown clears the published phase and res
   await reloaded.emit('session_start', { reason: 'reload' });
   assert.deepEqual(reloaded.state(), { phase: 'waiting', count: 1 });
   await setImmediate();
-  reloaded.listeners.get('subagent:async-complete')?.({ runId: 'pending-run' });
+  member(reloaded.team());
+  await reloaded.emit('agent_settled');
   assert.deepEqual(reloaded.state(), { phase: 'done' });
   await reloaded.tools.get('team_ask')!.execute('ask', { question: 'Resume this question?' });
   await reloaded.emit('session_shutdown', { reason: 'quit' });
@@ -1510,11 +1410,8 @@ test('Herdr panel title drags and card drags do not focus; a card click does', a
   assert.deepEqual(focused(), ['w2:p1']);
 });
 
-test('main mode on the native runtime delegates with member_run and registers nothing with pi-subagents', async t => {
+test('main mode delegates with member_run and delivers the result to the main session', async t => {
   const cwd = checkout('native-main');
-  process.env.PI_TEAM_RUNTIME = 'native';
-  process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, fileURLToPath(new URL('./runtime/native/fixtures/fake-pi.mjs', import.meta.url))]);
-  t.after(() => { delete process.env.PI_TEAM_RUNTIME; delete process.env.PI_TEAM_PI_COMMAND; });
   const key = 'native-main-owner';
   const s = session(cwd, key);
   t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
@@ -1523,9 +1420,9 @@ test('main mode on the native runtime delegates with member_run and registers no
   assert.match(prompt, /lead these roles through member_run/);
   assert.match(prompt, /^- scout\b/m);
   assert.doesNotMatch(prompt, /pi-team\.scout/);
-  assert.equal(s.agents.size, 0);
+  assert.ok(s.agents.has('scout'));
   for (const name of ['member_run', 'member_resume', 'member_steer', 'member_stop', 'member_status', 'member_wait']) assert.ok(s.active().includes(name), name);
-  const ctx = { ...s.ctx, isProjectTrusted: () => false } as ExtensionContext;
+  const ctx = s.ctx;
   await assert.rejects(s.tools.get('member_run')!.execute('c', { role: 'nobody', task: 'x' }, undefined, undefined, ctx), /Role nobody is not available in preset test/);
   const started = await s.tools.get('member_run')!.execute('c', { role: 'scout', task: 'SLEEP 50 look' }, undefined, undefined, ctx);
   const runId = /run (r-[0-9a-z]+-[0-9a-f]+)/.exec(started.content[0].text)![1];

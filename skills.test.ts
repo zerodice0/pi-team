@@ -37,8 +37,7 @@ test('modeler lists Blender procedures, parts and reconstruction skills without 
     assert.match(agent.systemPrompt, /You have your own headless Blender/);
     assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
     assert.ok(blenderTools.every(tool => agent.tools.includes(toolName(tool))));
-    assert.ok(agent.subagentOnlyExtensions.includes(blenderEntry));
-    assert.deepEqual(agent.extensions, []);
+    assert.ok(agent.memberExtensions.includes(blenderEntry));
     assert.deepEqual(agent.skillPath, [roleSkillsDir]);
     for (const name of [...procedures, 'forma-hard-surface']) {
       const body = readFileSync(join(roleSkillsDir, name, 'SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
@@ -143,7 +142,7 @@ test('member report instructions follow their actual tool capabilities', () => {
     assert.match(image, /Changed files; Artifacts\./);
     assert.doesNotMatch(image, /Save the full report before replying/);
     const prompt = roleAgent('mix', 'task', { ...base.task, models: [] }, mode).systemPrompt;
-    assert.match(prompt, /Save the full report before replying\. Use the report path in the brief\. If none is given, use a unique Markdown file under ~\/\.cache\/pi-team\/reports\/: that report file is allowed even if it is outside the repository or worktree write scope\. Do not use the launch output path/);
+    assert.match(prompt, /Save the full report before replying\. Use the report path in the brief\. If none is given, use a unique Markdown file under ~\/\.cache\/pi-team\/reports\/: that report file is allowed even if it is outside the repository or worktree write scope\. Keep writing any other reports/);
     assert.match(prompt, /If you saved the full report, the short final answer is itself the summary:[^\n]+"Full report: <path>" with the absolute path\. Do not add a separate Summary or repeat the full report\./);
     assert.match(prompt, /If you could not save it, put the full report in your final answer, but keep it concise\./);
     assert.match(prompt, /If the final answer contains the full report, open with a Summary well under 1,500 characters:[^\n]+paths of changed files and artifacts[^\n]+Do not repeat the Summary at the end\./);

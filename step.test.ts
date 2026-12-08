@@ -82,7 +82,8 @@ assert.equal(summarizeStep('write', { path: 'src/new.ts', content: 'private cont
 assert.equal(summarizeStep('grep', { path: 'src', pattern: '^function ' }), 'grep ^function');
 assert.equal(summarizeStep('find', { pattern: '*.ts' }), 'find *.ts');
 assert.equal(summarizeStep('ls', { path: 'src' }), 'ls src');
-assert.equal(summarizeStep('subagent', { agent: 'pi-team.claude-task.team-panel', label: 'Cover margin patch', task: 'Full brief' }), 'pi-team.claude-task: Cover margin patch');
+assert.equal(summarizeStep('member_run', { role: 'task', label: 'Cover margin patch', task: 'Full brief' }), 'task: Cover margin patch');
+assert.equal(summarizeStep('member_run', { role: 'scout', task: 'Full brief' }), 'scout');
 assert.equal(summarizeStep('mcp_search', { token: 'xyz', query: 'Cover thumbnails' }), 'mcp_search Cover thumbnails');
 assert.equal(summarizeStep('mcp_login', { token: 'xyz' }), 'mcp_login ***');
 assert.equal(summarizeStep('custom', null), 'custom');

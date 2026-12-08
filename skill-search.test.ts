@@ -102,7 +102,7 @@ test('a query without shared words is ranked by meaning when the server answers'
   assert.deepEqual(names(output).slice(0, 2), ['zz-dog-only', 'zz-dog-and-cat']);
   assert.equal(names(output).length, 3);
   assert.match(output, /- zz-dog-only \(0k chars\): Teach a dog new commands\./);
-  assert.match(output, /To add skills for one member, pass subagent skill:/);
+  assert.match(output, /To add skills for one member, pass member_run skills: \[extra skills...\]; they are added to the role defaults\./);
   const first = fake.embeds.filter(e => e.kind === 'document').length;
   assert.equal(fake.embeds.filter(e => e.kind === 'query').length, 1);
   // The second search reuses the skill vectors from this session and embeds only the query.

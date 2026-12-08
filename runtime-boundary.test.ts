@@ -36,8 +36,8 @@ test('plain sessions never load the native backend: it is reached only through d
   const read = (path: string) => readFileSync(join(root, path), 'utf8');
   const staticImport = /^(?:import|export)\s+(?!type\b)[^;]*?from\s+'([^']+)'/gm;
   const statics = (path: string) => [...read(path).matchAll(staticImport)].map(m => m[1]);
-  // Everything every session loads: runtime/index.ts, its config and the pi-subagents backend.
-  for (const path of ['runtime/index.ts', 'runtime/config.ts', ...readdirSync(join(root, 'runtime', 'pi-subagents')).map(n => `runtime/pi-subagents/${n}`)]) {
+  // Everything every session loads from runtime/: its index, config and the run reader for the panel.
+  for (const path of ['runtime/index.ts', 'runtime/config.ts', 'runtime/runs-view.ts']) {
     assert.deepEqual(statics(path).filter(spec => spec.includes('native')), [], path);
   }
   for (const file of sources(root)) {

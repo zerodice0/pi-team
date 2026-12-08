@@ -1,6 +1,5 @@
 import { isAbsolute, relative, sep } from 'node:path';
 import { commandStart, shellStatements, shellWords } from './shell.ts';
-import { LAUNCH_TOOL } from './runtime/index.ts';
 
 const secretWords = 'token|secret|password|passwd|pwd|key|auth|credential|cookie';
 const secretName = new RegExp(secretWords, 'i');
@@ -197,12 +196,9 @@ export function summarizeStep(tool: string, inputs?: unknown, worktree?: string,
     case 'read': case 'edit': case 'write': detail = path('path', 'filePath'); break;
     case 'grep': case 'find': detail = maskSecrets(str('pattern') ?? '') || path('path'); break;
     case 'ls': detail = path('path'); break;
-    case LAUNCH_TOOL: {
-      const options = args.options as { label?: unknown } | undefined;
-      const label = str('label') ?? (typeof options?.label === 'string' ? options.label : undefined);
-      const agent = maskSecrets(str('agent') ?? str('action') ?? '').replace(/\.team-[a-z0-9-]+$/u, '');
-      // The label is more useful than the generated part of a team agent's name.
-      return limit([agent || name, label && maskSecrets(label)].filter(Boolean).join(': '), 60);
+    case 'member_run': {
+      const label = str('label');
+      return limit([maskSecrets(str('role') ?? '') || name, label && maskSecrets(label)].filter(Boolean).join(': '), 60);
     }
     default: {
       const key = [...new Set([...preferred, ...Object.keys(args)])].find(key => str(key)?.trim());

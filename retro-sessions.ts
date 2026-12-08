@@ -44,7 +44,7 @@ const contents = (value: unknown): string => typeof value === 'string' ? value :
 const terminalAssistant = (reason: unknown) => reason === 'stop' || reason === 'end_turn';
 export function toolErrorKind(tool: string, message: string) {
   // Bucket known failures without exporting their messages, command arguments or tool output.
-  if (/^(?:subagent|subagents_|team_route)/.test(tool)) {
+  if (/^(?:member_|subagent|subagents_|team_route)/.test(tool)) {
     if (/unknown team agent\b/i.test(message)) return 'delegation:unknown-agent';
     if (/workflow.{0,100}(?:not allowed|not supported|forbidden|team role)/i.test(message)) return 'delegation:workflow';
     if (/already running|still running|cannot resume.*running/i.test(message)) return 'delegation:already-running';

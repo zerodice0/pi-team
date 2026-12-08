@@ -3,9 +3,7 @@ import { test } from 'node:test';
 import { canPruneMainTeam, mainLeadLive, mainRecord, mainTeamId, processIdentity } from './main-team.ts';
 import { teamDetails } from './frame.ts';
 import { teamToken } from './herdr-status.ts';
-import { hasParticipantRow } from './runtime/index.ts';
 import { mainHistory } from './main-board.ts';
-import { occupiedSlots, reservationActive } from './main.ts';
 import { cleanGoal, namePattern, ownTeam, refreshIdentity, teamScope, teamTitle, type Participant, type Team } from './registry.ts';
 
 test('team goals preserve multiple lines, strip control characters and have a bounded length', () => {
@@ -117,51 +115,19 @@ test('a stale cached identity does not make the main lead look dead', { skip: !p
   } finally { Date.now = realNow; }
 });
 
-test('the panel does not hide an unregistered child with the same role as a registered child', () => {
-  const launched = { agent: 'pi-team.task', label: 'first task', state: 'running' as const, runId: 'demo', runKind: 'subagent' };
-  const registered = [{ role: 'task', sessionFile: '/test/async-demo/parallel-0/member.jsonl' }];
-  assert.equal(hasParticipantRow({ ...launched, childId: 'step:0' }, registered), true);
-  assert.equal(hasParticipantRow({ ...launched, childId: 'step:1' }, registered), false);
-  assert.equal(hasParticipantRow({ ...launched, childId: 'step:0', runId: 'other' }, registered), false);
-  // A revived run has a new id; its child keeps the session file of the first run in the chain.
-  const revived = { ...launched, childId: 'step:0', runId: 'revived-twice' };
-  const file = registered[0].sessionFile;
-  assert.equal(hasParticipantRow(revived, registered, id => id === 'revived-twice' ? [file] : []), true);
-  assert.equal(hasParticipantRow(revived, registered, () => []), false);
-  assert.equal(hasParticipantRow(revived, registered, () => ['/elsewhere/run-0/session.jsonl']), false);
-});
-
-test('main Messages matches stored foreground reports and background notices to their briefs', () => {
-  const call = (id: string, role: string, label: string) => ({ type: 'toolCall', id, name: 'subagent', arguments: { agent: role, label, task: 'Brief for ' + role } });
-  const result = (toolCallId: string, details: object, timestamp: number) => ({ type: 'message', message: { role: 'toolResult', toolName: 'subagent', toolCallId, details, content: [], timestamp } });
+test('main Messages pairs member_run calls with their result messages and inline results', () => {
+  const call = (id: string, role: string, label: string) => ({ type: 'toolCall', id, name: 'member_run', arguments: { role, label, task: 'Brief for ' + role } });
+  const result = (toolCallId: string, details: object, timestamp: number, text = '') => ({ type: 'message', message: { role: 'toolResult', toolName: 'member_run', toolCallId, details, content: [{ type: 'text', text }], isError: false, timestamp } });
   const entries = [
-    { type: 'message', message: { role: 'assistant', timestamp: 100, content: [call('fg', 'pi-team.task', 'Foreground'), call('bg', 'pi-team.scout', 'Background'), call('other', 'scout', 'Other')] } },
-    result('fg', { results: [{ exitCode: 0, finalOutput: 'Finished task.' }] }, 200),
-    result('bg', { asyncId: 'async-id' }, 300),
-    { type: 'custom_message', customType: 'subagent-notify', timestamp: '1970-01-01T00:00:00.400Z', details: { runs: [{ runId: 'async-id', agent: 'pi-team.scout', status: 'completed' }] },
-      content: 'Background task completed: async-id\n\npi-team.scout:\nFinished scout.' },
+    { type: 'message', message: { role: 'assistant', timestamp: 100, content: [call('fg', 'task', 'Foreground'), call('bg', 'scout', 'Background'), call('bad', 'nobody', 'Refused')] } },
+    result('fg', { runId: 'r-abcdefgh-00000f', role: 'task', label: 'Foreground', state: 'done' }, 200, 'Member task done: Foreground\n\nFinished task.\n\nRun r-abcdefgh-00000f · done · result: /x/result.md'),
+    result('bg', { runId: 'r-abcdefgh-00000b', role: 'scout', label: 'Background' }, 300, 'Started scout run r-abcdefgh-00000b.'),
+    { type: 'message', message: { role: 'toolResult', toolName: 'member_run', toolCallId: 'bad', isError: true, content: [{ type: 'text', text: 'Role nobody is not available' }], timestamp: 310 } },
+    { type: 'custom_message', customType: 'pi-team-run-result', timestamp: '1970-01-01T00:00:00.400Z', details: { runId: 'r-abcdefgh-00000b', role: 'scout', state: 'failed' },
+      content: 'Member scout failed: Background\n\nCould not finish.\n\nRun r-abcdefgh-00000b · failed · result: /x/result.md' },
   ] as Parameters<typeof mainHistory>[0];
-  assert.deepEqual(mainHistory(entries).map(r => [r.label, r.task, r.outcome, r.report]), [
-    ['Background', 'Brief for pi-team.scout', 'done', 'Finished scout.'],
-    ['Foreground', 'Brief for pi-team.task', 'done', 'Finished task.'],
+  assert.deepEqual(mainHistory(entries).map(r => [r.agent, r.label, r.task, r.outcome, r.report]), [
+    ['scout', 'Background', 'Brief for scout', 'failed', 'Could not finish.'],
+    ['task', 'Foreground', 'Brief for task', 'done', 'Finished task.'],
   ]);
-});
-
-test('completed children release their slots in an otherwise active async run', () => {
-  const row = (i: number, state: Participant['state'], runId = 'sample') => ({ role: 'task', key: `task-${i}`, state,
-    pid: state === 'working' ? process.pid : 0, sessionFile: `/sessions/${runId}/run-${i}/session.jsonl` });
-  const launched = { runId: 'sample', counts: new Map([['task', 3]]) };
-  assert.equal(occupiedSlots('task', [], [launched]), 3);
-  assert.equal(occupiedSlots('task', [row(0, 'done'), row(1, 'working')], [launched]), 2);
-  assert.equal(occupiedSlots('task', [row(0, 'done'), row(1, 'working'), row(2, 'failed')], [launched]), 1);
-  assert.equal(occupiedSlots('task', [row(1, 'done', 'other')], [launched]), 3);
-});
-
-test('dead local runners release reservations even when status still says running', () => {
-  assert.equal(reservationActive({ status: 'running', pid: 12 }, () => false), false);
-  assert.equal(reservationActive({ status: 'running', pid: 12 }, pid => pid === 12), true);
-  assert.equal(reservationActive({ status: 'complete', pid: 12 }, () => true), false);
-  assert.equal(reservationActive({ status: 'running', pid: 12, bootId: 'old' }, () => true, { bootId: 'new' }), false);
-  assert.equal(reservationActive({ status: 'running', pid: 12, pidNamespaceScope: 'other' }, () => false, { pidNamespaceScope: 'local' }), true);
-  assert.equal(reservationActive({ status: 'queued' }, () => false), true);
 });
