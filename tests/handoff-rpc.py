@@ -124,12 +124,19 @@ async def trial(label, cli):
                     return texts, any(t.count('Continue from the Next line under Resume') for t in texts)
                 # A heavily loaded host can start the turn late, so the no-resume case also waits generously.
                 deadline = time.monotonic() + (10 if resume else 3)
+                notified = None
                 while True:
                     messages = (await request('get_messages'))['messages']
                     state = await request('get_state')
                     users, seen = resumed(messages)
                     if resume and seen and not state['isStreaming'] and messages[-1].get('role') == 'assistant':
                         break
+                    # The report notice and the resume request come from the same step of the switch, so without a
+                    # resume a short wait after the notice is enough. The check after the next prompt covers the rest.
+                    if not resume and any('Automatic handoff ready' in n for n in notices):
+                        notified = notified or time.monotonic()
+                        if time.monotonic() - notified > .5:
+                            break
                     if time.monotonic() > deadline:
                         break
                     await asyncio.sleep(.05)
@@ -152,6 +159,8 @@ async def trial(label, cli):
                 if case == 'repeat':
                     await request_prompt('/fixture-work-status')
                 await prompt('fixture-peers after' if main_switch else 'Keep the new branch.')
+                if not resume:
+                    assert not resumed((await request('get_messages'))['messages'])[1], case
                 if main_switch:
                     deadline = time.monotonic() + 5
                     while True:
