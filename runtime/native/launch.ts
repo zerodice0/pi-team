@@ -1,5 +1,5 @@
 // Starting a member: one detached `pi --mode json` process per run. The brief is its stdin, its events
-// go straight to events.jsonl, and it exits by itself once its work settles. No host process, socket
+// are discarded (the session file holds the conversation), and it exits by itself once its work settles. No host process, socket
 // or port is involved, and the launching session can exit or reload without affecting it.
 import { spawn } from 'node:child_process';
 import { closeSync, openSync, realpathSync, writeFileSync } from 'node:fs';
@@ -97,10 +97,10 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
     writeFileSync(runFile(spec.team, runId, 'brief.md'), request.task, { mode: 0o600 });
     writeStatus(spec.team, runId, { state: 'starting', at: now });
     const [command, ...prefix] = piCommand();
-    const fds = [openSync(runFile(spec.team, runId, 'brief.md'), 'r'), openSync(runFile(spec.team, runId, 'events.jsonl'), 'a', 0o600), openSync(runFile(spec.team, runId, 'stderr.log'), 'a', 0o600)];
+    const fds = [openSync(runFile(spec.team, runId, 'brief.md'), 'r'), openSync(runFile(spec.team, runId, 'stderr.log'), 'a', 0o600)];
     try {
       const child = spawn(command, [...prefix, ...childArgs(spec, request)], {
-        cwd: request.cwd, env: childEnv(spec, request), detached: true, stdio: fds, windowsHide: true,
+        cwd: request.cwd, env: childEnv(spec, request), detached: true, stdio: [fds[0], 'ignore', fds[1]], windowsHide: true,
       });
       child.on('error', error => {
         const status = readStatus(spec.team, runId);

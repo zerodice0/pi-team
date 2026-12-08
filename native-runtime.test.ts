@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { spawn } from 'node:child_process';
@@ -84,6 +84,7 @@ test('a background run starts detached, reports to its folder and delivers its r
   assert.match(s.sent[0].message.content, /echo: SLEEP 100 hello/);
   assert.equal(s.sent[0].options.triggerTurn, true);
   assert.equal(readDelivery(id, runId)?.state, 'queued');
+  assert.ok(!existsSync(join(dirname(runFile(id, runId, 'spec.json')), 'events.jsonl')), 'the child\'s stdout is not kept');
   // Delivered once the entry is in the session; later scans send nothing more.
   s.entries.push({ type: 'custom_message', customType: 'pi-team-run-result', details: { runId } });
   s.delivery.kick();

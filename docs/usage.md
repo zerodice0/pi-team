@@ -6,7 +6,7 @@
 
 - **역할 → 모델 preset:** 팀원 역할은 virtual model(`team/<preset>.<role>`)로 등록되며, fallback 체인과 cooldown을 따라 모델을 고릅니다. preset은 상속 구조이므로, 새 모델이 나오면 모델 별칭 한 줄만 바꿉니다. 기본 preset은 `mix`, `advanced`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다.
 - **메인 모드(`/team main <preset>`):** 메인 세션이 preset의 orchestrator 모델로 실행되고, `member_run`으로 역할별 구성원에게 바로 위임합니다.
-- **구성원 들여다보기:** 팀장과 메인 세션은 `member_status`로 실행 상태를 보고, `member_steer`로 지시를 보내고, `member_stop`으로 멈춥니다. 각 실행의 기록(대화 이벤트 `events.jsonl`, 오류 출력 `stderr.log`, 결과 `result.md`)은 `~/.pi/agent/teams/<team>/runs/<run id>/`에 남습니다.
+- **구성원 들여다보기:** 팀장과 메인 세션은 `member_status`로 실행 상태를 보고, `member_steer`로 지시를 보내고, `member_stop`으로 멈춥니다. 각 실행의 기록(오류 출력 `stderr.log`, 결과 `result.md`)은 `~/.pi/agent/teams/<team>/runs/<run id>/`에 남습니다.
 - **팀 메시징:** 메인 팀과 worktree 팀은 파일 우편함으로 메시지를 주고받고 `replyTo`로 스레드를 잇습니다. 다른 팀과는 팀장끼리만 주고받습니다. 메인 모드를 켜면 메인 세션도 자기 팀의 팀장 주소로 보내고 받습니다.
 - **`/team board`:** 팀의 목표와 worktree, 구성원별 모델과 상태, 현재 사용 중인 도구, 구성원별·팀 전체 토큰, 메시지와 요약을 보여 주는 오버레이입니다. Team 탭에는 아직 시작 중인 run과 결과가 아직 전달되지 않은 run도 나옵니다. 이 세션에서 메인 모드로 위임한 작업과 구성원의 보고도 볼 수 있습니다.
 - **갱신 알림:** pi는 확장 코드를 프로세스가 시작할 때(또는 `/reload` 때) 한 번만 읽습니다. `pi update`나 `git pull`로 pi-team이 바뀌어도 실행 중인 세션은 예전 코드로 계속 돌고, `/new`나 `/resume`으로도 바뀌지 않습니다. 세션이 읽어 둔 커밋과 체크아웃의 현재 커밋이 다르면 입력창 위에 `updated on disk, /reload to use: pi-team a2981d5→b7a2ceb` 한 줄이 나옵니다. `updates.ts`는 다른 pi 확장에 그대로 복사해 쓸 수 있고, 여러 확장이 함께 바뀌어도 한 줄로 모아 보여 줍니다.

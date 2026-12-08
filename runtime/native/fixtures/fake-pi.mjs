@@ -21,6 +21,8 @@ process.on('SIGTERM', () => {
 });
 status({ state: 'running', startedAt, sessionFile: join(dir, 'session.jsonl'), ...(brief.includes('WAITING') ? { waitingSince: [startedAt] } : {}) });
 writeFileSync(join(dir, 'args.json'), JSON.stringify({ argv: process.argv.slice(2), env: { PI_TEAM_ID: process.env.PI_TEAM_ID, PI_SUBAGENT_CHILD: process.env.PI_SUBAGENT_CHILD, PI_TEAM_ROLE: process.env.PI_TEAM_ROLE, HERDR_PANE_ID: process.env.HERDR_PANE_ID, PI_TEAM_MAIN_KEY: process.env.PI_TEAM_MAIN_KEY } }));
+// A real child prints its JSON events here; the launcher must not keep them.
+process.stdout.write('{"type":"agent_start"}\n');
 const sleep = Number(/SLEEP (\d+)/.exec(brief)?.[1] ?? 0);
 const end = (state, text) => { writeFileSync(join(dir, 'result.md'), text); status({ state, startedAt, endedAt: Date.now(), sessionFile: join(dir, 'session.jsonl') }); process.exit(0); };
 const control = join(dir, 'control');

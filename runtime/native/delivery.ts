@@ -68,7 +68,7 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
     if (watching() || !ctxRef) return;
     watched = team;
     mkdir(runsDir(team));
-    try { watcher = watch(runsDir(team), { persistent: false, recursive: true }, () => scan()); watcher.on('error', () => watcher?.close()); }
+    try { watcher = watch(runsDir(team), { persistent: false, recursive: true }, (_event, name) => { if (!name?.endsWith('stderr.log')) scan(); }); watcher.on('error', () => watcher?.close()); }
     catch { /* the poll still finds every change */ }
     poll = setInterval(() => scan(), POLL_MS); poll.unref();
   };

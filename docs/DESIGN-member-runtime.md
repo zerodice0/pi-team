@@ -76,7 +76,7 @@ flowchart LR
   end
   R -- spawn detached<br/>stdin=brief.md --> C["pi --mode json<br/>-ne -e child.ts ..."]
   R -- control/*.json --> S
-  C -- events.jsonl, status.json, result.md --> S
+  C -- status.json, result.md --> S
   S -- control/*.json --> C
   C -- team_send / team_wait --> M[(팀 우편)]
 ```
@@ -86,7 +86,7 @@ flowchart LR
 - **run**: 구성원에게 맡긴 일 하나입니다. ID는 `r-<시각>-<난수>` 형태이고, 같은 ID로 세션 파일을 만듭니다.
 - **자식**: `pi --mode json` 프로세스 하나입니다. 소유 세션의 런타임이 부모와 분리(`detached`, 새 프로세스 그룹)해 띄우고 `unref()`하므로, 부모 pi가 끝나거나 `/reload`해도 남습니다(P0-9).
   - stdin에는 `runs/<runId>/brief.md`를 연 파일을 넘깁니다. pi는 piped stdin을 첫 지시문으로 씁니다. 지시문이 인수에 드러나지 않고 길이 제한도 없습니다.
-  - stdout은 `events.jsonl`, stderr는 `stderr.log`에 바로 붙입니다. 중간에 출력을 옮기는 프로세스가 없습니다.
+  - stdout은 버리고 stderr는 `stderr.log`에 바로 붙입니다(대화는 세션 파일에 있습니다). 중간에 출력을 옮기는 프로세스가 없습니다.
   - JSON 모드는 할 일이 모두 끝나면(`agent_settled` 뒤 대기열이 비면) 스스로 종료합니다. 일이 끝난 구성원이 메모리를 붙잡고 쉬는 일이 없습니다.
 - **구성원 확장(`member.ts`)**: 자식 안에서 run을 관리합니다. `control/`의 명령 파일을 읽어 처리하고, `status.json`과 `result.md`를 쓰고, 멈춤 감지와 선택 제한 시간을 맡습니다(5.5, 5.9). 지금의 `child.ts`가 하던 일에 이 일을 더합니다.
   - 실제 구현: `member.ts`는 만들지 않았습니다. 구성원 확장은 그대로 `child.ts`(메인 모드는 `models.ts`)이고, `PI_TEAM_RUN_DIR`가 있으면 `runtime/native/member-run.ts`의 `memberRun`을 싣습니다(`child.ts` `nativeRun`). 이 문서에서 「`member.ts`」는 이 구성원 확장을 가리킵니다.
@@ -153,7 +153,6 @@ pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 
     brief.md         # 첫 지시문. 자식의 stdin
     system.md        # 역할 시스템 프롬프트. --system-prompt로 넘긴다
     status.json      # 상태, pid, 프로세스 정체, 시작 시각, 현재 단계, 통계. 주로 자식의 구성원 확장이 쓴다(아래 실제 구현)
-    events.jsonl     # 자식의 JSON 이벤트(stdout)
     control/         # 소유 세션이 넣는 명령 파일(5.5)
     result.md        # 마지막 assistant 응답
     delivery.json    # 결과 전달 상태. 소유 세션의 런타임만 쓴다
@@ -169,7 +168,7 @@ pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 
   - 상태를 읽는 쪽(`store.ts` `currentStatus`)은 프로세스가 없어진 살아 있는 상태를 처음 볼 때 `lost`를 씁니다. pid가 없는 `starting`은 30초 동안 기다립니다.
   - 소유 세션은 신호로 끝낸 run에 최종 기록이 없으면 `stopped`나 `timed_out`을 씁니다(`terminate.ts` `endRun`, 5.5, 5.9).
   - 새 필드 `waitedMs`와 `waitingSince`는 구성원이 `team_wait`에서 보낸 시간을 소유 세션에 알려, 자식이 제한 시간을 지키지 못할 때도 같은 방식으로 계산하게 합니다.
-- `events.jsonl`은 스트리밍 조각(`message_update`)까지 담아 커질 수 있습니다. run이 끝나면 구성원 확장이 조각을 뺀 사본으로 바꿉니다. 화면은 끝부분만 읽습니다. 실제 구현: 조각을 빼는 사본은 만들지 않았고, `events.jsonl`은 자식의 stdout 그대로 남습니다. 화면도 이 파일을 읽지 않습니다.
+- 자식의 stdout(JSON 이벤트)은 파일로 남기지 않습니다. 읽는 코드가 없었고 스트리밍 조각까지 담겨 run 하나가 수 MB까지 커졌으며, 대화는 세션 파일에 같은 내용이 있습니다.
 - 기존 `members/<role>-<n>.json`, `teams/stats/` 기록은 그대로 쓰고, run ID로 연결합니다.
 
 ### 5.5 제어 파일
@@ -409,7 +408,7 @@ pi-team 자체는 지금 세션마다 약 45MB를 더합니다(113MB → 158MB).
 
 **메모리 규칙**
 
-- 팀장 쪽 인스턴스는 run 기록을 메모리에 쌓지 않습니다. 살아 있는 run과 최근 끝난 run의 요약(run 하나에 한 줄 크기)만 두고, 대화와 이벤트는 화면이 열릴 때 `events.jsonl` 끝부분만 읽습니다.
+- 팀장 쪽 인스턴스는 run 기록을 메모리에 쌓지 않습니다. 살아 있는 run과 최근 끝난 run의 요약(run 하나에 한 줄 크기)만 두고, 대화는 화면이 열릴 때 세션 파일 끝부분만 읽습니다.
 - 자식의 stdout은 파일에 바로 붙으므로, 팀장 프로세스에 이벤트 스트림 버퍼가 생기지 않습니다.
 - 세션마다 감시는 `runs/` 폴더의 `fs.watch` 하나이고, 살아 있는 run이 없으면 풉니다. 실제 구현에는 3초 폴링 하나가 더 있습니다(5.15).
 - 구성원 자식은 `-ne`로 구성원 확장과 역할 확장만 싣고, pi-subagents를 싣지 않습니다(pi-subagents runner는 자식 안에 pi-subagents를 함께 싣습니다).
