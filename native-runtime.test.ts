@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
@@ -183,6 +183,62 @@ test('cancelling member_wait releases a live run without recording it inline', a
   await s.call('member_stop', { run: runId, mode: 'stop' });
   await until(() => s.sent.length === 1, 20_000);
   assert.notEqual(readDelivery(id, runId)?.state, 'inline');
+  await s.emit('session_shutdown');
+});
+
+test('a session that closes during member_wait gets Session closed. and leaves an ended run undelivered', async () => {
+  const id = team();
+  const s = await lead(id);
+  const ended = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 short' }));
+  const live = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 long' }));
+  await until(() => readStatus(id, live)?.state === 'running', 20_000);
+  const waiting = s.call('member_wait', { runs: [ended, live], seconds: 60 });
+  await until(() => readStatus(id, ended)?.state === 'done');
+  await s.emit('session_shutdown');
+  const reply = (await waiting).content[0].text as string;
+  assert.match(reply, /^Session closed\./);
+  assert.doesNotMatch(reply, /echo:/);
+  assert.equal(readDelivery(id, ended), undefined);
+  assert.equal(readDelivery(id, live), undefined);
+  assert.equal(s.sent.length, 0);
+  await s.call('member_stop', { run: live, mode: 'stop' });
+  await until(() => readStatus(id, live)?.state === 'stopped', 20_000);
+});
+
+test('a session that closes during a foreground run neither stops the run nor records it inline', async () => {
+  const id = team();
+  const s = await lead(id);
+  const call = s.call('member_run', { role: 'coder', task: 'SLEEP 600000 foreground', background: false });
+  await until(() => readdirSync(join(teamDir(id), 'runs')).some(name => readStatus(id, name)?.state === 'running'), 20_000);
+  const runId = readdirSync(join(teamDir(id), 'runs')).find(name => readStatus(id, name)?.state === 'running')!;
+  await s.emit('session_shutdown');
+  const reply = (await call).content[0].text as string;
+  assert.match(reply, /keeps running/);
+  assert.equal(readdirSync(join(teamDir(id), 'runs', runId, 'control')).length, 0, 'no stop command was sent');
+  assert.equal(readDelivery(id, runId), undefined);
+  assert.equal(readStatus(id, runId)?.state, 'running');
+  await s.call('member_stop', { run: runId, mode: 'stop' });
+  await until(() => readStatus(id, runId)?.state === 'stopped', 20_000);
+});
+
+test('cancelling member_wait after a run ended sends its message once and does not record it inline', async () => {
+  const id = team();
+  const s = await lead(id);
+  const ended = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 done early' }));
+  const live = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 long' }));
+  await until(() => readStatus(id, live)?.state === 'running', 20_000);
+  const abort = new AbortController();
+  const waiting = s.call('member_wait', { runs: [ended, live], seconds: 60 }, abort.signal);
+  await until(() => readStatus(id, ended)?.state === 'done');
+  assert.equal(s.sent.length, 0, 'held back while the wait lasts');
+  abort.abort();
+  assert.match((await waiting).content[0].text, /^Cancelled\./);
+  assert.equal(s.sent.length, 1);
+  assert.match(s.sent[0].message.content, /echo: SLEEP 50 done early/);
+  assert.equal(readDelivery(id, ended)?.state, 'queued');
+  assert.equal(readDelivery(id, live), undefined);
+  await s.call('member_stop', { run: live, mode: 'stop' });
+  await until(() => readStatus(id, live)?.state === 'stopped', 20_000);
   await s.emit('session_shutdown');
 });
 

@@ -91,7 +91,7 @@ flowchart LR
 - **구성원 확장(`member.ts`)**: 자식 안에서 run을 관리합니다. `control/`의 명령 파일을 읽어 처리하고, `status.json`과 `result.md`를 쓰고, 멈춤 감지와 선택 제한 시간을 맡습니다(5.5, 5.9). 지금의 `child.ts`가 하던 일에 이 일을 더합니다.
   - 실제 구현: `member.ts`는 만들지 않았습니다. 구성원 확장은 그대로 `child.ts`(메인 모드는 `models.ts`)이고, `PI_TEAM_RUN_DIR`가 있으면 `runtime/native/member-run.ts`의 `memberRun`을 싣습니다(`child.ts` `nativeRun`). 이 문서에서 「`member.ts`」는 이 구성원 확장을 가리킵니다.
 - **resume**: 같은 세션 파일로 자식을 새로 띄웁니다(`--session <파일>`, 새 지시문은 stdin). 대화 앞부분이 같으므로 캐시 보존 시간 안이면 프롬프트 캐시가 그대로 맞습니다(P0-3). 모델을 바꿀 때는 새 프로세스의 `--model`로 바꿉니다.
-- **foreground**: 별도 경로를 두지 않습니다. background와 똑같이 띄우고, 도구 호출이 완료를 기다렸다가 결과를 도구 결과로 돌려줍니다. 도구 호출이 취소되면 run을 멈춥니다.
+- **foreground**: 별도 경로를 두지 않습니다. background와 똑같이 띄우고, 도구 호출이 완료를 기다렸다가 결과를 도구 결과로 돌려줍니다. 도구 호출이 취소되면 run을 멈춥니다. 세션이 닫혀 끝난 호출은 run을 멈추지 않으며, 결과는 다음에 팀을 이끄는 세션이 메시지로 받습니다.
 
 ### 5.2 실행 명세(LaunchSpec)
 
