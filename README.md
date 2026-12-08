@@ -7,6 +7,7 @@
 - pi 1.6 이상과 [pi-subagents](https://www.npmjs.com/package/pi-subagents)가 필요합니다. worktree 팀은 Git 저장소에서 만듭니다.
 - [Herdr](https://herdr.dev)는 선택 사항입니다. Herdr 안에서 실행하면 팀마다 workspace를 만들고 팀장을 띄우며, Herdr 밖에서는 worktree만 만들고 팀장 실행 명령을 안내합니다.
 - 일부 역할은 외부 프로그램(Blender, OpenToonz, REA 등)이 필요합니다. 자세한 내용은 [역할과 스킬](docs/roles-and-skills.md)에 있습니다.
+- 읽기 전용 검토 도구와 `/team ops`는 이 저장소의 Rust 프로그램(`tools/`)을 씁니다. [Rust 툴체인](https://rustup.rs)(`cargo`)이 있으면 처음 필요할 때 `cargo build --release`로 자동 빌드하고, 없거나 빌드가 실패하면 그 도구만 꺼진 채로 나머지 기능은 그대로 동작합니다. [검토 도구와 운영 명령](docs/roles-and-skills.md#읽기-전용-검토-도구와-운영-명령)
 
 ```sh
 pi install npm:pi-subagents
@@ -51,6 +52,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | `/team send <주소> <내용>` | 다른 팀의 팀장(`lead@<team>`)에게 메시지를 보냅니다. 메인 모드나 팀장 세션에서는 자기 팀 구성원에게도 보냅니다. |
 | `/team routes` · `/team model` · `/team effort` | 역할별 모델과 effort를 확인하고 임시로 바꿉니다. |
 | `/team stats` · `/team retro` | 역할별 실행 기록과 회고를 봅니다. |
+| `/team ops stats\|hosts\|test` | 실행 기록 집계(역할별 중단 비율, 소요 시간, 비용, 품질 기록), SSH 호스트별 pi와 pi-team 설치 버전 비교, 격리된 테스트 실행을 모델 비용 없이 실행합니다. 팀장과 메인 세션에는 같은 기능의 `team_ops` 도구도 있습니다. |
 | `/team resume <team>` · `/team close <team>` | 꺼진 팀장을 다시 띄우거나 팀을 닫습니다. |
 | `/team decision <show\|cancel\|republish\|setup>` | 결정 페이지를 확인·취소·재게시하거나 접근 방식을 설정합니다. |
 | `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, 회고 호스트, 장기 실행 알림, 결정 페이지 접근, 임베딩 검색)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. |
@@ -67,7 +69,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 |---|---|
 | 조율 | `orchestrator`(팀장) |
 | 구현 | `task`, `frontend-dev`, `mobile-dev`, `game-dev`, `cloud-dev` |
-| 조사·검토(읽기 전용) | `scout`, `reviewer`, `vision`, `art-reviewer`, `ux-reviewer`, `security-reviewer` |
+| 조사·검토(읽기 전용) | `scout`, `reviewer`, `vision`, `art-reviewer`, `ux-reviewer`, `security-reviewer`(`scout`, `reviewer`, `ux-reviewer`, `security-reviewer`는 bash 없이 쓰는 읽기 전용 `repo_*` 검토 도구를 받습니다) |
 | 디자인·모션 | `ui-designer`, `flutter-designer`, `motion-designer` |
 | 이미지·3D·영상 | `image`, `modeler`, `animator`, `video-editor` |
 | 검증·문서·분석 | `qa-tester`, `tech-writer`, `reverse-engineer` |
@@ -103,6 +105,8 @@ npm install        # 타입 검사용 devDependencies(pi 1.6.0 패키지 사본,
 npm run typecheck
 ```
 
+Rust 프로그램은 `cd tools && cargo build --release && cargo test && cargo clippy --all-targets`로 확인합니다. 결과물은 git이 무시하는 `tools/target/`에 생깁니다.
+
 pi가 제공하는 패키지(`@earendil-works/*`, `typebox`)는 `peerDependencies`로 선언합니다. `devDependencies`의 사본은 타입 검사와 LSP에만 쓰이며, pi는 실행할 때 자기 사본을 연결합니다.
 
 ## 라이선스
@@ -124,5 +128,7 @@ env -u HERDR_PANE_ID -u HERDR_WORKSPACE_ID -u HERDR_SOCKET \
 rm -rf "$scratch"
 python3 tests/handoff-rpc.py
 ```
+
+세션 안에서는 `/team ops test`(또는 `team_ops` 도구의 `test`)가 같은 격리 절차를 한 번에 실행하고 통과·실패 수를 요약합니다. `--suite rpc`나 `all`을 주면 `tests/handoff-rpc.py`도 실행합니다. 비용이 드는 `tests/handoff-cache.py`는 포함하지 않습니다. 검토 도구를 실제 Pi 프로세스에 올려 확인하려면 `python3 tests/repo-tools-rpc.py`를 실행합니다. 합성 모델이 `repo_log`, `repo_search`, `team_ops`를 한 번씩 호출하며, 처음 실행할 때는 Rust 프로그램을 빌드하느라 오래 걸릴 수 있습니다. Rust 프로그램 자체의 테스트는 `cd tools && cargo test`입니다.
 
 설치된 Pi로 확인할 때는 `python3 tests/handoff-rpc.py --cli /path/to/pi/dist/bundle/cli.js`를 실행합니다. `pi.appendUsage`를 쓰는 워밍은 Pi 1.8.0 이상에서 확인할 수 있습니다. `tests/handoff-cache.py --help`에 실제 Anthropic 요청을 2회 보내는 별도 확인 방법이 있습니다. 이 확인은 비용이 들며, 격리된 임시 에이전트 디렉터리에 필요한 Anthropic 인증 정보만 복사합니다.

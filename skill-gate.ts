@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { listedSkills, skillDocs } from './stats.ts';
+import { reviewToolNames } from './repo-tools/names.ts';
 
 // A member's listed skills are how its role works, but the list itself only says "read a skill when
 // the task matches", and members with plenty of documents to read never made that decision: an
@@ -21,8 +22,8 @@ import { listedSkills, skillDocs } from './stats.ts';
 // seven skills and only counted the lines of their documents. A whole read of a skill therefore ends
 // with the list of that folder's documents.
 export const skillSkipTool = 'skill_skip';
-// Reading, searching and talking stay open: the member must be able to read the skill and its brief.
-const open = new Set(['read', 'grep', 'find', 'ls', skillSkipTool, 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'contact_supervisor', 'intercom']);
+// Reading, searching (including the read-only repository tools) and talking stay open: the member must be able to read the skill and its brief.
+const open = new Set(['read', 'grep', 'find', 'ls', skillSkipTool, 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'contact_supervisor', 'intercom', ...reviewToolNames]);
 export const gatedTool = (tool: string) => !open.has(tool);
 // Only a read of the whole file counts. A member told to keep its context small read the first 80
 // lines of an 18k-character skill and passed, missing the procedure and the documents it points to.

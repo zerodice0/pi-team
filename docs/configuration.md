@@ -50,7 +50,7 @@ export PI_CACHE_RETENTION=long
 |---|---|---|---|
 | `preset` | preset 이름 | 기본 preset | preset 없이 시작하는 `/team start`·`team_start`는 호출할 때마다 읽어 바로 적용, 메인 모드는 새로 시작하는 세션 |
 | `cacheRetention`, `subagentCacheRetention` | `long`, `short`, `none` | 캐시 보존 | 새로 시작하는 세션(셸 환경 변수가 우선) |
-| `retroHosts` | SSH 대상 배열 | 회고 호스트 | `/team retro --hosts` 실행 때만 읽음 |
+| `retroHosts` | SSH 대상 배열 | 회고 호스트 | `/team retro --hosts`와 호스트를 지정하지 않은 `/team ops hosts`를 실행할 때만 읽음 |
 | `checkpoint` | `false` 또는 `{ "cost", "compactions" }` | 장기 실행 알림 | 구성원 세션을 시작하거나 재개할 때 |
 | `decisionPages` | [결정 페이지](decision-pages.md) 참고 | 결정 페이지 | 이후 게시하는 페이지 |
 
@@ -58,10 +58,25 @@ export PI_CACHE_RETENTION=long
 
 - preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 [preset 구조](#preset-구조)).
 - 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`나 `/team setup`으로 만듭니다). preset 없이 시작하는 `/team start`와 `team_start`는 호출할 때마다 이 값을 읽으므로 바로 바뀌고, 메인 모드는 새로 시작하는 세션부터 바뀝니다
-- 회고 호스트: 같은 파일의 `retroHosts`는 `/team retro --hosts`를 실행할 때만 읽습니다.
+- 회고 호스트: 같은 파일의 `retroHosts`는 `/team retro --hosts`를 실행할 때와, 호스트를 지정하지 않고 `/team ops hosts`를 실행할 때만 읽습니다.
 - 장기 실행 알림: 같은 파일의 `"checkpoint": { "cost": 20, "compactions": 5 }`가 기본값입니다. `cost`는 양의 유한한 달러 금액, `compactions`는 양의 정수입니다. 한쪽만 적으면 다른 쪽은 기본값을 사용합니다. `"checkpoint": false`로 끄며, 잘못된 값은 경고를 표시하고 알림을 끕니다. 새로 시작하거나 재개하는 구성원 세션부터 적용합니다.
 - 별칭: `~/.pi/agent/teams/aliases.json`, 또는 `<repo>/.pi/teams/aliases.json`
 - 시작 제외 목록: `~/.pi/agent/teams/start-ignore`, 또는 `<repo>/.pi/teams/start-ignore`(gitignore 문법)
+
+## Rust 도구 프로그램
+
+읽기 전용 검토 도구(`repo_*`)와 `/team ops`는 저장소의 `tools/` 크레이트가 만드는 `pi-team-tools` 프로그램을 씁니다. 전체 설명은 [검토 도구와 운영 명령](roles-and-skills.md#읽기-전용-검토-도구와-운영-명령)에 있습니다. 설정할 것은 없고, 다음 사항만 알면 됩니다.
+
+- `cargo`(Rust 툴체인)가 PATH에 있어야 합니다. 없으면 `https://rustup.rs`의 안내로 설치합니다. 설치하지 않아도 pi-team의 나머지 기능은 그대로 동작합니다.
+- 프로그램은 도구가 처음 필요할 때 `cargo build --release --locked`로 빌드합니다. 결과물은 git이 무시하는 `tools/target/`에 생기므로 `pi update`가 설치 폴더를 갱신해도 충돌하지 않습니다. 소스(`tools/Cargo.toml`, `Cargo.lock`, `src/*.rs`)의 해시가 바뀌면, 예를 들어 `pi update` 뒤에는 다음에 필요할 때 다시 빌드합니다.
+- 빌드는 세션을 시작할 때 백그라운드에서 시작하므로 입력을 막지 않습니다. 여러 세션이 동시에 시작해도 `tools/target/.build.lock`을 잡은 하나만 빌드하고 나머지는 결과를 기다립니다. 잠금을 쥔 프로세스가 죽었거나 빌드 제한 시간을 넘긴 잠금은 다음 세션이 넘겨받습니다.
+- `cargo`가 없거나 빌드가 실패하거나 제한 시간(기본 20분)을 넘기면 그 세션의 `repo_*` 도구가 꺼지고, 도구를 처음 호출할 때 이유를 한 번 알립니다. 같은 소스로 이미 실패했다면 다시 빌드하지 않고 기록한 이유(`tools/target/.build-failed.json`)를 돌려줍니다. 빌드 로그는 `tools/target/build.log`입니다. 소스를 고치거나 `PI_TEAM_TOOLS_REBUILD=1`을 지정하면 다시 시도합니다.
+
+| 환경 변수 | 설명 |
+|---|---|
+| `PI_TEAM_TOOLS_BUILD_TIMEOUT_MS` | 빌드 제한 시간(기본 1200000, 20분) |
+| `PI_TEAM_TOOLS_REBUILD=1` | 실패한 소스도 다시 빌드합니다. |
+| `PI_TEAM_TOOLS_DIR` | 다른 크레이트 경로. 빌드 테스트가 작은 크레이트를 빌드하는 데 씁니다. |
 
 ## 임베딩 검색 설정
 
@@ -141,7 +156,7 @@ export PI_CACHE_RETENTION=long
 | `skills` | 팀원에게 줄 스킬 이름을 나열합니다. 스킬은 프로젝트, pi-team의 `role-skills/`, 또는 `~/.agents/skills`처럼 pi가 검색하는 위치에 있어야 합니다. 저장소의 `.pi/teams/presets.json`에서 `.omp/skills`, `.pi/skills`, `.agents/skills`에 둔 스킬을 `skills`, `optionalSkills`, `core`에 지정하면 해당 역할에만 기본으로 제시합니다. 기본·호스트 preset의 지정만으로는 다른 역할에서 저장소 스킬을 숨기지 않습니다. 저장소 preset에서 어떤 역할에도 지정하지 않은 스킬은 모든 역할에 기본으로 제시합니다. 호스트의 `~/.agents/skills` 또는 Pi 사용자 디렉터리의 `skills`를 가리키는 경로는 저장소 스킬로 보지 않습니다. 이름이 같으면 프로젝트, pi-team 역할 스킬, 호스트 스킬 순서로 선택합니다. 스킬 검색에는 pi의 `settings.json`에 등록한 스킬 경로도 포함됩니다. 상대 경로는 프로젝트 설정이면 프로젝트의 `.pi`에서, 사용자 설정이면 pi 사용자 디렉터리에서 해석합니다. |
 | `optionalSkills` | 팀원에게 줄 선택 스킬 이름을 나열합니다. `skills`와 같은 이름 형식을 쓰지만, 검색할 수 없거나 모델 호출이 비활성화된 스킬은 팀원의 목록과 `team_skills`의 기본 목록에서 뺍니다. 같은 이름을 `skills`에도 넣으면 필수 스킬로 남습니다. |
 | `core` | 핵심 스킬의 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 본문이 매 턴 실리므로 역할의 기본 작업 방식을 정하는 스킬만 넣습니다. 기본 preset에서 `animator`는 `opentoonz-native-animation`을, `modeler`는 `blender-core`와 `model-delivery-checks`를, `video-editor`는 `video-edit-process`를 핵심 스킬로 씁니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
-| `mcp` | 팀원 전용 MCP 서버 이름 목록. `blender`와 `rea`가 있습니다. |
+| `mcp` | 팀원 전용 확장 이름 목록. MCP 서버를 쓰는 `blender`와 `rea`, 그리고 읽기 전용 검토 도구 `repo_*`를 등록하는 `review`가 있습니다. `review`는 `scout`, `reviewer`, `ux-reviewer`, `security-reviewer`에 지정되어 있으며, 이 도구들은 쓰기 도구가 아니므로 `readOnly` 판정과 보고 파일 요구에 영향을 주지 않습니다. [검토 도구](roles-and-skills.md#읽기-전용-검토-도구와-운영-명령) |
 | `tools`, `extensions`, `readOnly`, `max`, `prompt` | 도구 목록, 팀원 전용 확장, 읽기 전용 여부, 동시 실행 상한, 추가 프롬프트. `readOnly`는 `write`와 `edit` 도구만 뺍니다. `bash`를 함께 준 역할(기본 preset의 `security-reviewer`)은 bash로 파일을 쓸 수 있으므로, 읽기 전용은 강제 장치가 아니라 프롬프트로 지키는 약속입니다. |
 
 ```json

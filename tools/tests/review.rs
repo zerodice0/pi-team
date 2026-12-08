@@ -1,0 +1,310 @@
+mod common;
+use common::*;
+
+#[test]
+fn search_finds_matches_with_globs_limits_and_revisions() {
+    let f = fixture();
+    let all = ok(run_in(f.path(), "search", &["hello"]));
+    assert!(all.contains("src/main.rs:2:") && all.contains("docs/readme.md:3:"), "{all}");
+    let rust = ok(run_in(f.path(), "search", &["hello", "--glob", "src/**/*.rs"]));
+    assert!(rust.contains("src/main.rs") && !rust.contains("readme.md"), "{rust}");
+    let limited = ok(run_in(f.path(), "search", &["hello", "--max", "1"]));
+    assert!(limited.contains("more matches exist"), "{limited}");
+    let old = ok(run_in(f.path(), "search", &["hello world", "--rev", &f.first]));
+    assert!(old.contains("no matches"), "{old}");
+    let new = ok(run_in(f.path(), "search", &["hello world", "--rev", "HEAD"]));
+    assert!(new.contains("src/main.rs:2:"), "{new}");
+    assert!(ok(run_in(f.path(), "search", &["nothing-like-this"])).contains("no matches"));
+}
+
+#[test]
+fn search_treats_option_like_patterns_and_revisions_as_data() {
+    let f = fixture();
+    // A pattern that looks like an option is still a pattern.
+    assert!(ok(run_in(f.path(), "search", &["--pattern", "-e"])).contains("search /-e/"));
+    let err = fail(run_in(f.path(), "search", &["hello", "--rev", "--output=/tmp/pi-team-should-not-exist"]));
+    assert!(err.contains("invalid revision"), "{err}");
+    assert!(!std::path::Path::new("/tmp/pi-team-should-not-exist").exists());
+}
+
+#[test]
+fn search_hides_secret_values() {
+    let f = fixture();
+    let out = ok(run_in(f.path(), "search", &["const key"]));
+    assert!(out.contains("REDACTED:github-token") && !out.contains(&token()), "{out}");
+}
+
+#[test]
+fn show_prints_numbered_ranges_from_work_tree_and_commit() {
+    let f = fixture();
+    let tree = ok(run_in(f.path(), "show", &["src/main.rs", "--start", "2", "--end", "3"]));
+    assert!(tree.contains("lines 2-3 of 4") && tree.contains("     2\t    println!(\"hello world\");"), "{tree}");
+    let old = ok(run_in(f.path(), "show", &["src/main.rs", "--rev", &f.first]));
+    assert!(old.contains("lines 1-3 of 3") && old.contains("println!(\"hello\")"), "{old}");
+    let err = fail(run_in(f.path(), "show", &["nothing.rs"]));
+    assert!(err.contains("no such file"), "{err}");
+    assert!(fail(run_in(f.path(), "show", &["src/main.rs", "--rev", &f.first, "--start", "99"])).contains("only 3 lines"));
+}
+
+#[test]
+fn show_refuses_paths_outside_the_work_tree_and_git_internals() {
+    let f = fixture();
+    assert!(fail(run_in(f.path(), "show", &["../outside.txt"])).contains("inside the repository"));
+    assert!(fail(run_in(f.path(), "show", &["/etc/hosts"])).contains("outside the repository"));
+    assert!(fail(run_in(f.path(), "show", &[".git/config"])).contains(".git"));
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "secret.txt", "outside data\n");
+    std::os::unix::fs::symlink(outside.path().join("secret.txt"), f.path().join("link.txt")).unwrap();
+    assert!(fail(run_in(f.path(), "show", &["link.txt"])).contains("outside the repository"));
+    assert!(fail(run_in(f.path(), "show", &["bin.dat"])).contains("binary"));
+}
+
+#[test]
+fn diff_lists_files_statistics_and_patch() {
+    let f = fixture();
+    let range = format!("{}..{}", f.first, f.second);
+    let stat = ok(run_in(f.path(), "diff", &[&range, "--stat-only"]));
+    assert!(stat.contains("5 files changed") && stat.contains("M    ") && stat.contains("src/main.rs") && stat.contains("A    "), "{stat}");
+    let full = ok(run_in(f.path(), "diff", &[&range]));
+    assert!(full.contains("+    println!(\"hello world\");") && full.contains("-    println!(\"hello\");"), "{full}");
+    assert!(!full.contains(&token()), "token must be redacted");
+    let limited = ok(run_in(f.path(), "diff", &[&range, "--path", "src/main.rs"]));
+    assert!(limited.contains("1 files changed") && !limited.contains("install.sh"), "{limited}");
+    assert!(fail(run_in(f.path(), "diff", &["nope..HEAD"])).contains("unknown revision"));
+    assert!(fail(run_in(f.path(), "diff", &["--base", "-oops"])).contains("invalid revision"));
+}
+
+#[test]
+fn log_limits_by_count_and_path() {
+    let f = fixture();
+    let all = ok(run_in(f.path(), "log", &[]));
+    assert!(all.contains("second commit") && all.contains("first commit"), "{all}");
+    let one = ok(run_in(f.path(), "log", &["--max", "1"]));
+    assert!(one.contains("second commit") && !one.contains("first commit"), "{one}");
+    let by_path = ok(run_in(f.path(), "log", &["--path", "docs/readme.md", "--files"]));
+    assert!(by_path.contains("first commit") && !by_path.contains("second commit") && by_path.contains("A\tdocs/readme.md"), "{by_path}");
+}
+
+#[test]
+fn scan_reports_findings_without_revealing_values() {
+    let f = fixture();
+    let out = ok(run_in(f.path(), "scan", &[]));
+    for expected in ["github-token", "hardcoded-password", "curl-pipe-shell", "env-file", "env-assignment"] {
+        assert!(out.contains(expected), "{expected} missing in\n{out}");
+    }
+    assert!(!out.contains(&token()) && !out.contains("hunter2hunter2") && !out.contains("Sup3rSecretValue"), "{out}");
+    assert!(!out.contains(".env.example"), "templates are not findings:\n{out}");
+    let secrets = ok(run_in(f.path(), "scan", &["--kind", "secrets"]));
+    assert!(!secrets.contains("curl-pipe-shell"), "{secrets}");
+    let scoped = ok(run_in(f.path(), "scan", &["--glob", "**/*.sh"]));
+    assert!(scoped.contains("install.sh") && !scoped.contains("config.js"), "{scoped}");
+}
+
+#[test]
+fn scan_can_look_at_a_commit_or_only_the_lines_a_range_added() {
+    let f = fixture();
+    let old = ok(run_in(f.path(), "scan", &["--rev", &f.first]));
+    assert!(old.contains("findings: 0"), "{old}");
+    let new = ok(run_in(f.path(), "scan", &["--rev", &f.second]));
+    assert!(new.contains("github-token"), "{new}");
+    let range = ok(run_in(f.path(), "scan", &["--range", &format!("{}..{}", f.first, f.second)]));
+    assert!(range.contains("github-token src/config.js:1") && range.contains("curl-pipe-shell install.sh:2"), "{range}");
+    // Lines that exist but were not added by the range are not reported.
+    let none = ok(run_in(f.path(), "scan", &["--range", &format!("{}..{}", f.second, f.second)]));
+    assert!(none.contains("findings: 0"), "{none}");
+    assert!(!range.contains(&token()));
+}
+
+#[test]
+fn audit_without_lock_files_says_so() {
+    let f = fixture();
+    let out = ok(run_in(f.path(), "audit", &[]));
+    assert!(out.contains("nothing to audit"), "{out}");
+}
+
+#[cfg(unix)]
+fn stub_dir(scripts: &[(&str, &str)]) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, body) in scripts {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let git = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
+    std::os::unix::fs::symlink(git.trim(), dir.path().join("git")).unwrap();
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_runs_npm_on_a_copy_and_summarises_the_result() {
+    let f = fixture();
+    write(f.path(), "package.json", "{\"name\":\"x\",\"version\":\"1.0.0\"}\n");
+    write(f.path(), "package-lock.json", "{\"lockfileVersion\":3}\n");
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "add lock"]);
+    let cwd_log = f.path().join("../npm-cwd.log");
+    let json = r#"{"vulnerabilities":{"left-pad":{"name":"left-pad","severity":"moderate","via":[{"title":"Bad pad","url":"https://github.com/advisories/GHSA-aaaa-bbbb-cccc"}],"range":"<2.0.0","fixAvailable":true}}}"#;
+    let stubs = stub_dir(&[(
+        "npm",
+        &format!(
+            "[ \"$1\" = audit ] || exit 0\npwd > '{}'\necho '' >> package-lock.json\n/bin/cat <<'EOF'\n{json}\nEOF\nexit 1",
+            cwd_log.display()
+        ),
+    )]);
+    let before = std::fs::read(f.path().join("package-lock.json")).unwrap();
+    let out =
+        std::process::Command::new(bin()).args(["audit", "--repo", f.path().to_str().unwrap()]).env("PATH", stubs.path()).output().unwrap();
+    let text = ok(out);
+    assert!(
+        text.contains("npm audit (package-lock.json): vulnerable — 1 medium")
+            && text.contains("left-pad")
+            && text.contains("GHSA-aaaa-bbbb-cccc"),
+        "{text}"
+    );
+    assert!(text.contains("Bad pad"));
+    // The tool ran in a scratch copy: it changed the copy and left the repository's lock file alone.
+    let ran_in = std::fs::read_to_string(&cwd_log).unwrap();
+    assert!(!ran_in.trim().starts_with(f.path().canonicalize().unwrap().to_str().unwrap()), "{ran_in}");
+    assert_eq!(std::fs::read(f.path().join("package-lock.json")).unwrap(), before);
+    assert_eq!(git(f.path(), &["--no-optional-locks", "status", "--porcelain"]), "");
+    let _ = std::fs::remove_file(cwd_log);
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_reports_missing_tools_instead_of_failing() {
+    let f = fixture();
+    write(f.path(), "Cargo.lock", "# lock\nversion = 3\n");
+    write(f.path(), "package.json", "{}\n");
+    write(f.path(), "package-lock.json", "{}\n");
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "locks"]);
+    let stubs = stub_dir(&[]);
+    let out =
+        std::process::Command::new(bin()).args(["audit", "--repo", f.path().to_str().unwrap()]).env("PATH", stubs.path()).output().unwrap();
+    let text = ok(out);
+    assert!(text.contains("cargo audit (Cargo.lock): unavailable") && text.contains("cargo-audit is not installed"), "{text}");
+    assert!(text.contains("npm audit (package-lock.json): unavailable") && text.contains("npm is not installed"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_parses_cargo_audit_output_from_the_scratch_copy() {
+    let f = fixture();
+    write(f.path(), "Cargo.lock", "version = 3\n");
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "lock"]);
+    let json = r#"{"vulnerabilities":{"count":1,"list":[{"advisory":{"id":"RUSTSEC-2099-0001","title":"Unsound thing"},"versions":{"patched":[">=2.0.0"]},"package":{"name":"foo","version":"1.0.0"}}]},"warnings":{}}"#;
+    let body =
+        format!("[ \"$2\" = --version ] && exit 0\ncase \"$*\" in *--file*) :;; *) exit 3;; esac\n/bin/cat <<'EOF'\n{json}\nEOF\nexit 1");
+    let stubs = stub_dir(&[("cargo", &body)]);
+    let out = std::process::Command::new(bin())
+        .args(["audit", "--only", "cargo", "--repo", f.path().to_str().unwrap()])
+        .env("PATH", stubs.path())
+        .output()
+        .unwrap();
+    let text = ok(out);
+    assert!(
+        text.contains("cargo audit (Cargo.lock): vulnerable") && text.contains("RUSTSEC-2099-0001 foo 1.0.0") && text.contains(">=2.0.0"),
+        "{text}"
+    );
+}
+
+/// Dirty work tree, staged change, untracked file and a file whose stat data no longer matches the index:
+/// exactly the state in which a refreshing `git status` would rewrite the index.
+fn untidy(f: &Fixture) {
+    write(f.path(), "staged.txt", "staged\n");
+    git(f.path(), &["add", "staged.txt"]);
+    write(f.path(), "untracked.txt", "not tracked\n");
+    let main = std::fs::read(f.path().join("src/main.rs")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(f.path().join("src/main.rs"), main).unwrap();
+    write(f.path(), "docs/readme.md", "# Edited\n");
+}
+
+#[test]
+fn review_commands_leave_the_repository_untouched() {
+    let f = fixture();
+    untidy(&f);
+    let status = git(f.path(), &["--no-optional-locks", "status", "--porcelain"]);
+    let before = snapshot(&f.path().join(".git"));
+    let index_before = std::fs::read(f.path().join(".git/index")).unwrap();
+    let index_time = std::fs::metadata(f.path().join(".git/index")).unwrap().modified().unwrap();
+    let work_before = snapshot(f.path());
+    let range = format!("{}..{}", f.first, f.second);
+    let commands: Vec<Vec<&str>> = vec![
+        vec!["search", "hello"],
+        vec!["search", "hello", "--rev", "HEAD"],
+        vec!["show", "src/main.rs"],
+        vec!["show", "src/main.rs", "--rev", "HEAD"],
+        vec!["diff", &range],
+        vec!["log", "--files"],
+        vec!["scan"],
+        vec!["scan", "--rev", "HEAD"],
+        vec!["scan", "--range", &range],
+        vec!["audit"],
+        vec!["audit", "--rev", "HEAD"],
+    ];
+    for command in commands {
+        let (name, rest) = command.split_first().unwrap();
+        let out = run_in(f.path(), name, rest);
+        assert!(out.status.success(), "{command:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert_eq!(git(f.path(), &["--no-optional-locks", "status", "--porcelain"]), status);
+    assert_eq!(std::fs::read(f.path().join(".git/index")).unwrap(), index_before, "index content changed");
+    assert_eq!(std::fs::metadata(f.path().join(".git/index")).unwrap().modified().unwrap(), index_time, "index modification time changed");
+    assert_eq!(snapshot(&f.path().join(".git")), before, "something under .git changed");
+    assert_eq!(
+        snapshot(f.path()).into_iter().filter(|(p, _, _)| !p.starts_with(f.path().join(".git"))).count(),
+        work_before.iter().filter(|(p, _, _)| !p.starts_with(f.path().join(".git"))).count()
+    );
+}
+
+#[test]
+fn a_repository_configured_to_run_programs_does_not_run_them() {
+    let f = fixture();
+    let marker = tempfile::tempdir().unwrap().keep().join("ran");
+    git(f.path(), &["config", "core.fsmonitor", &format!("touch {}; echo", marker.display())]);
+    git(f.path(), &["config", "diff.external", &format!("touch {}; true", marker.display())]);
+    git(f.path(), &["config", "core.pager", &format!("touch {}; cat", marker.display())]);
+    let range = format!("{}..{}", f.first, f.second);
+    ok(run_in(f.path(), "diff", &[&range]));
+    ok(run_in(f.path(), "search", &["hello"]));
+    ok(run_in(f.path(), "scan", &[]));
+    ok(run_in(f.path(), "log", &[]));
+    assert!(!marker.exists(), "a repository-configured program ran");
+}
+
+#[test]
+fn commands_outside_a_repository_fail_clearly() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = fail(run_in(dir.path(), "log", &[]));
+    assert!(err.contains("not inside a git work tree"), "{err}");
+    assert!(fail(run(&["bogus"])).contains("unknown command"));
+}
+
+#[test]
+fn output_is_bounded() {
+    let f = fixture();
+    let big: String = (0..5000).map(|i| format!("needle line {i}\n")).collect();
+    write(f.path(), "big.txt", &big);
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "big"]);
+    let out = ok(run_in(f.path(), "show", &["big.txt", "--end", "2000", "--max-bytes", "2000"]));
+    assert!(out.len() < 2300 && out.contains("truncated"), "{}", out.len());
+    let found = ok(run_in(f.path(), "search", &["needle", "--max", "1000", "--max-bytes", "3000"]));
+    assert!(found.len() < 3300 && found.contains("truncated"), "{}", found.len());
+}
+
+#[test]
+fn the_untidy_fixture_would_rewrite_the_index_under_a_plain_git_status() {
+    // Control for the read-only test above: without the no-optional-locks flag, git itself refreshes the index.
+    let f = fixture();
+    untidy(&f);
+    let index = f.path().join(".git/index");
+    let before = std::fs::metadata(&index).unwrap().modified().unwrap();
+    git(f.path(), &["status", "--porcelain"]);
+    assert_ne!(std::fs::metadata(&index).unwrap().modified().unwrap(), before, "the fixture cannot detect index refreshes");
+}

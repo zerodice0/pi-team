@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { reaTools } from './rea-mcp/extension.ts';
+import { reviewToolNames } from './repo-tools/names.ts';
 import { ambientScope, effectiveModels, readOverrides } from './overrides.ts';
 import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillCatalog, roleSkillsDir, type RepoSkills, type SkillAssignments } from './skills.ts';
 import { gatedTool, skillSkipTool } from './skill-gate.ts';
@@ -25,6 +26,11 @@ const mcpServers: Record<string, { extension: string; tools: string[]; prompt: s
     extension: join(dirname(fileURLToPath(import.meta.url)), 'rea-mcp', 'extension.ts'),
     tools: reaTools,
     prompt: `REA reverse-engineering tools are reached through rea_tools (search by words), rea_tool_schema (exact input schema) and rea_call (run one tool). REA starts on the first of these calls and stops after ${Number(process.env.PI_TEAM_REA_IDLE_MINUTES ?? 10)} idle minutes, which closes open targets. Native decompilation uses Ghidra, whose first analysis of a target can take minutes. Keep evidence and reports inside the team worktree.`,
+  },
+  review: {
+    extension: join(dirname(fileURLToPath(import.meta.url)), 'repo-tools', 'extension.ts'),
+    tools: reviewToolNames,
+    prompt: 'repo_search, repo_show, repo_diff, repo_log, repo_scan and repo_audit read the repository without changing it, and work even where you have no bash: search tracked files (also at a commit), show numbered line ranges, compare commits, list history, scan for secrets and risky patterns (values are masked) and audit dependencies. Prefer them to hand-built git commands. If they report that they are off, use read, grep, find and ls.',
   },
 };
 export type Presets = Record<string, Record<string, Role>>;
@@ -301,7 +307,7 @@ function memberTools(role: string, item: Role) {
     .filter(tool => !excludeTools.includes(tool));
   return { base, excludeTools };
 }
-const readOnlyTools = new Set(['read', 'grep', 'find', 'ls', ...mailTools]);
+const readOnlyTools = new Set(['read', 'grep', 'find', 'ls', ...mailTools, ...reviewToolNames]);
 export const reportFilesRequired = (role: string, item?: Role) =>
   !item || !!item.extensions?.length || memberTools(role, item).base.some(tool =>
     !readOnlyTools.has(tool) && !(tool === 'bash' && item.readOnly));
