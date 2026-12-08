@@ -63,6 +63,7 @@ flowchart TB
 
 - virtual model(`team/<preset>.<role>`)은 **모든 모드에서** 등록합니다. preflight 단계와 자식 프로세스 모두 이 모델을 찾을 수 있어야 하기 때문입니다. 단, 메인 모드와 팀장 세션은 `team/<preset>.orchestrator`를 등록하지 않습니다(팀장 확장과 메인 모드가 실제 모델을 직접 고릅니다). 메인 모델 후보로 골라지면 사고 수준이 무시되고, 캐시 데우기가 꺼지며, 일반 서브에이전트가 그 모델을 찾지 못해 실패하기 때문입니다.
 - pi-subagents의 foreground 자식은 부모의 확장을 불러오지 않습니다. 그래서 메인 모드의 역할 agent는 `subagentOnlyExtensions`에 `models.ts`를 넣습니다. 이 확장은 `PI_TEAM_MAIN_KEY`로 부모 세션의 팀 기록을 찾으면 `child.ts`와 같은 등록 함수를 씁니다. 기록이 없는 예전 세션에서 실행해도 모델 라우팅과 스킬 검사는 이전과 같이 작동합니다.
+- **`tools/` crate와 `repo-tools/`:** `tools/`는 Rust 프로그램 `pi-team-tools`(의존성은 `regex`, `serde_json`, `tempfile`)이며, 저장소를 읽는 검토 명령(`search`, `show`, `diff`, `log`, `scan`, `audit`)과 운영 명령(`stats`, `hosts`, `test`)을 하나의 실행 파일로 제공합니다. git은 셸 없이 고정한 인수와 환경 변수로 호출하고 저장소를 바꾸지 않습니다. TypeScript 쪽 `repo-tools/`는 이 프로그램을 쓰는 연결부입니다. `build.ts`는 처음 필요할 때(그리고 소스가 바뀐 뒤) `cargo build --release --locked`를 백그라운드로 실행하며, 소스 해시에 플랫폼을 포함하고 일시적인 실패는 일정 시간 뒤 다시 시도합니다. `extension.ts`는 `mcp: ["review"]` 역할에만 `repo_*` 도구를 등록하고, `ops.ts`는 `team_ops` 도구를 등록합니다. 동작과 제한은 [roles-and-skills.md](roles-and-skills.md#읽기-전용-검토-도구와-운영-명령)에 있습니다.
 
 ## 4. preset과 역할
 
@@ -90,7 +91,7 @@ flowchart TB
   - `description`은 agent의 description과 팀장 프롬프트의 역할 목록에 들어갑니다. 팀장은 이 설명을 보고 팀원을 고릅니다.
   - `skills`는 agent frontmatter `skills:`로 들어가 그 팀원에게만 해당 스킬을 줍니다. 스킬 검색은 pi의 프로젝트·사용자 `settings.json`에 적은 경로도 각각의 설정 파일이 있는 디렉터리를 기준으로 해석합니다. 같은 이름은 프로젝트, pi-team 역할 스킬, 호스트 순서로 고릅니다.
   - 기본 역할 설명에서 `flutter-designer`는 화면 디자인과 시안을 제안하고, 승인된 디자인의 구현과 기기 실행은 `mobile-dev`에게 넘깁니다. 상위 설정에서 역할 설명을 따로 적으면 기본 문구를 덮어씁니다.
-  - `mcp`는 팀원 전용 MCP 서버입니다(`blender`, `rea`). pi-subagents는 `mcp:` 선택을 부모 세션이 이미 연결한 서버에서만 찾으므로, pi 내장 MCP 대신 팀원 전용 확장(`blender-mcp/extension.ts`, `subagentOnlyExtensions`)이 MCP 클라이언트가 되어 서버 도구를 일반 도구(`mcp__blender__<tool>`)로 등록합니다. 확장은 `blender-mcp/launch.py`를 실행하고, 런처는 빈 포트에 헤드리스 Blender(`harness.py`)와 같은 판의 mcp-for-blender 서버를 띄웁니다. 포그라운드와 백그라운드 팀원 모두에서 동작합니다.
+  - `mcp`는 팀원 전용 MCP 서버입니다(`blender`, `rea`)와 저장소 검토 도구 묶음(`review`)입니다. `review`는 MCP 서버가 아니라 역할 전용 확장 `repo-tools/extension.ts`가 `repo_search`, `repo_show`, `repo_diff`, `repo_log`, `repo_scan`, `repo_audit`을 일반 도구로 등록하는 것으로, 기본 preset의 `scout`, `reviewer`, `ux-reviewer`, `security-reviewer`가 씁니다. 이 도구들은 아래 `tools/` crate의 `pi-team-tools`를 호출합니다. 아래는 `blender`와 `rea`에 대한 설명입니다. pi-subagents는 `mcp:` 선택을 부모 세션이 이미 연결한 서버에서만 찾으므로, pi 내장 MCP 대신 팀원 전용 확장(`blender-mcp/extension.ts`, `subagentOnlyExtensions`)이 MCP 클라이언트가 되어 서버 도구를 일반 도구(`mcp__blender__<tool>`)로 등록합니다. 확장은 `blender-mcp/launch.py`를 실행하고, 런처는 빈 포트에 헤드리스 Blender(`harness.py`)와 같은 판의 mcp-for-blender 서버를 띄웁니다. 포그라운드와 백그라운드 팀원 모두에서 동작합니다.
   - 서버는 공용 클라이언트 `mcp/client.ts`(`LazyMcp`)가 관리합니다. 첫 도구 호출 때 서버를 별도 프로세스 그룹(`detached`)으로 시작하고, 팀원 세션이 끝나면 그룹 전체에 SIGTERM을 보내고 5초 뒤 SIGKILL을 보냅니다. `idleMs`를 주면 그 시간 동안 호출이 없을 때 서버를 끄고 다음 호출 때 다시 띄우며, 재시작 사실을 도구 결과에 알립니다. 도구 정의는 `~/.cache/pi-team/mcp/<이름>-tools.json`에 캐시해, 서버를 띄우기 전에도 도구를 등록합니다.
   - Blender는 지연 시작만 하고 유휴 종료는 하지 않습니다. 저장하지 않은 장면이 사라지기 때문입니다.
   - `rea`(`rea-mcp/extension.ts`)는 REA 도구 260여 개를 하나씩 등록하지 않고 중계 도구 `rea_tools`(검색), `rea_tool_schema`, `rea_call`만 등록합니다. 10분(`PI_TEAM_REA_IDLE_MINUTES`) 동안 호출이 없으면 종료하고, 호출 제한 시간은 1시간입니다. Ghidra 경로(`GHIDRA_INSTALL_DIR`)와 JDK 25 이상(`JAVA_HOME`)을 자동으로 찾아 넘깁니다. Ghidra JVM은 별도 프로세스 그룹이지만, REA가 SIGTERM을 받거나 stdin이 닫히면 함께 종료합니다.
@@ -156,7 +157,8 @@ flowchart TB
    - **Herdr 밖:** `git worktree add -b pi-team/<team> <repoParent>/worktrees/<repo>/team-<team> <ref>`
 4. `team.json`을 기록합니다.
 5. 팀장을 실행합니다.
-   - Herdr: `herdr pane run <pane> env PI_TEAM_ID=<team> PI_TEAM_ROLE=lead PI_CACHE_RETENTION=<캐시 보존 설정, 기본 long> PI_SUBAGENT_CACHE_RETENTION=<구성원 보존 설정> pi --append-system-prompt <teamdir>/lead-prompt.md <스킬·확장 인자> -- "<목표>"`
+   - 실행 방식(`lifecycle.ts` `leadCommand`): 팀 폴더에 실행마다 새 이름의 launch 스크립트 `<teamdir>/launch-<12자리 hex>.sh`를 쓰고, 사용자 셸에는 `/bin/sh <스크립트 경로>`만 전달합니다. 스크립트는 `cd <worktree> || exit 1`을 한 뒤 `exec env PI_TEAM_ID=<team> PI_TEAM_ROLE=lead PI_CACHE_RETENTION=<캐시 보존 설정, 기본 long> PI_SUBAGENT_CACHE_RETENTION=<구성원 보존 설정> pi --append-system-prompt <teamdir>/lead-prompt.md <스킬·확장 인자> -- "<목표>"`를 실행합니다. 목표와 경로가 셸 명령줄에 직접 들어가지 않고 스크립트 안에서만 인용됩니다. 10분이 지난 이전 launch 스크립트는 지웁니다.
+   - Herdr 안에서는 `herdr pane run <pane> /bin/sh <스크립트 경로>`로 실행하고, Herdr 밖에서는 같은 `/bin/sh <스크립트 경로>`를 사용자에게 안내합니다.
    - 이 명령에는 `--model`이 없습니다. 팀장 확장이 첫 `session_start`에서 orchestrator 후보 가운데 로그인되어 있고 cooldown 중이 아닌 첫 모델을 `pi.setModel`로 고르고, 선택한 모델과 수준을 세션 항목에 남깁니다.
    - 사용량 관리: 1시간 캐시(캐시 보존 기본값 `long`), 팀장 스킬 제한(`leadSkills` 또는 orchestrator `skills`), 문맥 절약 지시와 구성원 재개, 40만 토큰을 넘으면 자동 압축(`PI_TEAM_LEAD_COMPACT_TOKENS`, 2026-11-27 실측으로 20만에서 올림), 직접 작업 경고(`PI_TEAM_LEAD_DIRECT_WARN`). 근거는 craft-light 팀 분석(팀장 비용 69%, 캐시 재작성이 팀 비용의 45%)과 2026-11-26 advanced 팀 분석(팀장의 직접 bash가 팀장 비용의 78%, 압축이 45만 토큰에서야 일어남)이다.
    - **팀장 프롬프트(`lifecycle.ts` `leadPrompt`, `refreshLeadPrompt`):** 팀을 만들 때 쓰고, 팀장 확장이 로드될 때마다 지금 코드로 다시 씁니다. pi의 resource loader는 확장을 불러온 뒤 `--append-system-prompt` 파일을 읽으므로(`resource-loader.js` `reload()`), 다시 쓴 내용이 그 실행에 바로 적용됩니다. `before_agent_start` 주입은 예전 파일 내용과 겹치므로 쓰지 않습니다.
