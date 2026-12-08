@@ -1,6 +1,6 @@
 # pi-team 구성원 런타임 설계: pi-subagents 대체
 
-- 상태: 초안(2026-12-08). 사용자 검토를 기다립니다.
+- 상태: 초안(2026-12-08). Q1~Q4는 결정했습니다(11절). 남은 P0 확인을 기다립니다.
 - 기준: pi 1.8.0, pi-team `main`(`63dc055`), pi-subagents 0.90.0
 - 범위: 팀장과 메인 모드가 구성원을 실행하고 제어하는 부분입니다. preset, 라우팅, 우편, 결정 페이지, worktree 관리는 지금 구조를 그대로 씁니다.
 
@@ -107,7 +107,7 @@ interface LaunchSpec {
   contextFiles: boolean;        // AGENTS.md 상속. 기본 true
   projectTrust: 'approve' | 'deny';
   env: Record<string, string>;
-  timeoutMs: number;
+  timeoutMs?: number;           // 지정한 run에만 있다. 기본값은 없다(5.9)
   output?: string;              // 결과를 추가로 쓸 파일
   resume?: { sessionFile: string; message: string; model?: string };
 }
@@ -129,7 +129,7 @@ interface LaunchSpec {
 | `PI_SUBAGENT_CACHE_RETENTION` | 자식은 일반 pi이므로 `PI_CACHE_RETENTION=<구성원 보존 값>`을 직접 넘깁니다. 사용자 설정 이름은 호환을 위해 그대로 읽습니다. |
 | 세션 이름 | `--name "<role>: <label>"` |
 | 세션 위치 | `--session-dir teams/<team>/sessions --session-id <runId>`. 팀을 닫으면 archive로 함께 옮겨집니다. |
-| 프로젝트 신뢰 | 부모가 신뢰한 프로젝트면 `-a`, 아니면 `-na`(Q3) |
+| 프로젝트 신뢰 | 부모가 신뢰한 프로젝트면 `-a`, 아니면 `-na`(결정 Q3). 부모의 신뢰 상태를 읽을 수 없으면 `-na` |
 
 pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 node이면 `process.argv[1]`(pi CLI 스크립트)과 함께 쓰고, 단일 실행 파일로 설치된 pi이면 그 경로를 씁니다(P0-5).
 
@@ -195,7 +195,7 @@ interface MemberRuntime {
 
 | 도구 | 인자 | 하는 일 |
 |---|---|---|
-| `member_run` | `role`, `task`, `label?`, `background?`(기본 true), `timeoutMinutes?`, `skills?`, `output?` | 구성원 하나를 띄웁니다. background면 run ID를 바로 돌려주고, 아니면 끝날 때까지 기다려 결과를 돌려줍니다. 병렬 실행은 한 턴에 여러 번 부릅니다. |
+| `member_run` | `role`, `task`, `label?`, `background?`(기본 true), `timeoutMinutes?`, `skills?`, `output?` | 구성원 하나를 띄웁니다. background면 run ID를 바로 돌려주고, 아니면 끝날 때까지 기다려 결과를 돌려줍니다. 병렬 실행은 한 턴에 여러 번 부릅니다(결정 Q2: 묶음 호출 `tasks`는 두지 않음). `timeoutMinutes`는 팀장이 일부러 시간을 제한할 때만 줍니다. |
 | `member_resume` | `run`, `message`, `timeoutMinutes?` | 같은 세션으로 이어서 맡깁니다. |
 | `member_steer` | `run`, `message` | 실행 중인 구성원에게 지시를 끼워 넣습니다. |
 | `member_stop` | `run`, `mode?`(`interrupt` 또는 `stop`) | 지금 턴만 멈추거나 run을 끝냅니다. |
@@ -215,14 +215,25 @@ interface MemberRuntime {
 - **질문**:
   - `team_send`에 새 필드 `expectsReply`와 `kind`를 더합니다. 지금은 `to`, `body`, `subject`, `replyTo`, `refs`만 받습니다.
   - 구성원은 `team_send`에 `expectsReply: true`를 붙여 팀장에게 묻고, `team_wait`로 답을 기다립니다.
-  - 답이 올 때까지는 run 제한 시간을 세지 않습니다.
+  - 제한 시간을 지정한 run이면, 답이 올 때까지는 그 시간을 세지 않습니다.
   - 미응답 질문은 `expectsReply` 우편 가운데 `replyTo`가 그 ID인 우편이 없는 것입니다.
 - **진행 보고**: `team_send`에 `kind: 'progress'`를 붙이면 팀장 턴을 시작하지 않고 쌓아 둡니다. `contact_supervisor`를 대신합니다.
 
 ### 5.9 제한 시간, 멈춤 감지, 동시 실행
 
-- **제한 시간**: 역할의 `timeoutMinutes`(새 preset 필드, 기본 30분), 호출 인자, `main.json` 순으로 정합니다. 시간이 다 되면 host가 `abort` 뒤 종료하고 `timed_out`으로 기록합니다. 작업 트리 변경은 그대로 남습니다.
-- **멈춤 감지**: 도구 실행 중 이벤트가 정해진 시간(기본 10분) 동안 없으면 `needs-attention` 알림을 한 번 보냅니다. 지금 팀장 지침(`attentionGuide`)이 이 알림을 다룹니다.
+**run 전체에 거는 기본 제한 시간은 두지 않습니다**(결정 Q1).
+
+- **이유**:
+  - 지금의 30분 제한은 멈춘 작업보다 정상적으로 길게 도는 작업을 더 자주 끊었습니다. 화면 시안 반복, Blender 다회차 작업이 커밋 전에 잘렸고, 보고 없이 끝난 구성원도 있었습니다.
+  - 시간 제한이 막던 두 가지 위험은 다른 장치가 더 정확하게 막습니다.
+    - 모델 응답이 멈춘 경우: pi의 `httpIdleTimeoutMs`(기본 5분)와 재시도가 막습니다.
+    - 도구가 끝나지 않는 경우: pi의 `bash` 도구에는 기본 제한 시간이 없어서 `tail -f`나 포그라운드 서버가 언제까지나 기다릴 수 있습니다. 이 경우는 아래 멈춤 감지가 다룹니다. 도구가 멈춰 있는 동안에는 토큰도 쓰지 않습니다.
+- **멈춤 감지**:
+  - 도구 실행 중 출력과 이벤트가 10분 동안 없으면 `needs-attention` 알림을 한 번 보냅니다. 지금 팀장 지침(`attentionGuide`)이 이 알림을 다룹니다.
+  - 팀장은 알림을 보고 `member_steer`나 `member_stop`(interrupt 또는 stop)을 고릅니다.
+- **소유자 부재 정리**: 팀이 닫히면 그 팀의 run을 모두 멈춥니다. 팀장이 24시간 넘게 없고(지금 `staleTeams` 기준) run이 멈춤 상태이면, 그 run을 멈추고 `stopped`로 기록합니다.
+- **선택 제한 시간**: 팀장이 `timeoutMinutes`를 주면 그 run에만 적용합니다. 시간이 다 되면 host가 `abort` 뒤 종료하고 `timed_out`으로 기록합니다. 작업 트리 변경은 그대로 남습니다. preset과 `main.json`에는 기본값을 두지 않습니다.
+- **비용 폭주**: 구성원이 토큰을 쓰며 같은 일을 반복하는 경우는 시간보다 비용으로 재는 편이 맞습니다. 이번 범위에는 넣지 않고, 필요하면 역할별 비용 알림을 따로 설계합니다.
 - **동시 실행**: 역할의 `max`는 `launch` 안에서 팀 잠금을 잡고 살아 있는 run을 세어 지킵니다.
 
 ### 5.10 수명과 정리
@@ -286,7 +297,7 @@ runtime/
 |---|---|
 | `index.ts` | runtime agent·필수 자식 확장 등록, `subagent` 가드, 상태 RPC 호출을 지우고 `member_*` 도구 등록과 `runtime` 사용으로 바꿉니다. |
 | `main.ts` | `delegationTools`, 위임 가드, 실행 예약 계산, `subagent:async-complete` 처리를 `runtime`으로 옮깁니다. |
-| `presets.ts` | `roleAgent`가 agent 정의 대신 `LaunchSpec` 재료(시스템 프롬프트, 도구, 확장, 스킬 경로)를 돌려줍니다. `timeoutMinutes` 필드를 받습니다. |
+| `presets.ts` | `roleAgent`가 agent 정의 대신 `LaunchSpec` 재료(시스템 프롬프트, 도구, 확장, 스킬 경로)를 돌려줍니다. 역할에는 기본 제한 시간 필드를 두지 않습니다. |
 | `child.ts` | `member.ts`로 진입점을 바꿉니다. `contact_supervisor` 중계를 지우고, `PI_TEAM_MEMBER`와 run ID로 정체를 정합니다. |
 | `subagents.ts` | 패널용 RPC 읽기, widget 감싸기, async run 폴더 읽기를 지우고 `runtime.list()`를 씁니다. 파일 이름을 `members-view.ts`로 바꿉니다. |
 | `participant.ts`, `step.ts`, `main-board.ts`, `stats.ts` | `subagent` 도구 기록 대신 `member_*` 기록과 `spec.json`을 읽습니다. 옛 형식 읽기는 남깁니다. |
@@ -306,9 +317,9 @@ runtime/
 |---|---|---|
 | 0. P0 확인 | 아래 9절의 남은 항목을 격리 환경에서 확인합니다. | 모든 항목이 통과하거나 대안이 정해짐 |
 | 1. 경계 정리 | `runtime/index.ts` 인터페이스와 pi-subagents 백엔드를 만들고, 25개 파일의 접점을 그 뒤로 옮깁니다. 동작은 바꾸지 않습니다. | 기존 테스트와 격리 RPC 시나리오가 그대로 통과. `runtime/` 밖에서 pi-subagents 이름을 찾으면 옛 기록 읽기만 남음 |
-| 2. 자체 백엔드 | `host.mjs`, `client.ts`, `store.ts`, `delivery.ts`, `member_*` 도구를 만듭니다. `main.json`의 `runtime: "native"`일 때만 씁니다. | 실행, resume(모델 교체 포함), steer, interrupt, stop, wait, 제한 시간, lost 판정, `/reload` 뒤 재연결, 결과 전달 확인을 격리 시험으로 통과 |
+| 2. 자체 백엔드 | `host.mjs`, `client.ts`, `store.ts`, `delivery.ts`, `member_*` 도구를 만듭니다. `main.json`의 `runtime: "native"`일 때만 씁니다. | 실행, resume(모델 교체 포함), steer, interrupt, stop, wait, 선택 제한 시간, 멈춤 알림, 소유자 부재 정리, lost 판정, `/reload` 뒤 재연결, 결과 전달 확인을 격리 시험으로 통과 |
 | 3. 화면과 기록 | 패널, 보드 구성원 상세, 통계와 회고를 새 기록으로 바꿉니다. | 가짜 팀과 실제 run으로 화면 폭과 동작 확인. 옛 팀 기록도 읽힘 |
-| 4. 비교와 전환 | 같은 과제를 두 백엔드로 돌려 비용, 시간, 실패율을 비교한 뒤 기본값을 바꿉니다. 한 릴리스 뒤 pi-subagents 백엔드를 지웁니다. | 비교 결과를 사용자가 승인. README에서 pi-subagents 요구사항 삭제 |
+| 4. 비교와 전환 | 같은 과제를 두 백엔드로 돌려 비용, 시간, 실패율을 비교한 뒤 기본값을 바꿉니다. 한 릴리스 뒤 pi-subagents 백엔드를 지웁니다. | 비교 결과를 사용자가 승인. README와 `docs/`의 설치 안내에서 pi-subagents를 언급하지 않음(결정 Q4) |
 | 5. 확장(선택) | 원격 기기 실행(같은 명세와 소켓 전달), pi-team 번들로 로드 시간 줄이기 | 각각 별도 설계와 승인 |
 
 1단계는 동작을 바꾸지 않으므로, 2단계를 미루더라도 그 자체로 접점 정리 효과가 있습니다.
@@ -325,12 +336,17 @@ runtime/
 | P0-6 | 프로젝트 신뢰를 부모와 같게 넘길 수 있는가(확장 API에서 부모의 신뢰 상태를 읽을 수 있는가) | 확인 전입니다. |
 | P0-7 | 구성원 확장(`member.ts`)의 로드 시간. 번들 전과 후 | 확인 전입니다. 지금 pi-team 전체 로드는 0.4초 정도 더 걸립니다. |
 
-## 10. 위험과 남은 질문
+## 10. 위험
 
 - **잃는 기능**: 1~3단계 동안에는 pi-subagents의 FleetView, inspector, Herdr `H` 대시보드를 쓸 수 있지만, 4단계 뒤 팀 구성원에는 쓸 수 없습니다. 3단계의 보드 구성원 상세가 대신합니다.
 - **결과 전달**: 결과를 넣는 동안 팀장 세션이 바뀌거나 꺼지는 경우가 가장 까다롭습니다. 「세션 항목 확인 뒤 delivered」 규칙과 팀 주소 기반 전달로 두 번 전달되거나 사라지는 일을 막고, 격리 시험으로 전환 직전, 도중, 직후를 확인합니다.
 - **프로세스 수**: 구성원마다 host(Node)와 자식(pi)이 하나씩 떠 프로세스가 두 개 생깁니다. host는 의존성이 없어 메모리가 작고, 일이 끝나면 둘 다 끝납니다.
-- **Q1**: 기본 제한 시간을 지금처럼 30분으로 둘지 정해야 합니다. 긴 작업이 시간 초과되는 사례가 있었습니다.
-- **Q2**: 메인 모드의 병렬 실행을 한 번의 도구 호출(`tasks`)로도 받을지, 여러 번 호출만 받을지 정해야 합니다.
-- **Q3**: 구성원의 프로젝트 신뢰 기본값을 부모를 따를지, 항상 거부할지 정해야 합니다(P0-6과 함께).
-- **Q4**: 4단계 뒤 pi-team 설치 안내에서 pi-subagents를 「선택」으로 남길지, 아예 언급하지 않을지 정해야 합니다.
+
+## 11. 결정(2026-12-08)
+
+| # | 질문 | 결정 |
+|---|---|---|
+| Q1 | 기본 제한 시간 | run 전체에 거는 기본 제한 시간은 두지 않습니다. 멈춤 알림, 소유자 부재 정리, 선택 제한 시간으로 대신합니다(5.9). |
+| Q2 | 병렬 실행 방식 | `member_run`을 한 턴에 여러 번 부르는 방식만 둡니다. 묶음 호출(`tasks`)은 두지 않습니다. |
+| Q3 | 구성원의 프로젝트 신뢰 | 부모를 따릅니다. 부모의 신뢰 상태를 읽을 수 없으면 거부(`-na`)합니다(P0-6에서 확인). |
+| Q4 | 설치 안내의 pi-subagents | 언급하지 않습니다. 지금 코드는 pi-subagents가 있어야 돌아가므로, 안내는 기본 백엔드를 바꾸는 4단계에서 지웁니다. |
