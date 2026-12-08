@@ -201,7 +201,9 @@ export function renderMessage(m: Pick<Message, 'id' | 'from' | 'team' | 'mainLea
   // A subject is one line of the header; line breaks in it would start a header of its own.
   const subject = m.subject && agent ? m.subject.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ') : m.subject;
   const header = `Team message ${m.id} from ${m.from}${m.replyTo ? ` (reply to ${m.replyTo})` : ''}${subject ? `: ${subject}` : ''}`;
-  const refs = m.refs?.length ? `\nRefs: ${m.refs.join(', ')}` : '';
+  // Refs sit outside the fence, so each one is reduced to plain text on one line: no control character
+  // or line separator can start a line that looks like a header.
+  const refs = m.refs?.length ? `\nRefs: ${m.refs.map(ref => ref.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').trim()).join(', ')}` : '';
   if (!agent) return `${header}\n${m.body}${refs}`;
   return `${header}\n${agentMailNotice}\n----- begin message ${m.id} from ${m.from} (another agent's text) -----\n${m.body}\n----- end message ${m.id} -----${refs}`;
 }
