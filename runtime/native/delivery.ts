@@ -8,14 +8,14 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
-import { fenceAgentText } from '../../fence.ts';
+import { fenceResultText } from '../../fence.ts';
 import { exists, mkdir, readText, writeJson } from '../../registry.ts';
 import { endRun, overdue, timeoutNote } from './terminate.ts';
 import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunStatus } from './store.ts';
 
 export const RESULT_TYPE = 'pi-team-run-result';
 export const REANNOUNCE_TYPE = 'pi-team-run-reannounce';
-export const RESULT_TEXT_MAX = 2500;
+export const RESULT_TEXT_MAX = 2100;
 const POLL_MS = 3000;
 
 const oneLine = (text: string, max: number) => { const t = text.replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
@@ -30,7 +30,7 @@ export function resultMessage(spec: Pick<RunSpec, 'team' | 'runId' | 'role' | 'l
   const cut = body.length > RESULT_TEXT_MAX;
   const head = `Member ${spec.role} ${status.state}: ${oneLine(spec.label, 80)}`;
   const meta = `Run ${spec.runId} · ${status.state}${status.error ? ` · ${oneLine(status.error, 60)}` : ''} · ${cut ? 'full result' : 'result'}: ${path}`;
-  const fenced = fenceAgentText('result', `${spec.runId}-${randomBytes(8).toString('hex')}`, `member ${spec.role}`, cut ? body.slice(0, RESULT_TEXT_MAX) : body);
+  const fenced = fenceResultText(randomBytes(8).toString('hex'), cut ? body.slice(0, RESULT_TEXT_MAX) : body);
   return `${head}\n\n${fenced}${cut ? '\n[cut]' : ''}\n\n${meta}`;
 }
 

@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { maskSecrets } from './step.ts';
-import { agentMailNotice } from './fence.ts';
+import { resultNotice } from './fence.ts';
 
 // The main session's delegations for its board: each member_run or member_resume call, paired by run
 // id with the result message (or, for a foreground run, the tool result that carried it).
@@ -18,8 +18,8 @@ const textOf = (content: unknown): string => typeof content === 'string' ? conte
 const outcome = (state: unknown): MainExchange['outcome'] => state === 'done' ? 'done' : state === 'paused' || state === 'stopped' ? 'stopped' : 'failed';
 // A result message is "Member <role> <state>: <label>", the report inside its fence, then a "Run …" line;
 // keep the report.
-const fenceLine = /^(?:----- (?:begin|end) result r-|\[cut\]$)/;
-const report = (text: string) => preview(text.split(/\r?\n/).slice(2).filter(line => line !== agentMailNotice && !fenceLine.test(line) && !/^Run r-[0-9a-z]+-[0-9a-f]{6} · /.test(line)).join('\n'));
+const fenceLine = /^(?:----- (?:begin|end) result [0-9a-f]{16} -----$|\[cut\]$)/;
+const report = (text: string) => preview(text.split(/\r?\n/).slice(2).filter(line => line !== resultNotice && !fenceLine.test(line) && !/^Run r-[0-9a-z]+-[0-9a-f]{6} · /.test(line)).join('\n'));
 const firstLine = (task: unknown) => typeof task === 'string' ? task.split(/\r?\n/).map(line => line.trim()).find(line => line && !/^#{1,6}(?:\s|$)/.test(line)) : undefined;
 
 // The active branch is the session the user sees; alternate branches must not add duplicate work.
