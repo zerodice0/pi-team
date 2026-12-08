@@ -29,6 +29,8 @@ pub struct Stats {
     pub binary: usize,
     pub large: usize,
     pub skipped_names: usize,
+    /// Files whose content could not be read (for example blobs a partial clone does not have).
+    pub unreadable: usize,
 }
 
 /// Turns a path glob (`*`, `**`, `?`) into an anchored regex.
@@ -176,7 +178,10 @@ fn worktree_files(
             stats.large += 1;
             continue;
         }
-        let Ok(content) = std::fs::read(&full) else { continue };
+        let Ok(content) = std::fs::read(&full) else {
+            stats.unreadable += 1;
+            continue;
+        };
         sources.push(Source { path, content });
     }
     Ok(sources)
@@ -211,7 +216,12 @@ fn rev_files(
             stats.skipped_names += 1;
             continue;
         }
-        if fields[3].parse::<usize>().unwrap_or(usize::MAX) > MAX_FILE_BYTES {
+        // A blob git cannot size (`BAD`) is missing from this clone: it was not scanned, and it is not "large".
+        let Ok(size) = fields[3].parse::<usize>() else {
+            stats.unreadable += 1;
+            continue;
+        };
+        if size > MAX_FILE_BYTES {
             stats.large += 1;
             continue;
         }
@@ -234,10 +244,16 @@ fn rev_files(
     });
     let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut sources = Vec::new();
-    for (_, path) in &wanted {
+    for (done, (_, path)) in wanted.iter().enumerate() {
         let mut header = String::new();
         if reader.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
+            // git stopped answering: what is left was not read.
+            stats.unreadable += wanted.len() - done;
             break;
+        }
+        if header.trim_end().ends_with(" missing") {
+            stats.unreadable += 1;
+            continue;
         }
         let size: usize = header.split_whitespace().nth(2).and_then(|s| s.parse().ok()).ok_or("unexpected git cat-file output")?;
         let mut content = vec![0u8; size];
@@ -393,14 +409,22 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     let mut out = Out::new(cap);
     out.line(&format!("scan of {} ({scope})", repo.root.display()));
     out.line(&format!(
-        "files scanned: {} (skipped: {} binary, {} over {} KB, {} lock/minified); likely secret values are masked (best effort, not a security boundary)",
+        "files scanned: {} (skipped: {} binary, {} over {} KB, {} lock/minified, {} unreadable); likely secret values are masked (best effort, not a security boundary)",
         stats.files,
         stats.binary,
         stats.large,
         MAX_FILE_BYTES / 1000,
-        stats.skipped_names
+        stats.skipped_names,
+        stats.unreadable
     ));
     let summary: Vec<String> = by_severity.iter().map(|(s, n)| format!("{} {}", n, s.name())).collect();
+    if stats.unreadable > 0 {
+        out.line(&format!(
+            "WARNING: {} files could not be read (a partial clone lacks their content, or they are unreadable) and were NOT scanned; \
+             \"findings: 0\" does not mean clean. Fetch the objects (git fetch / git checkout) and scan again.",
+            stats.unreadable
+        ));
+    }
     out.line(&format!(
         "findings: {}{}",
         findings.len(),

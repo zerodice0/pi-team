@@ -99,13 +99,21 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     let mut patch_args: Vec<&str> = common.to_vec();
     patch_args.extend([unified.as_str(), &spec, "--"]);
     patch_args.extend(paths.iter().map(String::as_str));
-    let patch = repo.run(&patch_args, cap * 2 + 4096)?;
-    if patch.code != 0 {
-        return Err(format!("git diff failed: {}", patch.stderr.trim()));
-    }
+    // A patch larger than the read limit is shown up to the cap instead of failing.
+    let read_limit = cap * 2 + 4096;
+    let patch = repo.run_partial(&patch_args, read_limit)?;
+    let size = if patch.truncated {
+        format!("the full patch is larger than {read_limit} bytes")
+    } else {
+        format!("the full patch is {} bytes", patch.stdout.len())
+    };
+    out.hint(&format!(
+        "{size}; narrow with --path <file> (repeatable), use --stat-only for the file list, lower --context, or raise --max-bytes (up to {HARD_MAX_BYTES})"
+    ));
     let mut redactor = Redactor::default();
     let mut unquoted = false;
-    for line in patch.text().lines() {
+    let mut finished = true;
+    for line in patch.text_whole_lines().lines() {
         if let Some(header) = line.strip_prefix("diff --git ") {
             redactor = Redactor::default();
             unquoted = header.rsplit_once(" b/").is_some_and(|(_, path)| unquoted_values_file(path));
@@ -113,8 +121,12 @@ pub fn run(argv: &[String]) -> Result<String, String> {
         // The first character of a patch line is the diff marker, not part of the file's text.
         let (marker, text) = line.split_at(line.chars().next().filter(|c| matches!(c, '+' | '-' | ' ')).map_or(0, char::len_utf8));
         if !out.line(&clip(&format!("{marker}{}", redactor.line(text, unquoted)), 1000)) {
+            finished = false;
             break;
         }
+    }
+    if finished && patch.truncated {
+        out.truncated = true;
     }
     Ok(out.finish())
 }

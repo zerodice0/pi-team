@@ -44,7 +44,7 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     }
     let prefix = rev.as_ref().map(|(_, h)| format!("{h}:"));
     let lines: Vec<String> =
-        out.text().lines().map(|l| prefix.as_deref().and_then(|p| l.strip_prefix(p)).unwrap_or(l).to_string()).collect();
+        out.text_whole_lines().lines().map(|l| prefix.as_deref().and_then(|p| l.strip_prefix(p)).unwrap_or(l).to_string()).collect();
     let total_known = !out.truncated;
     let mut text = Out::new(cap);
     let at = rev.as_ref().map(|(r, h)| format!("{r} ({})", repo.short(h))).unwrap_or_else(|| "work tree".into());

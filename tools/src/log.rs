@@ -36,9 +36,15 @@ pub fn run(argv: &[String]) -> Result<String, String> {
         git.push(literal_pathspec(path));
     }
     let refs: Vec<&str> = git.iter().map(String::as_str).collect();
-    let result = repo.run_ok(&refs, cap * 2 + 4096)?;
-    let text = result.text();
+    let read_limit = cap * 2 + 4096;
+    let result = repo.run_partial(&refs, read_limit)?;
+    let text = result.text_whole_lines();
     let mut out = Out::new(cap);
+    if result.truncated {
+        out.hint(&format!(
+            "git printed more than {read_limit} bytes; lower --max, add --path/--author/--grep, drop --files, or raise --max-bytes (up to {HARD_MAX_BYTES})"
+        ));
+    }
     let paths = args.all("path");
     out.line(&format!(
         "log from {}{}",
@@ -63,7 +69,10 @@ pub fn run(argv: &[String]) -> Result<String, String> {
             }
         }
     }
-    if count == 0 {
+    if result.truncated {
+        out.truncated = true;
+    }
+    if count == 0 && !result.truncated {
         out.line("no commits");
     } else if count >= max {
         out.line(&format!("(showing the newest {max}; raise --max for more)"));

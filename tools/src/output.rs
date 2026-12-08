@@ -7,11 +7,13 @@ pub struct Out {
     buf: String,
     cap: usize,
     pub truncated: bool,
+    /// Replaces the default advice in the truncation notice.
+    hint: Option<String>,
 }
 
 impl Out {
     pub fn new(cap: usize) -> Out {
-        Out { buf: String::new(), cap, truncated: false }
+        Out { buf: String::new(), cap, truncated: false, hint: None }
     }
 
     /// Adds a line. Returns false once the cap is reached, so callers can stop producing.
@@ -28,9 +30,15 @@ impl Out {
         true
     }
 
+    /// Sets the advice shown after the cut, for commands that know how their output can be narrowed.
+    pub fn hint(&mut self, text: &str) {
+        self.hint = Some(text.to_string());
+    }
+
     pub fn finish(mut self) -> String {
         if self.truncated {
-            self.buf.push_str(&format!("[output truncated at {} bytes; narrow the query or raise --max-bytes]\n", self.cap));
+            let advice = self.hint.take().unwrap_or_else(|| "narrow the query or raise --max-bytes".to_string());
+            self.buf.push_str(&format!("[output truncated at {} bytes; {advice}]\n", self.cap));
         }
         self.buf
     }

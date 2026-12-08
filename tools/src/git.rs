@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 pub struct Repo {
     pub root: PathBuf,
@@ -19,6 +20,18 @@ pub struct Output {
 impl Output {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    /// The text without a final line that the cap cut in the middle (all of it when nothing was cut).
+    pub fn text_whole_lines(&self) -> String {
+        let text = self.text();
+        if !self.truncated {
+            return text;
+        }
+        match text.rfind('\n') {
+            Some(end) => text[..=end].to_string(),
+            None => String::new(),
+        }
     }
 }
 
@@ -109,10 +122,25 @@ impl Repo {
         run_capped(cmd, cap)
     }
 
-    /// Like `run`, but a non-zero exit is an error carrying git's message.
+    /// Like `run`, but a non-zero exit is an error carrying git's message. Output over the cap is an error
+    /// too: callers that need the whole output (file lists, line numbers) must not work from a part of it.
     pub fn run_ok(&self, args: &[&str], cap: usize) -> Result<Output, String> {
         let out = self.run(args, cap)?;
+        if out.truncated {
+            return Err(format!("git {} printed more than {cap} bytes; narrow the query", args.first().unwrap_or(&"")));
+        }
         if out.code != 0 {
+            return Err(format!("git {} failed: {}", args.first().unwrap_or(&""), out.stderr.trim()));
+        }
+        Ok(out)
+    }
+
+    /// Like `run_ok`, but output over the cap is not an error: the first `cap` bytes come back with
+    /// `truncated` set, for commands whose result is only displayed.
+    pub fn run_partial(&self, args: &[&str], cap: usize) -> Result<Output, String> {
+        let out = self.run(args, cap)?;
+        // Stopping the child at the cap leaves no exit code, so a cut-short run is not a failure.
+        if !out.truncated && out.code != 0 {
             return Err(format!("git {} failed: {}", args.first().unwrap_or(&""), out.stderr.trim()));
         }
         Ok(out)
@@ -121,6 +149,7 @@ impl Repo {
     /// Resolves a revision to a full commit hash. Names that could be read as options are refused.
     pub fn commit(&self, rev: &str) -> Result<String, String> {
         check_rev(rev)?;
+        self.refuse_lazy_fetch()?;
         let spec = format!("{rev}^{{commit}}");
         let out = self.run(&["rev-parse", "--verify", "--quiet", "--end-of-options", &spec], 4096)?;
         if out.code != 0 {
@@ -129,9 +158,58 @@ impl Repo {
         Ok(out.text().trim().to_string())
     }
 
+    /// Reading objects in a partial clone could make an old git fetch them from the remote, so those
+    /// reads are refused when this git cannot be told not to.
+    fn refuse_lazy_fetch(&self) -> Result<(), String> {
+        static VERSION: OnceLock<String> = OnceLock::new();
+        let version = VERSION.get_or_init(|| {
+            Command::new("git")
+                .arg("--version")
+                .stdin(Stdio::null())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        });
+        if supports_no_lazy_fetch(version) {
+            return Ok(());
+        }
+        let promisor = self.run(&["config", "--get", "extensions.partialclone"], 4096).is_ok_and(|o| o.code == 0);
+        lazy_fetch_guard(version, promisor)
+    }
+
     pub fn short(&self, hash: &str) -> String {
         hash.chars().take(10).collect()
     }
+}
+
+/// Parses `git version 2.45.1` (also `2.39.3 (Apple Git-145)` and `2.43.0.windows.1`) into numbers.
+pub fn parse_git_version(text: &str) -> Option<(u32, u32, u32)> {
+    let rest = text.trim().strip_prefix("git version ").unwrap_or(text.trim());
+    let mut numbers = rest.split_whitespace().next()?.split('.').map(|part| part.parse::<u32>().ok());
+    let major = numbers.next()??;
+    let minor = numbers.next()??;
+    let patch = numbers.next().flatten().unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// `GIT_NO_LAZY_FETCH` exists from git 2.45.0. Its release notes (Documentation/RelNotes/2.45.0.txt) list
+/// `git --no-lazy-fetch cmd`, the option the variable mirrors, as new, and `Documentation/git.txt` has no
+/// mention of either in v2.44.0 but documents both in v2.45.0. An older git ignores the variable and
+/// fetches missing objects, so an unreadable version counts as too old.
+pub fn supports_no_lazy_fetch(version_text: &str) -> bool {
+    parse_git_version(version_text).is_some_and(|v| v >= (2, 45, 0))
+}
+
+/// Refuses object reads in a partial clone when git cannot be kept from fetching.
+pub fn lazy_fetch_guard(version_text: &str, promisor_repo: bool) -> Result<(), String> {
+    if promisor_repo && !supports_no_lazy_fetch(version_text) {
+        return Err(format!(
+            "this repository is a partial clone and {} cannot be told not to fetch missing objects (needs git 2.45 or newer), \
+             so reading revisions is refused; update git or use the work tree commands",
+            if version_text.is_empty() { "the installed git" } else { version_text }
+        ));
+    }
+    Ok(())
 }
 
 pub fn check_rev(rev: &str) -> Result<(), String> {
@@ -172,4 +250,39 @@ pub fn literal_pathspec(path: &str) -> String {
 
 pub fn glob_pathspec(glob: &str) -> String {
     format!(":(glob){glob}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_versions_from_the_usual_spellings() {
+        assert_eq!(parse_git_version("git version 2.45.1"), Some((2, 45, 1)));
+        assert_eq!(parse_git_version("git version 2.39.3 (Apple Git-145)"), Some((2, 39, 3)));
+        assert_eq!(parse_git_version("git version 2.43.0.windows.1"), Some((2, 43, 0)));
+        assert_eq!(parse_git_version("git version 2.50"), Some((2, 50, 0)));
+        assert_eq!(parse_git_version("something else"), None);
+        assert_eq!(parse_git_version(""), None);
+    }
+
+    #[test]
+    fn no_lazy_fetch_starts_at_2_45() {
+        assert!(!supports_no_lazy_fetch("git version 2.44.0"));
+        assert!(!supports_no_lazy_fetch("git version 2.39.3 (Apple Git-145)"));
+        assert!(!supports_no_lazy_fetch("git version 1.99.9"));
+        assert!(supports_no_lazy_fetch("git version 2.45.0"));
+        assert!(supports_no_lazy_fetch("git version 2.56.1"));
+        assert!(supports_no_lazy_fetch("git version 3.0.0"));
+        assert!(!supports_no_lazy_fetch("garbled"));
+    }
+
+    #[test]
+    fn an_old_git_is_refused_only_for_a_partial_clone() {
+        let err = lazy_fetch_guard("git version 2.44.0", true).unwrap_err();
+        assert!(err.contains("partial clone") && err.contains("2.45") && err.contains("2.44.0"), "{err}");
+        assert!(lazy_fetch_guard("git version 2.44.0", false).is_ok());
+        assert!(lazy_fetch_guard("git version 2.45.0", true).is_ok());
+        assert!(lazy_fetch_guard("", true).is_err());
+    }
 }

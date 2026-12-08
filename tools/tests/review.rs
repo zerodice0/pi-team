@@ -434,6 +434,82 @@ fn a_partial_clone_is_read_without_fetching_missing_objects() {
 }
 
 #[test]
+fn a_partial_clone_scan_counts_unread_files_and_warns() {
+    let f = fixture();
+    git(f.path(), &["config", "uploadpack.allowFilter", "true"]);
+    git(f.path(), &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let holder = tempfile::tempdir().unwrap();
+    let clone = holder.path().join("clone");
+    let url = format!("file://{}", f.path().display());
+    git(holder.path(), &["clone", "-q", "--no-checkout", "--filter=blob:none", &url, "clone"]);
+    let out = ok(run_in(&clone, "scan", &["--rev", "HEAD"]));
+    assert!(out.contains("WARNING") && out.contains("NOT scanned"), "{out}");
+    assert!(out.contains("unreadable") && !out.contains(" 0 unreadable"), "{out}");
+    assert!(out.contains(", 0 over "), "missing blobs must not be counted as large: {out}");
+    // A complete repository has no warning.
+    let whole = ok(run_in(f.path(), "scan", &["--rev", "HEAD"]));
+    assert!(!whole.contains("WARNING") && whole.contains(" 0 unreadable"), "{whole}");
+}
+
+#[test]
+fn a_patch_larger_than_the_read_limit_is_cut_with_advice_not_an_error() {
+    let f = fixture();
+    // About 600 KB of changed text: more than twice the default output cap plus slack.
+    let big: String = (0..12_000).map(|i| format!("row {i} {}\n", "x".repeat(40))).collect();
+    write(f.path(), "big/data.txt", &big);
+    write(f.path(), "small.txt", "tiny\n");
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "big change"]);
+    let range = format!("{}..HEAD", f.second);
+    let out = ok(run_in(f.path(), "diff", &[&range]));
+    assert!(out.contains("big/data.txt") && out.contains("+row 0 "), "{}", &out[..300.min(out.len())]);
+    assert!(out.contains("output truncated at 60000 bytes"), "{}", &out[out.len().saturating_sub(400)..]);
+    assert!(
+        out.contains("larger than") && out.contains("--path") && out.contains("--stat-only"),
+        "{}",
+        &out[out.len().saturating_sub(400)..]
+    );
+    assert!(out.len() < 61_000, "{}", out.len());
+    assert!(out.ends_with("]\n"), "no partial last line before the notice");
+    // The advice works: one path, or only the statistics.
+    let small = ok(run_in(f.path(), "diff", &[&range, "--path", "small.txt"]));
+    assert!(small.contains("+tiny") && !small.contains("truncated"), "{small}");
+    let stat = ok(run_in(f.path(), "diff", &[&range, "--stat-only"]));
+    assert!(stat.contains("big/data.txt") && !stat.contains("truncated"), "{stat}");
+}
+
+#[test]
+fn a_patch_between_the_cap_and_the_read_limit_reports_its_size() {
+    let f = fixture();
+    let mid: String = (0..1500).map(|i| format!("row {i} {}\n", "y".repeat(40))).collect();
+    write(f.path(), "mid.txt", &mid);
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "mid"]);
+    let range = format!("{}..HEAD", f.second);
+    let out = ok(run_in(f.path(), "diff", &[&range, "--max-bytes", "5000"]));
+    assert!(
+        out.contains("output truncated at 5000 bytes") && out.contains("the full patch is "),
+        "{}",
+        &out[out.len().saturating_sub(300)..]
+    );
+}
+
+#[test]
+fn a_log_larger_than_the_read_limit_is_cut_with_advice_not_an_error() {
+    let f = fixture();
+    git(f.path(), &["commit", "-q", "--allow-empty", "-m", &"long subject ".repeat(15)]);
+    let files: String = (0..3000).map(|i| format!("f{i}\n")).collect();
+    for i in 0..3000 {
+        write(f.path(), &format!("many/file{i:04}.txt"), &files[..1]);
+    }
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "many files"]);
+    let out = ok(run_in(f.path(), "log", &["--files", "--max", "5", "--max-bytes", "1000"]));
+    assert!(out.contains("many files") && out.contains("truncated"), "{out}");
+    assert!(out.contains("git printed more than 6096 bytes") && out.contains("--path"), "{out}");
+}
+
+#[test]
 fn commands_outside_a_repository_fail_clearly() {
     let dir = tempfile::tempdir().unwrap();
     let err = fail(run_in(dir.path(), "log", &[]));
