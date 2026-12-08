@@ -8,7 +8,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
-import { fenceResultText } from '../../fence.ts';
+import { fenceResultText, plainText } from '../../fence.ts';
 import { exists, mkdir, readText, writeJson } from '../../registry.ts';
 import { endRun, overdue, timeoutNote } from './terminate.ts';
 import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunStatus } from './store.ts';
@@ -18,7 +18,7 @@ export const REANNOUNCE_TYPE = 'pi-team-run-reannounce';
 export const RESULT_TEXT_MAX = 2100;
 const POLL_MS = 3000;
 
-const oneLine = (text: string, max: number) => { const t = text.replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (text: string, max: number) => { const t = plainText(text.replace(/\s+/g, ' ').trim()); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 /**
  * The text a lead receives when a run ends. The member's answer is another agent's text, so it sits in a
  * fence under the data notice, and it is the only thing that does: the header line, the run id and the

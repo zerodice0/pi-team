@@ -3,7 +3,7 @@ import { Type } from 'typebox';
 import { randomBytes } from 'node:crypto';
 import { statSync, watch } from 'node:fs';
 import { join } from 'node:path';
-import { agentMailNotice, fenceAgentText } from './fence.ts';
+import { agentMailNotice, fenceAgentText, plainText } from './fence.ts';
 import { mainInboxTransfer, mainInboxTransferPath, mainLeadLive, processIdentity, type MainInboxTransfer } from './main-team.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 import { formatProgress } from './progress.ts';
@@ -226,12 +226,12 @@ export const isAgentMail = (m: Pick<Message, 'from' | 'team' | 'mainLeads'>) => 
 export function renderMessage(m: Pick<Message, 'id' | 'from' | 'team' | 'mainLeads' | 'replyTo' | 'subject' | 'body' | 'refs'>) {
   const agent = isAgentMail(m);
   // A subject is one line of the header; line breaks in it would start a header of its own.
-  const subject = m.subject && agent ? m.subject.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ') : m.subject;
+  const subject = m.subject && plainText(agent ? m.subject.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ') : m.subject);
   const header = `Team message ${m.id} from ${m.from}${m.replyTo ? ` (reply to ${m.replyTo})` : ''}${subject ? `: ${subject}` : ''}`;
   // Refs sit outside the fence, so each one is reduced to plain text on one line: no control character
   // or line separator can start a line that looks like a header.
   const refs = m.refs?.length ? `\nRefs: ${m.refs.map(ref => ref.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').trim()).join(', ')}` : '';
-  if (!agent) return `${header}\n${m.body}${refs}`;
+  if (!agent) return `${header}\n${plainText(m.body)}${refs}`;
   return `${header}\n${fenceAgentText('message', m.id, m.from, m.body)}${refs}`;
 }
 function deadlock(owner: Address) {

@@ -8,6 +8,7 @@ import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats-report.ts';
 import { reportQualityGuide } from './quality.ts';
 import { appendLedger, processAlive, readJson, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, names, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
+import { plainText } from './fence.ts';
 import { adoptUnrecordedMail } from './mailbox.ts';
 import { LEGACY_MEMBER_CACHE_ENV, MEMBER_CACHE_ENV } from './runtime/index.ts';
 
@@ -665,7 +666,8 @@ export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boo
 }
 export function findSummary(id: string) {
   teamDir(id); // Validate before accepting an archive path.
-  return readText(join(teamDir(id), 'summary.md')) ?? readText(join(root, 'archive', id, 'summary.md'));
+  const text = readText(join(teamDir(id), 'summary.md')) ?? readText(join(root, 'archive', id, 'summary.md'));
+  return text && plainText(text);
 }
 export function threads(events: LedgerEntry[]) {
   const sent = new Map<string, LedgerEntry>();

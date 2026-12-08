@@ -459,6 +459,13 @@ test('messages stay within their size limits', () => {
   assert.equal(long.split('¶').length - 1, RESULT_TEXT_MAX);
 });
 
+test('a result carries no terminal control characters, in the answer, the label or the error', () => {
+  const spec = { team: 't', runId: 'r-abcdefgh-000001', role: 'coder', label: 'fix\x1b]0;x\x07' };
+  const text = resultMessage(spec, { state: 'failed', error: 'boom\x1b[2J' }, 'done\x1b[31m red\x9b\ttab');
+  assert.doesNotMatch(text, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
+  assert.ok(text.includes('done\uFFFD[31m red\uFFFD\ttab'));
+});
+
 test('a result puts only the member\'s answer inside the fence, and a cut result still says so', () => {
   const spec = { team: 't', runId: 'r-abcdefgh-000001', role: 'coder', label: 'Fix the parser' };
   const text = resultMessage(spec, { state: 'done' }, 'All done.');

@@ -16,7 +16,7 @@ after(() => {
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { getTeam, processIdentity, root, teamDir, writeJson } = await import('./registry.ts');
-const { closeTeam, start } = await import('./lifecycle.ts');
+const { closeTeam, findSummary, start } = await import('./lifecycle.ts');
 
 const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -39,6 +39,14 @@ function script(path: string, body: string) {
   chmodSync(path, 0o755);
 }
 const worktrees = (repo: string) => git(repo, 'worktree', 'list', '--porcelain').split('\n').filter(l => l.startsWith('worktree '));
+
+test('a team summary shown as a message carries no terminal control characters', () => {
+  const dir = teamDir('summary-team');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'summary.md'), '# Done\x1b[2J\n\x07ok\ttab\n');
+  assert.equal(findSummary('summary-team'), '# Done\uFFFD[2J\n\uFFFDok\ttab\n');
+  assert.equal(findSummary('no-such-summary'), undefined);
+});
 
 test('a failed Herdr worktree creation leaves no worktree, branch or team record behind', t => {
   const repo = repository('herdr-fail');
