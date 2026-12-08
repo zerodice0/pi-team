@@ -29,7 +29,7 @@ pi-subagents 0.90.0은 JS 약 10만 2천 줄이고, 그중 실행 코드(`src/ru
 | 자식 확장 | `registerRequiredChildExtensions`로 `child.ts`를 모든 자식에 주입 | `index.ts` |
 | 자식→부모 | `contact_supervisor`(질문, `progress_update`), 부모의 `subagent_supervisor`, `bg_wait` | `child.ts`, `main.ts`, `handoff/work.ts` |
 | 상태 | in-process RPC `status`(`asyncSnapshot`, `fleet`), 이벤트 `subagent:async-started`, `subagent:async-complete`, `task:subagent:lifecycle`, `subagent:jobs-changed`, `subagent:child-status`, `subagent:process-terminal`, `subagents:rpc:v1:ready` | `subagents.ts`, `index.ts`, `main.ts`, `handoff/work.ts` |
-| 세션 기록 | `subagent` 도구 호출과 결과, `subagent-notify`, `subagent_supervisor_request`/`reply` 항목, 자식 세션 파일과 async run 폴더 | `participant.ts`, `main-board.ts`, `stats.ts`, `step.ts`, `subagents.ts`, `lead-bash.ts` |
+| 세션 기록 | `subagent` 도구 호출과 결과, `subagent-notify`, `subagent_supervisor_request`/`reply` 항목, 자식 세션 파일과 async run 폴더 | `participant.ts`, `main-board.ts`, `stats.ts`, `run-record.ts`, `stats-import.ts`, `step.ts`, `subagents.ts`, `lead-bash.ts` |
 | 화면 | FleetView, `/subagents-fleet` inspector(README 안내). async widget은 패널이 보일 때 숨김 | `subagents.ts`, `panel.ts` |
 | 환경 변수 | `PI_SUBAGENT_CHILD`, `PI_SUBAGENT_CACHE_RETENTION`, `PI_SUBAGENTS_TEMP_ROOT` | `cache.ts`, `lifecycle.ts`, `handoff/auto.ts`, `embedding.ts`, `retro-hosts.ts`, `main-setup.ts` |
 
@@ -294,9 +294,9 @@ interface MemberRuntime {
 
 ### 5.12 통계와 회고
 
-- 구성원 확장은 `agent_settled`와 종료 때 세션 항목의 사용량과 `ctx.getContextUsage()`로 토큰, 비용, 문맥 사용량을 `status.json`에 남깁니다. `stats.ts`는 이 값을 먼저 쓰고, 없을 때만 지금처럼 세션 파일을 읽습니다.
-  - 실제 구현: `status.json`의 `usage`는 `agent_settled` 때 토큰, 비용, 턴 수만 남기고, 이 값은 `member_status`가 보여 줍니다. `stats.ts`는 이 값을 읽지 않고, `status.json`의 `sessionFile`로 구성원 세션 파일을 찾아 읽습니다(`runtime/config.ts` `runSessionFile`).
-- 지시문은 `spec.json`의 `brief`, `label` 원문을 읽습니다. 실제 구현에서 지시문은 `brief.md`에 있고, 화면은 `spec.json`의 `label`을 읽습니다(`participant.ts`). `Task: ` 접두어와 재개 문구를 걸러 내는 코드(`stats.ts`, `step.ts`)는 옛 기록을 읽을 때만 씁니다.
+- 구성원 확장은 `agent_settled`와 종료 때 세션 항목의 사용량과 `ctx.getContextUsage()`로 토큰, 비용, 문맥 사용량을 `status.json`에 남깁니다. `stats-import.ts`는 이 값을 먼저 쓰고, 없을 때만 지금처럼 세션 파일을 읽습니다.
+  - 실제 구현: `status.json`의 `usage`는 `agent_settled` 때 토큰, 비용, 턴 수만 남기고, 이 값은 `member_status`가 보여 줍니다. `stats-import.ts`는 이 값을 읽지 않고, `status.json`의 `sessionFile`로 구성원 세션 파일을 찾아 읽습니다(`runtime/config.ts` `runSessionFile`).
+- 지시문은 `spec.json`의 `brief`, `label` 원문을 읽습니다. 실제 구현에서 지시문은 `brief.md`에 있고, 화면은 `spec.json`의 `label`을 읽습니다(`participant.ts`). `Task: ` 접두어와 재개 문구를 걸러 내는 코드(`brief-report.ts`, `step.ts`)는 옛 기록을 읽을 때만 씁니다.
 
 ### 5.13 handoff
 
@@ -486,7 +486,7 @@ runtime/
 | `presets.ts` | `roleAgent`가 agent 정의 대신 `LaunchSpec` 재료(시스템 프롬프트, 도구, 확장, 스킬 경로)를 돌려줍니다. 역할에는 기본 제한 시간 필드를 두지 않습니다. |
 | `child.ts` | `member.ts`로 진입점을 바꿉니다. `contact_supervisor` 중계를 지우고, `PI_TEAM_MEMBER`와 run ID로 정체를 정합니다. 실제 구현: 진입점은 `child.ts` 그대로이고 `contact_supervisor` 중계는 지웠습니다. 역할은 가상 모델 이름으로 정하고, `PI_TEAM_RUN_DIR`가 있으면 `memberRun`을 싣습니다. |
 | `subagents.ts` | 패널용 RPC 읽기, widget 감싸기, async run 폴더 읽기를 지우고 `runtime.list()`를 씁니다. 파일 이름을 `members-view.ts`로 바꿉니다. 실제 구현: `subagents.ts`와 `members-view.ts`는 지금 없습니다. 패널과 보드는 `runtime/runs-view.ts`의 `openRuns`를 씁니다(5.11). |
-| `participant.ts`, `step.ts`, `main-board.ts`, `stats.ts` | `subagent` 도구 기록 대신 `member_*` 기록과 `spec.json`을 읽습니다. 옛 형식 읽기는 남깁니다. |
+| `participant.ts`, `step.ts`, `main-board.ts`, `stats.ts`, `run-record.ts` | `subagent` 도구 기록 대신 `member_*` 기록과 `spec.json`을 읽습니다. 옛 형식 읽기는 남깁니다. |
 | `handoff/work.ts`, `handoff/subagent-status.ts`, `handoff/auto.ts` | `runtime.blockers()`로 바꾸고 추정 코드를 지웁니다. 실제 구현: 앞의 두 파일은 지금 없고, `index.ts`와 `main.ts`가 `blockers()`를 부릅니다(5.13). `handoff/auto.ts`는 `isMemberProcess`로 구성원 프로세스를 거릅니다. |
 | `lifecycle.ts` | 팀장 지침의 resume 안내를 `member_resume`으로 바꾸고, 팀장 실행 명령의 `PI_SUBAGENT_CACHE_RETENTION`을 정리합니다. `/team close`가 run을 멈춥니다. 실제 구현: `/team close`는 실행 중인 run이 있으면 거부합니다(5.10). |
 | `cache.ts`, `main-setup.ts` | 구성원 캐시 보존 값을 자식의 `PI_CACHE_RETENTION`으로 넘깁니다. 옛 변수 이름도 읽습니다. |

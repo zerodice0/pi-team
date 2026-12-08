@@ -109,7 +109,7 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 
 | 명령 | 하는 일 |
 |---|---|
-| `stats [--since YYYY-MM-DD] [--role <역할>] [--json]` | `~/.pi/agent/teams/stats`의 기록을 읽어 팀 수, 역할별 위임 수, 중단 비율, 소요 시간(재개한 실행은 따로), 비용과 토큰, 품질 기록 분포를 보여 줍니다. 읽기만 합니다. 형식은 [실행 기록과 회고](stats-and-retro.md)를 따릅니다. |
+| `stats [--since YYYY-MM-DD] [--role <역할>] [--json]` | `~/.pi/agent/teams/stats`의 기록을 읽어 팀 수, 역할별 위임 수, 중단 비율(구성원과 팀장을 나눠), 자체 런타임과 이전 백엔드의 구성원 실행 수(세션 ID가 `r-…` 형식이면 자체 런타임), 소요 시간(재개한 실행은 따로), 비용과 토큰, 품질 기록 분포를 보여 줍니다. 읽기만 합니다. 형식은 [실행 기록과 회고](stats-and-retro.md)를 따릅니다. |
 | `hosts [호스트...] [--no-local] [--json]` | 이 컴퓨터와 지정한 SSH 호스트(생략하면 `main.json`의 `retroHosts`)에서 pi 버전, 설치된 pi-team 커밋(`~/.pi/agent/git/github.com/zerodice0/pi-team`), `settings.json`의 pi-team 패키지 출처를 읽어 표로 비교합니다. 호스트 이름은 `retroHosts`와 같은 규칙으로 검사하고, 원격에서 실행하는 명령은 고정된 문자열이며 `sh -c`로 감싸 fish 로그인 셸에서도 동작합니다. 설치 폴더가 없고 `settings.json`이 pi-team을 로컬 경로 패키지로 가리키면(상대 경로는 에이전트 폴더 기준, `~/` 지원, 공백이 든 경로는 찾지 못함) "not installed" 대신 `(local path)` 표시와 함께 그 경로의 최근 커밋과 변경 파일 수를 읽습니다. 원격은 아무것도 바꾸지 않습니다. |
 | `test [--suite node\|rpc\|all] [--file <이름>] [--name <패턴>] [--case <사례>]` | README의 테스트 절차를 한 번에 실행합니다. 임시 HOME과 `PI_CODING_AGENT_DIR`, `test-preload.ts`, Herdr 환경 변수 제거, 끝난 뒤 임시 폴더 삭제를 하고 통과·실패 수와 실패한 테스트 위치를 요약합니다. `--suite rpc`는 `tests/handoff-rpc.py`를 실행하며, 비용이 드는 `tests/handoff-cache.py`는 포함하지 않습니다. 제한 시간은 40분입니다. |
 

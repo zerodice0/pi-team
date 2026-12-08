@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { candidateRework, qualityTaskId, reviewerFindings } from './quality.ts';
-import { loadStats, retroDraft, statsReport, type RunStat } from './stats.ts';
+import { loadStats, type RunStat } from './stats.ts';
+import { retroDraft, statsReport } from './stats-report.ts';
 
 const fixture = (key: string, overrides: Partial<RunStat> = {}): RunStat => ({
   v: 1, team: 'quality-fixture', preset: 'fixture', repo: 'fixture', role: 'task', key, sessionId: `${key}-session`,

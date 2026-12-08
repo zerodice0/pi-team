@@ -39,7 +39,10 @@ import { retroOptions, retroUsage, weeklyRetro } from './weekly-retro.ts';
 import { opsUsage, registerTeamOps, runOps } from './repo-tools/ops.ts';
 import { retroExport } from './retro-export.ts';
 import { mergeRetros, readRetroHosts, remoteRetroWindow, saveRetroJson } from './retro-hosts.ts';
-import { backfillStats, directWork, leadCheckMayRunLong, loadStats, recordMemberQuality, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
+import { loadStats, recordMemberQuality, trackRun } from './stats.ts';
+import { directWork, leadCheckMayRunLong } from './lead-bash.ts';
+import { retroAsk, retroDraft, retroReport, roleSkills, statsReport, writeRetro } from './stats-report.ts';
+import { backfillStats } from './stats-import.ts';
 import { qualityInput } from './quality.ts';
 import { clipText, errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, root, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type Team } from './registry.ts';
 
@@ -331,6 +334,11 @@ async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI'
   return output([`Retro JSON: ${path}`, ...failed.map(item => `${item.destination}: ${item.error}`)].join('\n'));
 }
 const EMBEDDING_PROMPTER = 'pi-team';
+// What the /team command needs from the lead wiring, which runs after the widget that reads it was created.
+interface Live { state?: ParticipantRuntime; level?: () => ThinkingLevel | undefined; decision?: ReturnType<typeof mainMode>['decisionCommand'] }
+// What the registration steps below share. `main`, `mainMail` and `targets` exist only in a plain session.
+interface Wiring { team?: Team; configCwd: string; presets: ReturnType<typeof readPresets>; targets?: TeamTargets; main?: ReturnType<typeof mainMode>; mainMail?: ReturnType<typeof mainMailTools>;
+  sender: () => Address | undefined; refresh: () => void; panel: ReturnType<typeof teamPanel>; live: Live }
 export default async function piTeam(pi: ExtensionAPI) {
   if (isMemberProcess()) return; // The required child extension owns member mode.
   // pi-autolearn registers the same question at 100: it asks when it is installed, and this extension asks only when it is not.
@@ -364,15 +372,26 @@ export default async function piTeam(pi: ExtensionAPI) {
   const configCwd = team ? cwd : configRoot(cwd);
   const presets = readPresets(configCwd, team?.id);
   const targets = team ? undefined : readTargets(configCwd, presets);
-  let state: ParticipantRuntime | undefined;
-  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => state?.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx), panelShown: (columns, rows) => panel.shown(columns, rows) });
+  const live: Live = {};
+  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => live.state?.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx), panelShown: (columns, rows) => panel.shown(columns, rows) });
   watchUpdates(pi, 'pi-team');
   const panel = teamPanel(pi, team?.id);
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
   const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, mainMail.mode, refresh);
+  live.decision = main?.decisionCommand;
+  const wiring: Wiring = { team, configCwd, presets, targets, main, mainMail, sender, refresh, panel, live };
+  // Only one of these applies. Their session_start handlers run in registration order, after the widget's and main mode's above and before anything registered below.
+  if (team) await wireLead(pi, team, wiring); else wireMain(pi, wiring);
+  registerAutoHandoff(pi, async () => {});
+  registerTeamOps(pi);
+  registerTeamCommand(pi, wiring);
+}
+// A plain pi session: main mode, its mailbox and loader, and the start-up questions.
+function wireMain(pi: ExtensionAPI, w: Wiring) {
+  const { presets, configCwd, targets, main, mainMail, sender, refresh } = w;
   // Members run only through a lead or main mode, which count their own runs; a plain session has none.
-  if (!team) registerHandoffStatus(pi, (ctx, action) => {
+  registerHandoffStatus(pi, (ctx, action) => {
     const preset = main?.preset();
     return preset ? { kind: 'main', preset, teamId: main!.owner()?.team, switchReady: true, noRun: main!.handoffNoRun(), clear: main!.handoff(ctx, action) }
       : { kind: 'ordinary', noRun: true, clear: action === 'check' };
@@ -387,8 +406,12 @@ export default async function piTeam(pi: ExtensionAPI) {
     registerMainLoader(pi, refresh, targets, configCwd, mainMail.load, sender);
     try { removeGeneratedAgents(); } catch { /* leftover files only */ }
   }
-  if (!team) applyMainCache();
-  if (!team) pi.on('session_start', async (event, ctx) => {
+  applyMainCache();
+  registerPlainStartup(pi);
+}
+// What a plain session does at start: offer to restart as the lead of a restored team, then notes and open questions.
+function registerPlainStartup(pi: ExtensionAPI) {
+  pi.on('session_start', async (event, ctx) => {
     const restored = leadSessionOf(ctx.sessionManager.getSessionFile());
     if (restored) {
       // pi-ai reads PI_CACHE_RETENTION on every request, so this keeps the lead's large context on the
@@ -420,115 +443,131 @@ export default async function piTeam(pi: ExtensionAPI) {
     // Last, after the dialogs above. Not awaited: the question must not hold up the other startup handlers.
     void ensureEmbeddingChoice(ctx, EMBEDDING_PROMPTER);
   });
-  let leadLevelRef: (() => ThinkingLevel | undefined) | undefined;
-  let probeGoal: ((latest: Team, ctx: ExtensionContext) => void) | undefined;
-  let decisionCommand = main?.decisionCommand;
-  if (team) {
-    if (realpathSync(process.cwd()) !== realpathSync(team.worktree)) throw new Error(`Launch the lead from its worktree: ${team.worktree}`);
-    // pi reads the --append-system-prompt file after extensions load, so a team made by older code
-    // gets the current lead guidance on this very launch.
-    let promptNote = '';
-    try { if (refreshLeadPrompt(team, presets)) promptNote = 'pi-team: updated this team\'s lead prompt to the current guidance.'; }
-    catch (e) { promptNote = `pi-team: could not update the lead prompt: ${e instanceof Error ? e.message : String(e)}`; }
-    if (promptNote) pi.on('session_start', (_e, ctx) => { if (ctx.hasUI) ctx.ui.notify(promptNote, promptNote.includes('could not') ? 'warning' : 'info'); });
-    // ctx-probe record of the goal this lead's prompt carries. Written at session start only: pi reads the
-    // prompt file at launch and on /reload, so a /team goal typed in this lead changes the prompt (and the
-    // record) at its next launch or reload, not at once. A record equal to the session's latest one is
-    // skipped, so a reload that changes nothing does not repeat it.
-    probeGoal = (latest: Team, ctx: ExtensionContext) => {
-      try {
-        const probe = goalProbe(latest);
-        if (!probe) return;
-        const last = ctx.sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === 'ctx-probe' && (e.data as { item?: string } | undefined)?.item === 'team-goal');
-        const before = last?.type === 'custom' ? last.data as typeof probe : undefined;
-        if (before && before.fullChars === probe.fullChars && before.injectedChars === probe.injectedChars && before.goalFile === probe.goalFile) return;
-        pi.appendEntry('ctx-probe', probe);
-      } catch { /* measurement only */ }
-    };
-    pi.on('session_start', (_e, ctx) => probeGoal?.(team, ctx));
-    const orchestrator = presets[team.preset].orchestrator;
-    state = participant(pi, team, () => 'orchestrator', true, undefined, refresh);
-    const lead = state;
-    const loadedSkills = registerRoleSkills(pi, cwd, () => ({ preset: team.preset, roles: presets[team.preset] }), roles => {
-      const claim = lead.row();
-      if (claim && writeLoadedRoleSkills(team.id, claim, roles)) refresh();
-    }, true);
-    pi.on('session_start', (_event, ctx) => loadedSkills.restore(ctx));
-    trackRun(pi, team, lead.row, undefined, { role: () => orchestrator });
-    // The lead runs like main mode: on a fixed physical model, so pi's thinking level, idle cache
-    // warming and prompt cache work as usual (a team/<preset>.orchestrator virtual model had none of
-    // that). It picks the first signed-in orchestrator candidate that is not cooling down once, and
-    // keeps the pick as a session entry: a resumed session restores its own model, including one the
-    // user chose later with /model. A failed model is not swapped on its own; fallbackOffer asks.
-    let leadLevel: ThinkingLevel | undefined;
-    const leadModels = () => effectiveModels(orchestrator, readOverrides({ team: team.id })['orchestrator']);
-    pi.on('session_start', async (_event, ctx) => {
-      const saved = (ctx.sessionManager.getBranch() as { type: string; customType?: string; data?: { model?: string; level?: ThinkingLevel } }[])
-        .findLast(e => e.type === 'custom' && e.customType === 'pi-team-lead-model')?.data;
-      if (saved?.level) { leadLevel = saved.level; return; }
-      // A new lead, or one started by older code on the virtual model (its session cannot restore that).
-      const ready = candidates(leadModels(), ctx.modelRegistry);
-      const pick = ready.find(c => c.until <= Date.now()) ?? ready[0];
-      const warn = (message: string) => { if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`); };
-      if (!pick) return warn(`pi-team: no signed-in orchestrator candidate for ${team.preset} (${leadModels().join(', ')}); the lead stays on ${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : 'pi\'s default model'}.`);
-      if (!await pi.setModel(pick.model)) return warn(`pi-team: cannot switch the lead to ${pick.key}: no credentials.`);
-      pi.setThinkingLevel(pick.level);
-      leadLevel = pick.level;
-      pi.appendEntry('pi-team-lead-model', { model: pick.key, level: pick.level });
-      lead.routed(pick.key, pick.index !== 0, pick.level);
-    });
-    const offerFallback = fallbackOffer(pi, () => leadModels(), 'lead model');
-    pi.on('agent_settled', (_event, ctx) => {
-      if (ctx.hasUI) void offerFallback(ctx).catch(e => ctx.ui.notify(`pi-team: ${String(e)}`, 'warning'));
-    });
-    leadLevelRef = () => leadLevel;
-    registerLeadRoute(pi, team, () => leadLevel);
-    registerModels(pi, presets, undefined, { skipOrchestrator: true });
-    leadCompaction(pi, Number(process.env.PI_TEAM_LEAD_COMPACT_TOKENS ?? 400_000), ctx => handoffClaimed(pi, ctx));
-    watchDirectWork(pi);
-    const handoffMail = registerMailbox(pi, lead.owner, lead.update);
-    snapshots(pi, team);
-    const runs = await (await import('./native-lead.ts')).attachNativeLead(pi, team, presets, lead);
-    herdrStatus(pi, team);
-    const decisionHerdr = mainHerdrState(pi);
-    const leadDecision = registerDecisionSession(pi, {
-      defaultActive: true,
-      owner() {
-        const claim = lead.row(), registered = getLead(team.id);
-        if (claim && registered?.pid === claim.pid && registered?.startedAt === claim.startedAt) return `lead:${team.id}`;
-      },
-      changed(link, restoring) {
-        decisionHerdr(link && { phase: 'needs-you', question: { summary: clipText(oneLine(maskSecrets(link.title)), 160), options: [], url: link.url } }, !!link && !restoring);
-        refresh();
-      },
-    });
-    decisionCommand = leadDecision.command;
-    registerHandoffStatus(pi, (ctx, action) => {
-      if (action === 'release') { handoffMail(action); return { kind: 'lead', clear: true, noRun: false }; }
-      const row = getLead(team.id), claim = lead.row();
-      const registered = !!claim && row?.pid === claim.pid && row?.startedAt === claim.startedAt &&
-        row?.sessionId === ctx.sessionManager.getSessionId() && row?.sessionFile === ctx.sessionManager.getSessionFile();
-      if (!registered) return undefined;
-      const work = runs.blockers();
-      const noRun = !members(team.id).some(isLive) && !work.activeRuns;
-      const clear = noRun && !work.undeliveredResults && leadDecision.handoffClear(ctx) && handoffMail(action);
-      const model = ctx.model && leadLevel ? { model: `${ctx.model.provider}/${ctx.model.id}`, level: ctx.thinkingLevel ?? leadLevel } : undefined;
-      return { kind: 'lead', clear, noRun, leadModel: model };
-    });
-    pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
-    if (orchestrator.tools || orchestrator.readOnly) pi.on('session_start', () => {
-      const allowed = orchestrator.tools && new Set([...orchestrator.tools, ...MEMBER_TOOLS, 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', roleSkillsTool, 'team_route', decideTool]);
-      const available = allowed ? pi.getAllTools().map(t => t.name).filter(t => allowed.has(t)) : pi.getActiveTools();
-      pi.setActiveTools(available.filter(t => !orchestrator.readOnly || (t !== 'write' && t !== 'edit')));
-    });
-    if (orchestrator.readOnly) pi.on('tool_call', e => {
-      if (e.toolName === 'write' || e.toolName === 'edit') return { block: true, reason: 'This orchestrator role is read-only.' };
-    });
-    registerTeamSkills(pi, presets[team.preset], team.worktree, team.preset);
-    registerTeamReport(pi, team, () => lead.update('done'));
-  }
-  registerAutoHandoff(pi, async () => {});
-  registerTeamOps(pi);
+}
+// A lead's prompt file is read after extensions load, so refresh it first and say so at session start.
+function announceLeadPrompt(pi: ExtensionAPI, team: Team, presets: Wiring['presets']) {
+  // pi reads the --append-system-prompt file after extensions load, so a team made by older code
+  // gets the current lead guidance on this very launch.
+  let promptNote = '';
+  try { if (refreshLeadPrompt(team, presets)) promptNote = 'pi-team: updated this team\'s lead prompt to the current guidance.'; }
+  catch (e) { promptNote = `pi-team: could not update the lead prompt: ${e instanceof Error ? e.message : String(e)}`; }
+  if (promptNote) pi.on('session_start', (_e, ctx) => { if (ctx.hasUI) ctx.ui.notify(promptNote, promptNote.includes('could not') ? 'warning' : 'info'); });
+  // ctx-probe record of the goal this lead's prompt carries. Written at session start only: pi reads the
+  // prompt file at launch and on /reload, so a /team goal typed in this lead changes the prompt (and the
+  // record) at its next launch or reload, not at once. A record equal to the session's latest one is
+  // skipped, so a reload that changes nothing does not repeat it.
+  const probeGoal = (latest: Team, ctx: ExtensionContext) => {
+    try {
+      const probe = goalProbe(latest);
+      if (!probe) return;
+      const last = ctx.sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === 'ctx-probe' && (e.data as { item?: string } | undefined)?.item === 'team-goal');
+      const before = last?.type === 'custom' ? last.data as typeof probe : undefined;
+      if (before && before.fullChars === probe.fullChars && before.injectedChars === probe.injectedChars && before.goalFile === probe.goalFile) return;
+      pi.appendEntry('ctx-probe', probe);
+    } catch { /* measurement only */ }
+  };
+  pi.on('session_start', (_e, ctx) => probeGoal(team, ctx));
+}
+// The lead runs on a fixed model chosen once; returns its current thinking level.
+function chooseLeadModel(pi: ExtensionAPI, team: Team, orchestrator: Role, lead: ParticipantRuntime) {
+  // The lead runs like main mode: on a fixed physical model, so pi's thinking level, idle cache
+  // warming and prompt cache work as usual (a team/<preset>.orchestrator virtual model had none of
+  // that). It picks the first signed-in orchestrator candidate that is not cooling down once, and
+  // keeps the pick as a session entry: a resumed session restores its own model, including one the
+  // user chose later with /model. A failed model is not swapped on its own; fallbackOffer asks.
+  let leadLevel: ThinkingLevel | undefined;
+  const leadModels = () => effectiveModels(orchestrator, readOverrides({ team: team.id })['orchestrator']);
+  pi.on('session_start', async (_event, ctx) => {
+    const saved = (ctx.sessionManager.getBranch() as { type: string; customType?: string; data?: { model?: string; level?: ThinkingLevel } }[])
+      .findLast(e => e.type === 'custom' && e.customType === 'pi-team-lead-model')?.data;
+    if (saved?.level) { leadLevel = saved.level; return; }
+    // A new lead, or one started by older code on the virtual model (its session cannot restore that).
+    const ready = candidates(leadModels(), ctx.modelRegistry);
+    const pick = ready.find(c => c.until <= Date.now()) ?? ready[0];
+    const warn = (message: string) => { if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`); };
+    if (!pick) return warn(`pi-team: no signed-in orchestrator candidate for ${team.preset} (${leadModels().join(', ')}); the lead stays on ${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : 'pi\'s default model'}.`);
+    if (!await pi.setModel(pick.model)) return warn(`pi-team: cannot switch the lead to ${pick.key}: no credentials.`);
+    pi.setThinkingLevel(pick.level);
+    leadLevel = pick.level;
+    pi.appendEntry('pi-team-lead-model', { model: pick.key, level: pick.level });
+    lead.routed(pick.key, pick.index !== 0, pick.level);
+  });
+  const offerFallback = fallbackOffer(pi, () => leadModels(), 'lead model');
+  pi.on('agent_settled', (_event, ctx) => {
+    if (ctx.hasUI) void offerFallback(ctx).catch(e => ctx.ui.notify(`pi-team: ${String(e)}`, 'warning'));
+  });
+  return () => leadLevel;
+}
+// Limit the lead to the tools its role allows, and block edits when the role is read-only.
+function restrictLeadTools(pi: ExtensionAPI, orchestrator: Role) {
+  if (orchestrator.tools || orchestrator.readOnly) pi.on('session_start', () => {
+    const allowed = orchestrator.tools && new Set([...orchestrator.tools, ...MEMBER_TOOLS, 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', roleSkillsTool, 'team_route', decideTool]);
+    const available = allowed ? pi.getAllTools().map(t => t.name).filter(t => allowed.has(t)) : pi.getActiveTools();
+    pi.setActiveTools(available.filter(t => !orchestrator.readOnly || (t !== 'write' && t !== 'edit')));
+  });
+  if (orchestrator.readOnly) pi.on('tool_call', e => {
+    if (e.toolName === 'write' || e.toolName === 'edit') return { block: true, reason: 'This orchestrator role is read-only.' };
+  });
+}
+// A team lead: a pi started in the team's worktree with PI_TEAM_ROLE=lead. Registration order matters for session_start handlers.
+async function wireLead(pi: ExtensionAPI, team: Team, w: Wiring) {
+  const { presets, refresh, live } = w;
+  if (realpathSync(process.cwd()) !== realpathSync(team.worktree)) throw new Error(`Launch the lead from its worktree: ${team.worktree}`);
+  announceLeadPrompt(pi, team, presets);
+  const orchestrator = presets[team.preset].orchestrator;
+  const lead = participant(pi, team, () => 'orchestrator', true, undefined, refresh);
+  live.state = lead;
+  const loadedSkills = registerRoleSkills(pi, team.worktree, () => ({ preset: team.preset, roles: presets[team.preset] }), roles => {
+    const claim = lead.row();
+    if (claim && writeLoadedRoleSkills(team.id, claim, roles)) refresh();
+  }, true);
+  pi.on('session_start', (_event, ctx) => loadedSkills.restore(ctx));
+  trackRun(pi, team, lead.row, undefined, { role: () => orchestrator });
+  const level = chooseLeadModel(pi, team, orchestrator, lead);
+  live.level = level;
+  registerLeadRoute(pi, team, level);
+  registerModels(pi, presets, undefined, { skipOrchestrator: true });
+  leadCompaction(pi, Number(process.env.PI_TEAM_LEAD_COMPACT_TOKENS ?? 400_000), ctx => handoffClaimed(pi, ctx));
+  watchDirectWork(pi);
+  const handoffMail = registerMailbox(pi, lead.owner, lead.update);
+  snapshots(pi, team);
+  const runs = await (await import('./native-lead.ts')).attachNativeLead(pi, team, presets, lead);
+  herdrStatus(pi, team);
+  const decisionHerdr = mainHerdrState(pi);
+  const leadDecision = registerDecisionSession(pi, {
+    defaultActive: true,
+    owner() {
+      const claim = lead.row(), registered = getLead(team.id);
+      if (claim && registered?.pid === claim.pid && registered?.startedAt === claim.startedAt) return `lead:${team.id}`;
+    },
+    changed(link, restoring) {
+      decisionHerdr(link && { phase: 'needs-you', question: { summary: clipText(oneLine(maskSecrets(link.title)), 160), options: [], url: link.url } }, !!link && !restoring);
+      refresh();
+    },
+  });
+  live.decision = leadDecision.command;
+  registerHandoffStatus(pi, (ctx, action) => {
+    if (action === 'release') { handoffMail(action); return { kind: 'lead', clear: true, noRun: false }; }
+    const row = getLead(team.id), claim = lead.row();
+    const registered = !!claim && row?.pid === claim.pid && row?.startedAt === claim.startedAt &&
+      row?.sessionId === ctx.sessionManager.getSessionId() && row?.sessionFile === ctx.sessionManager.getSessionFile();
+    if (!registered) return undefined;
+    const work = runs.blockers();
+    const noRun = !members(team.id).some(isLive) && !work.activeRuns;
+    const clear = noRun && !work.undeliveredResults && leadDecision.handoffClear(ctx) && handoffMail(action);
+    const leadLevel = level();
+    const model = ctx.model && leadLevel ? { model: `${ctx.model.provider}/${ctx.model.id}`, level: ctx.thinkingLevel ?? leadLevel } : undefined;
+    return { kind: 'lead', clear, noRun, leadModel: model };
+  });
+  pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
+  restrictLeadTools(pi, orchestrator);
+  registerTeamSkills(pi, presets[team.preset], team.worktree, team.preset);
+  registerTeamReport(pi, team, () => lead.update('done'));
+}
+// The /team command. In a lead the lead wiring has already filled `live`.
+function registerTeamCommand(pi: ExtensionAPI, w: Wiring) {
+  const { team, configCwd, presets, targets, main, sender, refresh, panel, live } = w;
+  const { state, level: leadLevelRef, decision: decisionCommand } = live;
   const show = (ctx: ExtensionContext, output: string) => { if (ctx.hasUI) ctx.ui.notify(output, 'info'); else process.stdout.write(`${output}\n`); };
   pi.registerCommand('team', { description: 'Start, inspect, message or close a Pi team',
     getArgumentCompletions: prefix => teamCompletions(prefix, !!team, configCwd),

@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { briefCheck, directCount, directWork, leadCheckMayRunLong, listedSkills, memberRunSignals, reportCheck, retroReport, roleSkills, skillAccess, skillScriptAccess, statsReport, type RunStat } from './stats.ts';
+import { briefCheck, reportCheck } from './brief-report.ts';
+import { directCount, directWork, leadCheckMayRunLong } from './lead-bash.ts';
+import { skillAccess, skillScriptAccess } from './run-record.ts';
+import { listedSkills } from './skill-list.ts';
+import { memberRunSignals, retroReport, roleSkills, statsReport } from './stats-report.ts';
+import type { RunStat } from './stats.ts';
 import { blenderSkillsDir } from './skills.ts';
 import { classifyLeadBash } from './lead-bash.ts';
 import { join } from 'node:path';
@@ -47,6 +52,15 @@ test('global and project AGENTS paths and inlined core skills count as listed', 
   for (const name of ['fluent-korean', 'local', 'render']) {
     assert.deepEqual(uses.find(use => use.name === name), { name, listed: 1, read: 1, used: 1, readChars: 100, unlisted: 0 });
   }
+});
+
+test('stats tell native runtime runs from earlier ones by their session id, and leave the lead out', () => {
+  const base: RunStat = { v: 1, team: 'rt', preset: 'mix', repo: 'fixture', role: 'task', key: 'task-1', sessionId: '01a2b3c4-5d6e-7f80',
+    startedAt: 0, endedAt: 1, state: 'done', resumed: false, models: [], turns: 1, maxContext: 0, cost: 0,
+    tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, skills: { listed: [], listedChars: 0, read: [] } };
+  const runs: RunStat[] = [base, { ...base, sessionId: 'r-mpq3k1x-a1b2c3' }, { ...base, sessionId: 'r-mpq3k1y-00ff00' }, { ...base, role: 'orchestrator', sessionId: 'r-mpq3k1z-00ff00' }];
+  assert.match(statsReport(runs), /^member runs by runtime: 2 native, 1 earlier backends$/m);
+  assert.doesNotMatch(statsReport([runs[3]]), /by runtime/);
 });
 
 const qa = { name: 'blender-asset-qa', dir: join(blenderSkillsDir, 'blender-asset-qa') };

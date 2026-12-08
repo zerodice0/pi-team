@@ -1,7 +1,9 @@
 // Reading what a member's prompt and skill folders list. Kept free of pi-team imports: skill-gate.ts and
-// stats.ts both need it, and neither may load the other (presets.ts loads skill-gate.ts).
+// run-record.ts both need it, and neither may load the other (presets.ts loads skill-gate.ts).
 import { readdirSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+
+export const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Documents of a skill besides SKILL.md, as paths inside its folder.
 export function skillDocs(dir: string, depth = 3): string[] {
