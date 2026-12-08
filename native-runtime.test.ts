@@ -63,6 +63,8 @@ function team() {
   return id;
 }
 const definition = { model: 'team/example.coder', systemPrompt: 'You are a coder.', tools: ['read', 'bash', 'team_send'], excludeTools: [], extensions: ['/x/child.ts'], skillDirs: ['/s/one'] };
+// Extra skills the fake prepare reports as not installed.
+const uninstalled = new Set<string>();
 async function lead(id: string, max?: number, reason?: string, isOwner = () => true) {
   const native = await loadNativeRuntime();
   const s = fakeSession();
@@ -70,7 +72,7 @@ async function lead(id: string, max?: number, reason?: string, isOwner = () => t
   const prepared: (string[] | undefined)[] = [];
   native.registerMemberTools(s.pi, {
     team: () => id, delivery,
-    prepare: (role, _ctx, skills, resume) => (prepared.push(skills), { team: id, role, preset: 'example', cwd: process.cwd(), definition: resume && skills?.includes('gone') ? { ...definition, skipped: ['gone'] } : definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
+    prepare: (role, _ctx, skills) => (prepared.push(skills), { team: id, role, preset: 'example', cwd: process.cwd(), definition: { ...definition, skipped: skills?.filter(name => uninstalled.has(name)) ?? [] }, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
   });
   await s.emit('session_start', reason ? { reason } : {});
   const call = (name: string, params: object, signal?: AbortSignal) => s.tools.get(name)!.execute('call', params, signal, undefined, s.ctx);
@@ -335,26 +337,32 @@ test('resume starts the member with the extra skills of its first run', async ()
   await s.emit('session_shutdown');
 });
 
-test('a resume leaves out an extra skill that is gone and says so; a new run with it is refused', () => {
+test('launchDefinition leaves out an extra skill that is not installed and names it', () => {
   const catalog = () => [{ name: 'pdf', filePath: '/s/pdf/SKILL.md' }] as ReturnType<ReturnType<typeof roleSkillCatalog>>;
   const def = { model: 'm', systemPrompt: '', tools: [], excludeTools: [], memberExtensions: [], skills: [] } as unknown as Parameters<typeof launchDefinition>[0];
-  assert.throws(() => launchDefinition(def, catalog, ['pdf', 'gone']), /Unknown skill: gone/);
-  const resumed = launchDefinition(def, catalog, ['pdf', 'gone'], undefined, true);
-  assert.deepEqual(resumed.skillDirs, ['/s/pdf']);
-  assert.deepEqual(resumed.skipped, ['gone']);
-  assert.equal('skipped' in launchDefinition(def, catalog, ['pdf'], undefined, true), false);
+  const some = launchDefinition(def, catalog, ['pdf', 'gone']);
+  assert.deepEqual(some.skillDirs, ['/s/pdf']);
+  assert.deepEqual(some.skipped, ['gone']);
+  assert.deepEqual(launchDefinition(def, catalog, ['pdf']).skipped, []);
 });
 
-test('member_resume starts without a skill that is gone and tells the lead which one', async () => {
+test('a skill that is gone refuses member_run, and member_resume starts without it and says so first', async () => {
   const id = team();
   const s = await lead(id);
-  const first = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 one', skills: ['pdf', 'gone'] }));
-  await s.call('member_wait', { runs: [first], seconds: 10 });
-  const resumed = await s.call('member_resume', { run: first, message: 'SLEEP 10 two' });
-  assert.match(resumed.content[0].text, /^Started coder run [^\n]*\nNot installed any more, left out: gone\.$/);
-  const spec = JSON.parse(readFileSync(runFile(id, runIdOf(resumed), 'spec.json'), 'utf8')) as RunSpec;
-  assert.deepEqual(spec.skills, ['pdf']);
-  await s.call('member_wait', { runs: [runIdOf(resumed)], seconds: 10 });
+  try {
+    const first = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 one', skills: ['pdf', 'gone'] }));
+    await s.call('member_wait', { runs: [first], seconds: 10 });
+    uninstalled.add('gone');
+    await assert.rejects(s.call('member_run', { role: 'coder', task: 'two', skills: ['pdf', 'gone', 'also'] }), /^Error: Unknown skill: gone\. team_skills lists installed ones\.$/);
+    uninstalled.add('also');
+    await assert.rejects(s.call('member_run', { role: 'coder', task: 'two', skills: ['gone', 'also'] }), /^Error: Unknown skills: gone, also\. team_skills lists installed ones\.$/);
+    const background = await s.call('member_resume', { run: first, message: 'SLEEP 10 two' });
+    assert.match(background.content[0].text, /^Not installed any more, left out: gone\.\nStarted coder run /);
+    assert.deepEqual((JSON.parse(readFileSync(runFile(id, runIdOf(background), 'spec.json'), 'utf8')) as RunSpec).skills, ['pdf']);
+    await s.call('member_wait', { runs: [runIdOf(background)], seconds: 10 });
+    const inline = await s.call('member_resume', { run: first, message: 'SLEEP 10 three', background: false });
+    assert.match(inline.content[0].text, /^Not installed any more, left out: gone\.\nMember coder done: /);
+  } finally { uninstalled.clear(); }
   await s.emit('session_shutdown');
 });
 
@@ -716,7 +724,7 @@ test('the child does not inherit the variables that point git at the parent\'s r
   const base = {
     GIT_DIR: '/parent/.git', GIT_WORK_TREE: '/parent', GIT_INDEX_FILE: '/parent/.git/index', GIT_COMMON_DIR: '/c', GIT_OBJECT_DIRECTORY: '/o', GIT_ALTERNATE_OBJECT_DIRECTORIES: '/a',
     GIT_NAMESPACE: 'n', GIT_CEILING_DIRECTORIES: '/', GIT_DISCOVERY_ACROSS_FILESYSTEM: '1', GIT_PREFIX: 'sub/', GIT_CONFIG: '/cfg', GIT_CONFIG_COUNT: '1', GIT_CONFIG_PARAMETERS: "'a.b=c'",
-    GIT_CONFIG_KEY_0: 'core.worktree', GIT_CONFIG_VALUE_0: '/parent', GIT_CONFIG_KEY_12: 'k', GIT_CONFIG_VALUE_12: 'v',
+    GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Me', GIT_CONFIG_KEY_12: 'k', GIT_CONFIG_VALUE_12: 'v',
     GIT_CONFIG_GLOBAL: '/me/.gitconfig', GIT_AUTHOR_NAME: 'Me', GIT_SSH_COMMAND: 'ssh -i k', PATH: '/bin',
   };
   const env = childEnv(spec, { env: {} } as unknown as LaunchRequest, base);
