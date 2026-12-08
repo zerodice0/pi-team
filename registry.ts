@@ -228,7 +228,10 @@ export function setHostPreset(preset: string | undefined) {
 export function pidLive(pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; }
-  catch (e) { if (errorCode(e) === 'ESRCH') return false; throw e; }
+  catch (e) {
+    if (errorCode(e) === 'ESRCH') { identityCache.delete(pid); return false; }
+    throw e;
+  }
 }
 // A fingerprint of the process that holds `pid`, so a recycled PID is told apart from the original
 // process. Linux uses the boot id and start time. Other systems use the `lstart` that `ps` prints, read
@@ -281,16 +284,20 @@ export function identityDiffers(recorded: string, current: string) {
   return !!kind && kind === identityKind(current) && recorded !== current;
 }
 // The identity of a live process changes only when its PID is reused. The first lookup for a PID is
-// made at once (bounded by the `ps` timeout, and only once per PID); later lookups return the cached
-// value and refresh it in the background once it is older than the cache time, so the 1-2 second
-// refresh loops never wait for `ps` again.
+// made at once (bounded by the `ps` timeout, and only once per PID). Later lookups return the cached
+// value while it is fresh. Once it is older than the cache time they start a background refresh and
+// return `undefined` ("not known"), because a stale value may belong to an earlier owner of the PID and
+// must never be the proof that the PID was reused. So the 1-2 second refresh loops never wait for `ps`
+// again, and an unknown identity always counts as the same process. A cache entry is dropped when its PID
+// is no longer live.
 const identityCache = new Map<number, { at: number; identity: string | undefined; refreshing?: Promise<void> }>();
 const identityFresh = (hit: { at: number; identity: string | undefined }) => Date.now() - hit.at < (hit.identity ? 5_000 : 1_000);
 export function recentIdentity(pid: number) {
   const hit = identityCache.get(pid);
   if (hit) {
-    if (!identityFresh(hit)) void refreshIdentity(pid);
-    return hit.identity;
+    if (identityFresh(hit)) return hit.identity;
+    void refreshIdentity(pid);
+    return undefined;
   }
   const identity = processIdentity(pid);
   if (identityCache.size > 256) identityCache.clear();
@@ -304,9 +311,9 @@ export function refreshIdentity(pid: number) {
   if (!entry) { entry = { at: 0, identity: undefined }; identityCache.set(pid, entry); }
   const current = entry;
   current.refreshing = processIdentityAsync(pid).then(identity => {
-    // A failed lookup keeps the last known identity and is retried soon.
-    if (identity) { current.identity = identity; current.at = Date.now(); }
-    else current.at = Date.now() - (current.identity ? 4_000 : 0);
+    // A failed lookup leaves the identity unknown and is retried soon.
+    current.identity = identity;
+    current.at = Date.now();
     current.refreshing = undefined;
   });
   return current.refreshing;

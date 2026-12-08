@@ -15,7 +15,7 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { RegistryLockBusy, appendLedger, diffStatAsync, diffStat, identityDiffers, isLive, ledger, locked, log, processIdentity, processIdentityAsync, refreshIdentity, takeLedgerWarnings, teamDir } = await import('./registry.ts');
+const { RegistryLockBusy, appendLedger, diffStatAsync, diffStat, identityDiffers, isLive, ledger, locked, log, pidLive, processIdentity, processIdentityAsync, recentIdentity, refreshIdentity, takeLedgerWarnings, teamDir } = await import('./registry.ts');
 
 // A well-formed fingerprint of a different process, in the format this platform records.
 // (A lookup can time out on a loaded machine, so it is repeated until it answers.)
@@ -178,6 +178,39 @@ test('a lead whose PID was reused by another process is not live, members keep t
   assert.equal(isLive({ ...lead, processIdentity: otherIdentity() }), false);
   assert.equal(isLive({ ...lead, processIdentity: 'another start time' }), true, 'an unknown format is no proof of reuse');
   assert.equal(isLive({ key: 'task-1', pid: process.pid, state: 'working', processIdentity: otherIdentity() }), true);
+});
+
+test('a stale cached identity is never proof that a PID was reused, in every judgement', { skip: !ownIdentity() }, async () => {
+  const lead = { key: 'lead', pid: process.pid, state: 'idle' as const, processIdentity: otherIdentity() };
+  const path = join(temp, 'locks', 'stale-cache.lock');
+  mkdirSync(join(temp, 'locks'), { recursive: true });
+  writeFileSync(path, JSON.stringify({ pid: process.pid, identity: otherIdentity() }));
+  makeOld(path);
+  await refreshIdentity(process.pid);
+  assert.equal(isLive(lead), false, 'a fresh value that differs proves reuse');
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60_000; // the cached value is now far older than the cache time
+  try {
+    assert.equal(recentIdentity(process.pid), undefined, 'a stale value is not handed out');
+    assert.equal(isLive(lead), true, 'isLive');
+    assert.throws(() => locked(path, () => 'never', 0), RegistryLockBusy, 'lockOwnerGone');
+    assert.ok(existsSync(path));
+    await refreshIdentity(process.pid);
+    assert.equal(recentIdentity(process.pid), ownIdentity());
+    assert.equal(isLive(lead), false, 'the refreshed value decides again');
+    assert.equal(locked(path, () => 'ran', 0), 'ran');
+  } finally { Date.now = realNow; }
+});
+
+test('the cached identity of a PID that is no longer live is dropped', { skip: !ownIdentity() }, async () => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+  const pid = child.pid!;
+  const gone = new Promise(done => child.on('exit', done));
+  assert.ok(recentIdentity(pid), 'a live process has an identity');
+  child.kill('SIGKILL');
+  await gone;
+  assert.equal(pidLive(pid), false);
+  assert.equal(recentIdentity(pid), undefined, 'the dead PID does not keep its old identity');
 });
 
 test('the async diff summary matches the synchronous one', async () => {

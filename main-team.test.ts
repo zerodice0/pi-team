@@ -6,7 +6,7 @@ import { teamToken } from './herdr-status.ts';
 import { hasParticipantRow } from './subagents.ts';
 import { mainHistory } from './main-board.ts';
 import { occupiedSlots, reservationActive } from './main.ts';
-import { cleanGoal, namePattern, ownTeam, teamScope, teamTitle, type Participant, type Team } from './registry.ts';
+import { cleanGoal, namePattern, ownTeam, refreshIdentity, teamScope, teamTitle, type Participant, type Team } from './registry.ts';
 
 test('team goals preserve multiple lines, strip control characters and have a bounded length', () => {
   assert.equal(cleanGoal(' Start\r\n\n\x1bsecond\tline\u202e '), 'Start\n\n second line');
@@ -100,6 +100,21 @@ test('a live PID alone does not prove that another Pi owns this session', () => 
   // A fingerprint in a format that cannot be compared, or one that was never read, is no proof of death.
   assert.equal(mainLeadLive({ ...lead, processIdentity: 'other-start' }, session), true);
   assert.equal(mainLeadLive({ ...lead, processIdentity: identity }, 'another-session'), false);
+});
+
+test('a stale cached identity does not make the main lead look dead', { skip: !processIdentity(process.pid) }, async () => {
+  const lead: Participant = { key: 'lead', role: 'orchestrator', pid: process.pid, sessionId: session, at: Date.now(),
+    state: 'idle', tokens: 0, sideEffects: false, processIdentity: 'ps1:Thu Jan 1 00:00:00 1970' };
+  const other = processIdentity(process.pid)!.startsWith('ps1:') ? lead.processIdentity! : '00000000-0000-0000-0000-000000000000:1';
+  await refreshIdentity(process.pid);
+  assert.equal(mainLeadLive({ ...lead, processIdentity: other }, session), false);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60_000;
+  try {
+    assert.equal(mainLeadLive({ ...lead, processIdentity: other }, session), true);
+    await refreshIdentity(process.pid);
+    assert.equal(mainLeadLive({ ...lead, processIdentity: other }, session), false);
+  } finally { Date.now = realNow; }
 });
 
 test('the panel does not hide an unregistered child with the same role as a registered child', () => {
