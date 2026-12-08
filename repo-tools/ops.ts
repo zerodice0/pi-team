@@ -28,9 +28,21 @@ export async function runOps(input: string, cwd: string) {
   return result.stdout.trimEnd() || '(no output)';
 }
 
+type TestRunParams = { suite?: string; files?: string[]; name?: string; cases?: string[]; cli?: string };
+type ConfirmContext = { hasUI?: boolean; ui: { confirm(title: string, message: string, opts?: { signal?: AbortSignal; timeout?: number }): Promise<boolean> } };
+// Running `test` executes the code of a checkout, so a call made by the model needs the user's yes. Without an
+// interactive UI there is nobody to ask and the call is refused.
+export async function confirmTestRun(ctx: ConfirmContext, repo: string, p: TestRunParams, signal?: AbortSignal) {
+  const refusal = 'team_ops test executes the test code of a checkout and needs the user\'s confirmation';
+  if (!ctx.hasUI) throw new Error(`${refusal}, but this session has no interactive UI. Ask the user to run /team ops test themselves.`);
+  const detail = [p.suite && `suite ${p.suite}`, p.files?.length && `files ${p.files.join(', ')}`, p.name && `name ${p.name}`, p.cases?.length && `cases ${p.cases.join(', ')}`, p.cli && `pi cli ${p.cli}`].filter(Boolean).join('; ');
+  const allowed = await ctx.ui.confirm('Run tests on this checkout?', `The model asks to run the test code of:\n${repo}\n${detail ? `${detail}\n` : ''}This executes that checkout's code (isolated HOME and agent directory, but not sandboxed) and can take many minutes.`, { signal, timeout: 120_000 });
+  if (!allowed) throw new Error(`${refusal}, and the user declined.`);
+}
+
 export function registerTeamOps(pi: ExtensionAPI) {
   pi.registerTool({ name: opsToolName, label: 'Team operations',
-    description: 'Local operations with no model cost. stats and hosts only read: stats summarises usage from recorded team runs (per role: delegations, stopped ratio, duration, cost, tokens, quality); hosts lists pi and pi-team versions on this machine and SSH hosts (default: retroHosts). test is NOT read-only: it executes the test code of a pi-team checkout (the current directory if it has test-preload.ts, else this extension, or the repo argument; the cli argument names a pi cli.js it also runs) with an isolated HOME and agent directory. It is slow; run it only when asked and only on a checkout you trust.',
+    description: 'Local operations with no model cost. stats and hosts only read: stats summarises usage from recorded team runs (per role: delegations, stopped ratio, duration, cost, tokens, quality); hosts lists pi and pi-team versions on this machine and SSH hosts (default: retroHosts). test is NOT read-only: it executes the test code of a pi-team checkout (the current directory if it has test-preload.ts, else this extension, or the repo argument; the cli argument names a pi cli.js it also runs) with an isolated HOME and agent directory. It is slow; run it only when asked and only on a checkout you trust. The user is asked to confirm each test call, and it is refused when there is no interactive UI.',
     parameters: Type.Object({
       command: Type.Union([Type.Literal('stats'), Type.Literal('hosts'), Type.Literal('test')]),
       since: Type.Optional(Type.String({ description: 'stats: only runs started on or after this UTC date, YYYY-MM-DD.' })),
@@ -44,6 +56,9 @@ export function registerTeamOps(pi: ExtensionAPI) {
       repo: Type.Optional(Type.String({ description: 'test: pi-team checkout whose test code is executed (default: the current directory if it is one, else this extension).', maxLength: 500 })),
     }),
     async execute(_id, p, signal, _update, ctx) {
+      // Only the model reaches this tool. `/team ops test` (runOps) is typed by the user, who is the confirmation.
+      const testTarget = p.command === 'test' ? p.repo ?? testRepo(ctx.cwd) : undefined;
+      if (testTarget !== undefined) await confirmTestRun(ctx, testTarget, p, signal);
       const ready = await ensureTools();
       if (!ready.ok) throw new Error(`The team_ops program is unavailable: ${ready.reason}`);
       const many = (name: string, values?: string[]) => (values ?? []).map(v => `--${name}=${v}`);
@@ -53,8 +68,7 @@ export function registerTeamOps(pi: ExtensionAPI) {
       // `--host=<value>` keeps a value that starts with a dash from being read as an option.
       else if (p.command === 'hosts') args = ['hosts', ...many('host', p.hosts)];
       else {
-        const repo = p.repo ?? testRepo(ctx.cwd);
-        args = ['test', `--repo=${repo}`, ...one('suite', p.suite), ...many('file', p.files), ...one('name', p.name), ...many('case', p.cases), ...one('cli', p.cli), '--timeout=2400', '--max-bytes=40000'];
+        args = ['test', `--repo=${testTarget}`, ...one('suite', p.suite), ...many('file', p.files), ...one('name', p.name), ...many('case', p.cases), ...one('cli', p.cli), '--timeout=2400', '--max-bytes=40000'];
       }
       const result = await runCli(ready.bin, args, { cwd: ctx.cwd, timeoutMs: timeouts[p.command], signal });
       // The test command exits 1 when tests fail and still prints the summary the model needs.

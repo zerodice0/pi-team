@@ -1,7 +1,7 @@
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -14,7 +14,7 @@ const { roleAgent, reportFilesRequired } = await import('./presets.ts');
 const { reviewToolNames } = await import('./repo-tools/names.ts');
 const { gatedTool } = await import('./skill-gate.ts');
 const { default: repoTools } = await import('./repo-tools/extension.ts');
-const { registerTeamOps, runOps } = await import('./repo-tools/ops.ts');
+const { confirmTestRun, registerTeamOps, runOps } = await import('./repo-tools/ops.ts');
 
 const roles = defaults.presets.base.roles as unknown as Record<string, { readOnly?: boolean; mcp?: string[]; tools?: string[] }>;
 const reviewRoles = ['scout', 'reviewer', 'ux-reviewer', 'security-reviewer'];
@@ -69,6 +69,34 @@ test('team_ops is registered once with the three operations', () => {
   assert.match(JSON.stringify(tools.get('team_ops')!.parameters), /"stats".*"hosts".*"test"/);
 });
 
+type OpsCtx = { cwd: string; hasUI?: boolean; ui?: { confirm: (title: string, message: string) => Promise<boolean> } };
+const callOps = (params: Record<string, unknown>, ctx: OpsCtx) => {
+  const { pi, tools } = fakePi();
+  registerTeamOps(pi as never);
+  return tools.get('team_ops')!.execute('1', params, undefined, undefined, ctx as never);
+};
+
+test('the model calling team_ops test is refused without an interactive UI', async () => {
+  let asked = 0;
+  const ui = { confirm: async () => { asked += 1; return true; } };
+  await assert.rejects(() => callOps({ command: 'test' }, { cwd: temp, hasUI: false, ui }), /needs the user's confirmation.*no interactive UI.*\/team ops test/);
+  await assert.rejects(() => callOps({ command: 'test', suite: 'rpc' }, { cwd: temp, ui }), /no interactive UI/);
+  assert.equal(asked, 0, 'nobody is asked when there is no UI');
+});
+
+test('the model calling team_ops test needs the user to confirm what will run, and a no stops it', async () => {
+  const seen: { title: string; message: string }[] = [];
+  const ui = { confirm: async (title: string, message: string) => { seen.push({ title, message }); return false; } };
+  await assert.rejects(() => callOps({ command: 'test', repo: '/some/checkout', suite: 'rpc', files: ['a.test.ts'] }, { cwd: temp, hasUI: true, ui }), /the user declined/);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].message, /\/some\/checkout/);
+  assert.match(seen[0].message, /suite rpc/);
+  assert.match(seen[0].message, /a\.test\.ts/);
+  assert.match(seen[0].message, /executes that checkout's code/);
+  // A yes lets the call continue.
+  await confirmTestRun({ hasUI: true, ui: { confirm: async () => true } }, '/some/checkout', {});
+});
+
 test('/team ops rejects unknown commands before starting anything', async () => {
   await assert.rejects(() => runOps('rm -rf /', temp), /Usage: \/team ops/);
   await assert.rejects(() => runOps('', temp), /Usage: \/team ops/);
@@ -81,6 +109,15 @@ process.env.RUSTUP_HOME ??= join(home, '.rustup');
 process.env.PATH = `${join(home, '.cargo', 'bin')}:${process.env.PATH}`;
 let cargo = true;
 try { execFileSync('cargo', ['--version'], { stdio: 'ignore' }); } catch { cargo = false; }
+
+test('team_ops stats and hosts need no confirmation, since they only read', { skip: !cargo, timeout: 900_000 }, async () => {
+  mkdirSync(join(process.env.PI_CODING_AGENT_DIR!, 'teams', 'stats'), { recursive: true });
+  let asked = 0;
+  const ui = { confirm: async () => { asked += 1; return false; } };
+  const stats = await callOps({ command: 'stats' }, { cwd: temp, hasUI: false, ui });
+  assert.match(stats.content[0].text, /no run records/);
+  assert.equal(asked, 0);
+});
 
 test('a review tool runs the program against the repository and returns its text', { skip: !cargo, timeout: 900_000 }, async () => {
   const repo = join(temp, 'repo');
