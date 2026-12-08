@@ -28,7 +28,17 @@ function herdr<T>(cwd: string, ...args: string[]): T {
   if (!data.result) throw new Error(data.error?.message ?? `Unexpected Herdr response: ${output}`);
   return data.result;
 }
+// POSIX quoting. Only for text that a /bin/sh script reads: Herdr hands pane text to the user's own
+// shell (fish, csh, ...), which reads backslashes and quotes differently.
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+// A word that POSIX shells, fish and csh read the same way. Single quotes hold plain text; `'` and
+// `\` go outside them as `\'` and `\\`, the one escape the three agree on (fish and csh read a
+// backslash inside single quotes differently). Control characters would end the line, and csh
+// expands `!` anyway.
+export function portableQuote(s: string) {
+  if (/[\x00-\x1f\x7f!]/.test(s)) throw new Error(`Cannot pass this text to the user's shell safely: ${JSON.stringify(s)}`);
+  return s === '' ? "''" : s.split(/(['\\])/).filter(Boolean).map(part => part === "'" || part === '\\' ? `\\${part}` : `'${part}'`).join('');
+}
 // Spell out the member agents: without the list, leads guess names such as pi-team.<preset>-member.
 export function roleList(presets: Presets, preset: string) {
   return Object.entries(presets[preset]).filter(([role]) => role !== 'orchestrator' && !(role === 'image' && imageDisabled()))
@@ -271,12 +281,19 @@ export function refreshLeadPrompt(team: Team, presets: Presets) {
 // lead picks a physical orchestrator candidate itself at start (see index.ts), where it can see which
 // accounts are signed in and cooling down, and a resumed session keeps the model it last ran on.
 // Without PI_TEAM_ROLE=lead and PI_TEAM_ID, pi-team starts as an ordinary main session.
+// What reaches the user's shell is only `/bin/sh <script>`: the script, a file in the team directory,
+// holds the goal, paths and session file, and /bin/sh is the one that parses them.
+export const launchScriptPath = (id: string) => join(teamDir(id), 'launch.sh');
 function leadCommand(team: Team, presets: Presets, tail: string[]) {
   const orchestrator = presets[team.preset].orchestrator;
   const extra = orchestrator.extensions?.flatMap(path => ['--extension', path]) ?? [];
   const skillArgs = leadSkillArgs(orchestrator.skills, team.worktree, repositorySkillAssignments(team.worktree, team.preset));
-  return ['env', `PI_TEAM_ID=${team.id}`, 'PI_TEAM_ROLE=lead', `PI_CACHE_RETENTION=${cacheRetention()}`, `PI_SUBAGENT_CACHE_RETENTION=${memberCacheRetention()}`, 'pi',
+  const launch = ['env', `PI_TEAM_ID=${team.id}`, 'PI_TEAM_ROLE=lead', `PI_CACHE_RETENTION=${cacheRetention()}`, `PI_SUBAGENT_CACHE_RETENTION=${memberCacheRetention()}`, 'pi',
     '--append-system-prompt', leadPromptPath(team.id), ...skillArgs, ...extra, ...tail].map(quote).join(' ');
+  const path = launchScriptPath(team.id);
+  const command = `/bin/sh ${portableQuote(path)}`;
+  writeAtomic(path, `#!/bin/sh\ncd ${quote(team.worktree)} || exit 1\nexec ${launch}\n`);
+  return command;
 }
 // rename within a disk, copy and remove across disks (worktrees and ~/.pi can sit on different volumes).
 function moveTree(from: string, to: string) {
@@ -302,7 +319,7 @@ export function resumeCommand(id: string, ignorePid?: number) {
   if (!presets[team.preset]) throw unknownPreset(team.worktree, team.preset);
   refreshLeadPrompt(team, presets);
   const session = lead?.sessionFile && exists(lead.sessionFile) ? ['--session', lead.sessionFile] : ['--continue'];
-  return { team, session, command: `cd ${quote(team.worktree)} && ${leadCommand(team, presets, session)}` };
+  return { team, session, command: leadCommand(team, presets, session) };
 }
 // Herdr restores a pane after a reboot or a server restart with a bare `pi --session <file>`: no team
 // env, no lead prompt, no 1-hour cache. On 11-27 such a restored lead rewrote 250-364k tokens after
@@ -416,10 +433,10 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
     writeAtomic(promptPath, leadPrompt(team, captured));
     writeTeam(team);
     const command = leadCommand(team, captured, ['--', p.goal]);
-    // Herdr passes pane run's command tail as shell text, not as an argv array.
+    // Herdr passes pane run's command tail as shell text, not as an argv array: it holds no goal text.
     if (team.pane) exec('herdr', ['pane', 'run', team.pane, command], repo);
     return team.pane ? `Started ${id}: ${team.worktree} (${team.branch}), workspace ${team.workspace}, pane ${team.pane}.${skipNote}`
-      : `Created ${id}: ${team.worktree} (${team.branch}).${skipNote} Launch the lead:\ncd ${quote(team.worktree)} && ${command}`;
+      : `Created ${id}: ${team.worktree} (${team.branch}).${skipNote} Launch the lead:\n${command}`;
   } catch (e) {
     if (!made) rmSync(dir, { recursive: true });
     else if (!getTeam(id) && team) writeTeam(team);

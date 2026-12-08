@@ -27,7 +27,7 @@ after(() => {
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { default: piTeam } = await import('./index.ts');
-const { goalPath, goalProbe, goalSection, leadPrompt, leadPromptPath, refreshLeadPrompt, resumeCommand, setGoal, shortenGoal, teamGoalChars } = await import('./lifecycle.ts');
+const { goalPath, goalProbe, goalSection, launchScriptPath, leadPrompt, leadPromptPath, refreshLeadPrompt, resumeCommand, setGoal, shortenGoal, teamGoalChars } = await import('./lifecycle.ts');
 const { getTeam, writeJson, writeTeam, teamDir } = await import('./registry.ts');
 
 const presets: Presets = { test: { orchestrator: { models: ['mock/main:off'] }, task: { models: ['mock/member:off'] } } };
@@ -140,7 +140,8 @@ test('a goal that was never cut writes no goal.md', () => {
 
 test('resumeCommand rewrites the lead prompt and goal.md for a changed goal', () => {
   const team = makeTeam('goal-resume', longGoal);
-  assert.ok(resumeCommand('goal-resume').command.includes('lead-prompt.md'));
+  assert.equal(resumeCommand('goal-resume').command.includes('lead-prompt.md'), false);
+  assert.ok(readFileSync(launchScriptPath('goal-resume'), 'utf8').includes(leadPromptPath('goal-resume')));
   assert.equal(readFileSync(goalPath('goal-resume'), 'utf8'), `${longGoal}\n`);
   assert.ok(readFileSync(leadPromptPath('goal-resume'), 'utf8').includes(goalPath('goal-resume')));
   writeTeam({ ...team, goal: 'Short now.' });
