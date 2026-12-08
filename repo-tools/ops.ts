@@ -1,0 +1,63 @@
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { Type } from 'typebox';
+import { ensureTools, extensionRoot, runCli } from './build.ts';
+import { opsToolName } from './names.ts';
+
+// One tool for the lead and the main session that runs the Rust CLI's operations commands: usage statistics
+// from the run records, installed pi and pi-team versions across SSH hosts, and the isolated test run.
+// All three only read (the tests write inside a scratch directory that is removed afterwards).
+const list = (description: string, max: number) => Type.Array(Type.String({ minLength: 1, maxLength: 300 }), { description, maxItems: max });
+
+const testRepo = (cwd: string) => existsSync(join(cwd, 'test-preload.ts')) ? cwd : extensionRoot;
+const timeouts = { stats: 60_000, hosts: 150_000, test: 2_500_000 };
+export const opsUsage = '/team ops stats [--since YYYY-MM-DD] [--role <role>] [--json] | hosts [host...] [--no-local] [--json] | test [--suite node|rpc|all] [--file <name.test.ts>] [--name <pattern>] [--case <rpc case>] [--json]';
+
+// `/team ops ...`: the same commands for the user, with the arguments passed to the program as typed.
+export async function runOps(input: string, cwd: string) {
+  const [command, ...rest] = input.trim().split(/\s+/).filter(Boolean);
+  if (command !== 'stats' && command !== 'hosts' && command !== 'test') throw new Error(`Usage: ${opsUsage}`);
+  const ready = await ensureTools();
+  if (!ready.ok) throw new Error(`The team operations program is unavailable: ${ready.reason}`);
+  const args = command === 'test' ? [command, `--repo=${testRepo(cwd)}`, '--timeout=2400', ...rest] : [command, ...rest];
+  const result = await runCli(ready.bin, args, { cwd, timeoutMs: timeouts[command] });
+  if (result.code !== 0 && !(command === 'test' && result.code === 1 && result.stdout.trim())) throw new Error((result.stderr.trim() || result.stdout.trim() || `${command} failed`).replace(/^error: /, ''));
+  return result.stdout.trimEnd() || '(no output)';
+}
+
+export function registerTeamOps(pi: ExtensionAPI) {
+  pi.registerTool({ name: opsToolName, label: 'Team operations',
+    description: 'Local, read-only summaries with no model cost. stats: usage from recorded team runs (per role: delegations, stopped ratio, duration, cost, tokens, quality). hosts: pi and pi-team versions on this machine and SSH hosts (default: retroHosts). test: pi-team Node tests in an isolated HOME (slow; only when asked).',
+    parameters: Type.Object({
+      command: Type.Union([Type.Literal('stats'), Type.Literal('hosts'), Type.Literal('test')]),
+      since: Type.Optional(Type.String({ description: 'stats: only runs started on or after this UTC date, YYYY-MM-DD.' })),
+      role: Type.Optional(Type.String({ description: 'stats: only this role.', maxLength: 64 })),
+      hosts: Type.Optional(list('hosts: SSH aliases, hosts or user@host. Omit to use retroHosts from main.json.', 16)),
+      suite: Type.Optional(Type.Union([Type.Literal('node'), Type.Literal('rpc'), Type.Literal('all')], { description: 'test: node (default), rpc (tests/handoff-rpc.py) or all.' })),
+      files: Type.Optional(list('test: only these *.test.ts files from the repository root.', 40)),
+      name: Type.Optional(Type.String({ description: 'test: node --test-name-pattern.', maxLength: 200 })),
+      cases: Type.Optional(list('test: RPC case names.', 20)),
+      cli: Type.Optional(Type.String({ description: 'test: path to a pi cli.js for the RPC script.', maxLength: 500 })),
+      repo: Type.Optional(Type.String({ description: 'test: pi-team checkout to test (default: the current directory if it is one, else this extension).', maxLength: 500 })),
+    }),
+    async execute(_id, p, signal, _update, ctx) {
+      const ready = await ensureTools();
+      if (!ready.ok) throw new Error(`The team_ops program is unavailable: ${ready.reason}`);
+      const many = (name: string, values?: string[]) => (values ?? []).map(v => `--${name}=${v}`);
+      const one = (name: string, value?: string) => value ? [`--${name}=${value}`] : [];
+      let args: string[];
+      if (p.command === 'stats') args = ['stats', ...one('since', p.since), ...one('role', p.role)];
+      else if (p.command === 'hosts') args = ['hosts', ...(p.hosts ?? [])];
+      else {
+        const repo = p.repo ?? testRepo(ctx.cwd);
+        args = ['test', `--repo=${repo}`, ...one('suite', p.suite), ...many('file', p.files), ...one('name', p.name), ...many('case', p.cases), ...one('cli', p.cli), '--timeout=2400', '--max-bytes=40000'];
+      }
+      const result = await runCli(ready.bin, args, { cwd: ctx.cwd, timeoutMs: timeouts[p.command], signal });
+      // The test command exits 1 when tests fail and still prints the summary the model needs.
+      if (result.code !== 0 && !(p.command === 'test' && result.code === 1 && result.stdout.trim())) {
+        throw new Error((result.stderr.trim() || result.stdout.trim() || 'team_ops failed').replace(/^error: /, ''));
+      }
+      return { content: [{ type: 'text' as const, text: result.stdout || '(no output)' }], details: {} };
+    } });
+}

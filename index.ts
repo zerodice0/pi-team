@@ -40,6 +40,7 @@ import { listedRoleSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, skil
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
 import { directMemberCall, hasWorkflow, resolveLaunchOutput, teamRunHint, type Launch } from './subagents.ts';
 import { retroOptions, retroUsage, weeklyRetro } from './weekly-retro.ts';
+import { opsUsage, registerTeamOps, runOps } from './repo-tools/ops.ts';
 import { retroExport } from './retro-export.ts';
 import { mergeRetros, readRetroHosts, remoteRetroWindow, saveRetroJson } from './retro-hosts.ts';
 import { backfillStats, directWork, leadCheckMayRunLong, loadStats, recordMemberQuality, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
@@ -646,6 +647,7 @@ export default async function piTeam(pi: ExtensionAPI) {
     registerTeamReport(pi, team, () => lead.update('done'));
   }
   registerAutoHandoff(pi, handoffWork.refresh);
+  registerTeamOps(pi);
   const show = (ctx: ExtensionContext, output: string) => { if (ctx.hasUI) ctx.ui.notify(output, 'info'); else process.stdout.write(`${output}\n`); };
   pi.registerCommand('team', { description: 'Start, inspect, message or close a Pi team',
     getArgumentCompletions: prefix => teamCompletions(prefix, !!team, configCwd),
@@ -664,6 +666,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       if (verb === 'stats' && /^retro\s+\S+$/.test(args.trim())) return show(ctx, retroReport(args.trim().split(/\s+/)[1]));
       if (verb === 'stats') return show(ctx, statsReport(loadStats(), args.trim() || undefined));
       if (verb === 'retro') return await runRetroCommand(args, ctx);
+      if (verb === 'ops') return await printCommandOutput(ctx, await runOps(args, ctx.cwd));
       if (verb === 'setup') {
         const output = await setupVerb(ctx, { lead: !!team, presetNames: () => Object.keys(presetCatalog(configCwd).presets), decisionSetup: main?.decisionSetup });
         if (output) await printCommandOutput(ctx, output);
@@ -769,7 +772,7 @@ export default async function piTeam(pi: ExtensionAPI) {
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${opsUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }
