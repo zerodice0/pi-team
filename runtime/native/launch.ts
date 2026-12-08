@@ -17,6 +17,8 @@ export interface MemberDefinition {
   extensions: string[];
   /** Skill folders, in the order a name should resolve. */
   skillDirs: string[];
+  /** Extra skills a resume left out because they are no longer installed. */
+  skipped?: string[];
 }
 export interface LaunchRequest {
   team: string; role: string; preset: string; task: string; label?: string; cwd: string;

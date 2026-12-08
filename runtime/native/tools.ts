@@ -14,8 +14,9 @@ import { currentStatus, findRun, isLiveState, listRuns, runFile, sessionsDir, ty
 
 export interface MemberToolDeps {
   team(): string;
-  /** Everything but the task for a role; throws a model-readable error for a role it cannot run. */
-  prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]): Omit<LaunchRequest, 'task' | 'label' | 'background' | 'timeoutMs' | 'ownerSession' | 'resume' | 'skills'>;
+  /** Everything but the task for a role; throws a model-readable error for a role it cannot run.
+   * With `resume`, an extra skill that is no longer installed is left out (named in definition.skipped) instead of refusing. */
+  prepare(role: string, ctx: ExtensionContext, extraSkills?: string[], resume?: boolean): Omit<LaunchRequest, 'task' | 'label' | 'background' | 'timeoutMs' | 'ownerSession' | 'resume' | 'skills'>;
   delivery: RunDelivery;
   /** Called once a member process exists (the team is working again). */
   launched?(spec: RunSpec): void;
@@ -82,9 +83,13 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       const sessionFile = old.status.sessionFile ?? old.spec.sessionFile;
       if (!sessionFile || !inFolder(sessionFile, sessionsDir(old.team))) throw new Error(`Run ${old.runId} has no session of this team to resume.`);
       const background = p.background !== false;
-      const request = { ...deps.prepare(old.spec.role, ctx, old.spec.skills), skills: old.spec.skills, task: p.message, label: old.spec.label, background, timeoutMs: minutes(p.timeoutMinutes),
+      const prepared = deps.prepare(old.spec.role, ctx, old.spec.skills, true);
+      const skipped = prepared.definition.skipped ?? [];
+      const request = { ...prepared, skills: old.spec.skills?.filter(name => !skipped.includes(name)), task: p.message, label: old.spec.label, background, timeoutMs: minutes(p.timeoutMinutes),
         ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
-      return start(request, background, signal);
+      const result = await start(request, background, signal);
+      if (skipped.length) result.content[0].text += `\nNot installed any more, left out: ${skipped.join(', ')}.`;
+      return result;
     } });
   pi.registerTool({ name: 'member_steer', label: 'Steer member', description: 'Add guidance to a running member.',
     parameters: Type.Object({ run: Type.String(), message: Type.String(), afterTurn: Type.Optional(Type.Boolean()) }),

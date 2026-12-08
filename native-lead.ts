@@ -9,7 +9,7 @@ import { getLead, type Team } from './registry.ts';
 import { repoSkills, repoSkillsForRole, roleSkillCatalog } from './skills.ts';
 import { loadNativeRuntime, MEMBER_CACHE_ENV, type MemberDefinition } from './runtime/index.ts';
 
-export function memberDefinition(team: Team, presets: Presets, role: string, extraSkills: string[] = [], mode: 'team' | 'main' = 'team', entry = childEntry): MemberDefinition {
+export function memberDefinition(team: Team, presets: Presets, role: string, extraSkills: string[] = [], mode: 'team' | 'main' = 'team', entry = childEntry, resume = false): MemberDefinition {
   const roles = presets[team.preset];
   if (!roles || role === 'orchestrator' || !Object.hasOwn(roles, role)) {
     throw new Error(`Unknown role ${role}. Use one of: ${Object.keys(roles ?? {}).filter(r => r !== 'orchestrator' && !(r === 'image' && imageDisabled())).join(', ')}.`);
@@ -17,21 +17,23 @@ export function memberDefinition(team: Team, presets: Presets, role: string, ext
   if (role === 'image' && imageDisabled()) throw new Error(`Image role disabled: ${imageDisabled()}`);
   const catalog = roleSkillCatalog(team.worktree);
   const repo = repoSkillsForRole(repoSkills(team.worktree), repositorySkillAssignments(team.worktree, team.preset), role);
-  return launchDefinition(roleAgent(team.preset, role, roles[role], mode, repo, catalog), catalog, extraSkills, entry);
+  return launchDefinition(roleAgent(team.preset, role, roles[role], mode, repo, catalog), catalog, extraSkills, entry, resume);
 }
 type RoleDefinition = ReturnType<typeof roleAgent>;
-/** What the launcher needs from a role definition: skill names become folders, and the member extension comes first. */
-export function launchDefinition(def: RoleDefinition, catalog: ReturnType<typeof roleSkillCatalog>, extraSkills: string[] = [], entry = childEntry): MemberDefinition {
+/** What the launcher needs from a role definition: skill names become folders, and the member extension comes first.
+ * A skill that is not installed refuses a new run; a resume leaves it out and names it in `skipped`. */
+export function launchDefinition(def: RoleDefinition, catalog: ReturnType<typeof roleSkillCatalog>, extraSkills: string[] = [], entry = childEntry, resume = false): MemberDefinition {
   // The first skill of a name in catalog order wins: repository, then role skills, then host.
   const byName = new Map<string, string>();
   for (const skill of catalog()) if (!byName.has(skill.name)) byName.set(skill.name, dirname(skill.filePath));
   const missing = extraSkills.filter(name => !byName.has(name));
-  if (missing.length) throw new Error(`Unknown skill${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}. team_skills lists installed ones.`);
+  if (missing.length && !resume) throw new Error(`Unknown skill${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}. team_skills lists installed ones.`);
   const names = [...new Set([...def.skills, ...extraSkills])];
   return {
     model: def.model, systemPrompt: def.systemPrompt, tools: def.tools, excludeTools: def.excludeTools,
     extensions: [...new Set([entry, ...def.memberExtensions])],
     skillDirs: [...new Set(names.flatMap(name => byName.get(name) ?? []))],
+    ...(missing.length ? { skipped: missing } : {}),
   };
 }
 
@@ -50,11 +52,11 @@ export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Pr
     delivery,
     // A team that reported done is working again once a member starts.
     launched: () => owner.reopened?.(),
-    prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]) {
+    prepare(role: string, ctx: ExtensionContext, extraSkills?: string[], resume?: boolean) {
       const retention = memberCacheRetention();
       return {
         team: team.id, role, preset: team.preset, cwd: team.worktree,
-        definition: memberDefinition(team, presets, role, extraSkills),
+        definition: memberDefinition(team, presets, role, extraSkills, 'team', undefined, resume),
         env: { PI_TEAM_ID: team.id, PI_CACHE_RETENTION: retention, [MEMBER_CACHE_ENV]: retention },
         projectTrusted: ctx.isProjectTrusted(),
         roleMax: presets[team.preset][role]?.max,
@@ -85,7 +87,7 @@ export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
       return id;
     },
     delivery,
-    prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]) {
+    prepare(role: string, ctx: ExtensionContext, extraSkills?: string[], resume?: boolean) {
       const id = side.team();
       const { preset, presets, definitions, dropped, env } = side.roles(ctx);
       if (!id) throw new Error('member_* tools work only in main mode (/team main <preset>).');
@@ -95,7 +97,7 @@ export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
       const retention = process.env[MEMBER_CACHE_ENV] || memberCacheRetention();
       return {
         team: id, role, preset, cwd: ctx.cwd,
-        definition: launchDefinition(def, roleSkillCatalog(side.cwd), extraSkills, modelsEntry),
+        definition: launchDefinition(def, roleSkillCatalog(side.cwd), extraSkills, modelsEntry, resume),
         env: { ...env, PI_CACHE_RETENTION: retention, [MEMBER_CACHE_ENV]: retention },
         projectTrusted: ctx.isProjectTrusted(),
         roleMax: presets[preset]?.[role]?.max,

@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { spawn } from 'node:child_process';
 import { pidLive, processIdentity, teamDir, writeJson, writeTeam } from './registry.ts';
+import type { roleSkillCatalog } from './skills.ts';
 import { loadNativeRuntime } from './runtime/index.ts';
 import { openRuns } from './runtime/runs-view.ts';
 import { resultNotice } from './fence.ts';
+import { launchDefinition } from './native-lead.ts';
 import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
@@ -59,7 +61,7 @@ async function lead(id: string, max?: number, reason?: string, isOwner = () => t
   const prepared: (string[] | undefined)[] = [];
   native.registerMemberTools(s.pi, {
     team: () => id, delivery,
-    prepare: (role, _ctx, skills) => (prepared.push(skills), { team: id, role, preset: 'example', cwd: process.cwd(), definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
+    prepare: (role, _ctx, skills, resume) => (prepared.push(skills), { team: id, role, preset: 'example', cwd: process.cwd(), definition: resume && skills?.includes('gone') ? { ...definition, skipped: ['gone'] } : definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
   });
   await s.emit('session_start', reason ? { reason } : {});
   const call = (name: string, params: object, signal?: AbortSignal) => s.tools.get(name)!.execute('call', params, signal, undefined, s.ctx);
@@ -318,6 +320,29 @@ test('resume starts the member with the extra skills of its first run', async ()
   const plain = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 plain' }));
   assert.equal('skills' in JSON.parse(readFileSync(runFile(id, plain, 'spec.json'), 'utf8')), false);
   await s.call('member_wait', { runs: [plain], seconds: 10 });
+  await s.emit('session_shutdown');
+});
+
+test('a resume leaves out an extra skill that is gone and says so; a new run with it is refused', () => {
+  const catalog = () => [{ name: 'pdf', filePath: '/s/pdf/SKILL.md' }] as ReturnType<ReturnType<typeof roleSkillCatalog>>;
+  const def = { model: 'm', systemPrompt: '', tools: [], excludeTools: [], memberExtensions: [], skills: [] } as unknown as Parameters<typeof launchDefinition>[0];
+  assert.throws(() => launchDefinition(def, catalog, ['pdf', 'gone']), /Unknown skill: gone/);
+  const resumed = launchDefinition(def, catalog, ['pdf', 'gone'], undefined, true);
+  assert.deepEqual(resumed.skillDirs, ['/s/pdf']);
+  assert.deepEqual(resumed.skipped, ['gone']);
+  assert.equal('skipped' in launchDefinition(def, catalog, ['pdf'], undefined, true), false);
+});
+
+test('member_resume starts without a skill that is gone and tells the lead which one', async () => {
+  const id = team();
+  const s = await lead(id);
+  const first = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 one', skills: ['pdf', 'gone'] }));
+  await s.call('member_wait', { runs: [first], seconds: 10 });
+  const resumed = await s.call('member_resume', { run: first, message: 'SLEEP 10 two' });
+  assert.match(resumed.content[0].text, /^Started coder run [^\n]*\nNot installed any more, left out: gone\.$/);
+  const spec = JSON.parse(readFileSync(runFile(id, runIdOf(resumed), 'spec.json'), 'utf8')) as RunSpec;
+  assert.deepEqual(spec.skills, ['pdf']);
+  await s.call('member_wait', { runs: [runIdOf(resumed)], seconds: 10 });
   await s.emit('session_shutdown');
 });
 
