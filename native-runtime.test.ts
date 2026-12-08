@@ -4,11 +4,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { teamDir, writeJson, writeTeam } from './registry.ts';
+import { spawn } from 'node:child_process';
+import { pidLive, processIdentity, teamDir, writeJson, writeTeam } from './registry.ts';
 import { loadNativeRuntime } from './runtime/index.ts';
 import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
+import { endRun, killTiming } from './runtime/native/terminate.ts';
 import { readDelivery, readStatus, runFile, type RunSpec } from './runtime/native/store.ts';
 
 const fakePi = fileURLToPath(new URL('./runtime/native/fixtures/fake-pi.mjs', import.meta.url));
@@ -151,6 +153,51 @@ test('steer goes to a live run, stop ends it, and resume reuses its session', as
   assert.equal(status.content[0].text.split('\n').length, 2);
   await s.call('member_wait', { runs: [resumed], seconds: 5 });
   await s.emit('session_shutdown');
+});
+
+test('stop escalates to SIGTERM and then SIGKILL for a member that ignores both', async () => {
+  const timing = { ...killTiming };
+  Object.assign(killTiming, { termGraceMs: 100, killGraceMs: 300 });
+  try {
+    const id = team();
+    const s = await lead(id);
+    const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 IGNORE_STOP IGNORE_TERM' }));
+    await until(() => readStatus(id, runId)?.state === 'running');
+    const pid = readStatus(id, runId)!.pid!;
+    assert.ok(readStatus(id, runId)!.identity, 'the member records its start time');
+    await s.call('member_stop', { run: runId, mode: 'stop' });
+    await until(() => readStatus(id, runId)?.state === 'stopped');
+    assert.ok(existsSync(join(teamDir(id), 'runs', runId, 'term-received.txt')), 'SIGTERM came first');
+    assert.equal(pidLive(pid), false, 'SIGKILL ended the process that ignored SIGTERM');
+    await s.emit('session_shutdown');
+  } finally { Object.assign(killTiming, timing); }
+});
+
+test('no signal goes to a pid that cannot be shown to be the run\'s process', async () => {
+  const id = team();
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    const pid = bystander.pid!;
+    const real = processIdentity(pid)!;
+    assert.ok(real);
+    const fixture = (n: number, identity: string | undefined) => {
+      const runId = `r-abcdefgh-00001${n}`;
+      mkdirSync(join(teamDir(id), 'runs', runId, 'control'), { recursive: true });
+      writeJson(runFile(id, runId, 'spec.json'), { v: 1, runId, team: id, role: 'coder', preset: 'example', label: 'x', cwd: '/', ownerSession: 'x', background: true, createdAt: 0 });
+      writeJson(runFile(id, runId, 'status.json'), { v: 1, state: 'running', pid, at: Date.now(), ...(identity ? { identity } : {}) });
+      return runId;
+    };
+    // The pid now belongs to another process (its recorded start time differs): nothing is sent, the run is ended on record.
+    const reused = fixture(1, real.replace(/.$/, c => c === '0' ? '1' : '0'));
+    await endRun(id, reused, { state: 'stopped' });
+    assert.equal(pidLive(pid), true);
+    assert.equal(readStatus(id, reused)?.state, 'stopped');
+    // A run that never recorded a start time cannot be confirmed: no signal, and the record stays as it was.
+    const unknown = fixture(2, undefined);
+    await endRun(id, unknown, { state: 'stopped' });
+    assert.equal(pidLive(pid), true);
+    assert.equal(readStatus(id, unknown)?.state, 'running');
+  } finally { bystander.kill('SIGKILL'); }
 });
 
 test('a tool with no output is shown in member_status but never sent to the lead', async () => {

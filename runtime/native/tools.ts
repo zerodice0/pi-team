@@ -6,6 +6,7 @@ import { Type } from 'typebox';
 import { readText } from '../../registry.ts';
 import { sendControl } from './control.ts';
 import { resultMessage, type RunDelivery } from './delivery.ts';
+import { endRun, killTiming } from './terminate.ts';
 import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
 import { currentStatus, findRun, isLiveState, listRuns, runFile, type RunRecord, type RunSpec } from './store.ts';
 
@@ -27,8 +28,6 @@ export function statusLine(r: RunRecord, now = Date.now()) {
   const quiet = isLiveState(s.state) && s.attention ? ` · ${s.attention.tool} quiet ${ago(s.attention.since, now)}` : '';
   return `${r.runId} ${r.spec.role} ${s.state}${s.step && isLiveState(s.state) ? ` (${s.step})` : ''} ${ago(since, now)}${quiet} · ${label}`;
 }
-const STOP_GRACE_MS = 10_000;
-
 export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
   const own = (run: string) => {
     const found = findRun(run.trim(), deps.team());
@@ -96,10 +95,10 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       if (!isLiveState(r.status.state)) return text(`Run ${r.runId} is already ${r.status.state}.`);
       const mode = p.mode ?? 'interrupt';
       sendControl(r.team, r.runId, { type: mode });
-      const pid = r.status.pid;
-      if (mode === 'stop' && pid) setTimeout(() => {
-        if (isLiveState(currentStatus(r.team, r.runId)?.state)) { try { process.kill(-pid, 'SIGTERM'); } catch { /* already gone */ } }
-      }, STOP_GRACE_MS).unref();
+      // A member that has not ended by itself after the grace gets SIGTERM, then SIGKILL (see terminate.ts).
+      if (mode === 'stop') setTimeout(() => {
+        if (isLiveState(currentStatus(r.team, r.runId)?.state)) void endRun(r.team, r.runId, { state: 'stopped' }).catch(() => {});
+      }, killTiming.termGraceMs).unref();
       return text(`${mode === 'stop' ? 'Stopping' : 'Interrupting'} ${r.runId}.`);
     } });
   pi.registerTool({ name: 'member_status', label: 'Member status', description: 'One line per run of this team, or one run in detail.',

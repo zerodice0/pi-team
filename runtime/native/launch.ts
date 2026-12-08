@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { closeSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { writeAtomic } from '../../registry.ts';
+import { processIdentity, writeAtomic } from '../../registry.ts';
 import { maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
 import { createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
 
@@ -107,9 +107,10 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
         if (status?.state === 'starting') writeStatus(spec.team, runId, { state: 'failed', endedAt: Date.now(), error: `Could not start pi: ${error.message}` });
       });
       if (child.pid) {
-        // The member writes `running` itself; record the pid only if it has not reported yet.
+        // The member writes `running` itself; record the pid only if it has not reported yet. The start
+        // time goes with it, so a member that hangs before it reports can still be ended safely.
         const status = readStatus(spec.team, runId);
-        if (status?.state === 'starting') writeStatus(spec.team, runId, { ...status, pid: child.pid, at: Date.now() });
+        if (status?.state === 'starting') writeStatus(spec.team, runId, { ...status, pid: child.pid, identity: processIdentity(child.pid) ?? processIdentity(child.pid), at: Date.now() });
       }
       child.unref();
     } finally { for (const fd of fds) closeSync(fd); }

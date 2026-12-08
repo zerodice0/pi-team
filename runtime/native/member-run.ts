@@ -101,7 +101,10 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
   let poll: NodeJS.Timeout | undefined;
   pi.on('session_start', (_e, ctx) => {
     ctxRef = ctx;
-    write({ state: 'running', pid: process.pid, identity: processIdentity(process.pid), startedAt, sessionFile: ctx.sessionManager.getSessionFile() });
+    // The launcher recorded the start time of this pid as well; keep it when `ps` fails here under load.
+    const launched = readJson<RunStatus>(statusPath);
+    const identity = processIdentity(process.pid) ?? (launched?.pid === process.pid ? launched.identity : undefined);
+    write({ state: 'running', pid: process.pid, identity, startedAt, sessionFile: ctx.sessionManager.getSessionFile() });
     try { watcher = watch(join(dir, 'control'), { persistent: false }, applyControls); } catch { /* the poll below still applies commands */ }
     poll = setInterval(applyControls, 1000); poll.unref();
     timer = setInterval(tick, TICK_MS); timer.unref();

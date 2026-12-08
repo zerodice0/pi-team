@@ -1,17 +1,26 @@
 // A stand-in for `pi --mode json` in tests: reports to the run folder like the member extension would,
-// without a model. The brief decides what it does: "SLEEP <ms>" waits, "FAIL" ends failed.
+// without a model. The brief decides what it does: "SLEEP <ms>" waits, "FAIL" ends failed,
+// "IGNORE_STOP" never reads control files, "IGNORE_TERM" survives SIGTERM (it leaves term-received.txt behind).
 import { readFileSync, writeFileSync, readdirSync, renameSync } from 'node:fs';
+import { processIdentity } from '../../../registry.ts';
 import { join } from 'node:path';
 const dir = process.env.PI_TEAM_RUN_DIR;
-const status = (value) => writeFileSync(join(dir, 'status.json'), JSON.stringify({ v: 1, at: Date.now(), pid: process.pid, ...value }));
+// Like the member extension: the launcher's record of this pid's start time stands in when `ps` fails.
+let launched; try { launched = JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8')); } catch { /* none yet */ }
+const identity = processIdentity(process.pid) ?? (launched?.pid === process.pid ? launched.identity : undefined);
+const status = (value) => writeFileSync(join(dir, 'status.json'), JSON.stringify({ v: 1, at: Date.now(), pid: process.pid, identity, ...value }));
 const startedAt = Date.now();
+const brief = readFileSync(0, 'utf8');
+process.on('SIGTERM', () => {
+  writeFileSync(join(dir, 'term-received.txt'), String(Date.now()));
+  if (!brief.includes('IGNORE_TERM')) process.exit(143);
+});
 status({ state: 'running', startedAt, sessionFile: join(dir, 'session.jsonl') });
 writeFileSync(join(dir, 'args.json'), JSON.stringify({ argv: process.argv.slice(2), env: { PI_TEAM_ID: process.env.PI_TEAM_ID, PI_SUBAGENT_CHILD: process.env.PI_SUBAGENT_CHILD, PI_TEAM_ROLE: process.env.PI_TEAM_ROLE, HERDR_PANE_ID: process.env.HERDR_PANE_ID, PI_TEAM_MAIN_KEY: process.env.PI_TEAM_MAIN_KEY } }));
-const brief = readFileSync(0, 'utf8');
 const sleep = Number(/SLEEP (\d+)/.exec(brief)?.[1] ?? 0);
 const end = (state, text) => { writeFileSync(join(dir, 'result.md'), text); status({ state, startedAt, endedAt: Date.now(), sessionFile: join(dir, 'session.jsonl') }); process.exit(0); };
 const control = join(dir, 'control');
-const poll = setInterval(() => {
+const poll = brief.includes('IGNORE_STOP') ? undefined : setInterval(() => {
   for (const name of readdirSync(control).filter(n => n.endsWith('.json'))) {
     renameSync(join(control, name), join(control, `${name}.done`));
     const c = JSON.parse(readFileSync(join(control, `${name}.done`), 'utf8'));
