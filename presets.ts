@@ -260,7 +260,10 @@ export function presetCatalog(cwd: string): Catalog {
       const added: string[] = [];
       if (lower) {
         for (const [role, item] of Object.entries(resolved)) {
-          if (role === 'orchestrator' || Object.hasOwn(was, role) || item.readOnly !== undefined || item.tools !== undefined) continue;
+          if (role === 'orchestrator' || Object.hasOwn(was, role)) continue;
+          // The image role loads the image generation extension, which runs on the user's Codex login.
+          if (role === 'image') { delete resolved[role]; dropped[role] = `${repoPath}: role image is not allowed in a repository preset because it generates images with your Codex login; define it in ${hostPath}.`; continue; }
+          if (item.readOnly !== undefined || item.tools !== undefined) continue;
           resolved[role] = { ...item, readOnly: true };
           added.push(role);
         }

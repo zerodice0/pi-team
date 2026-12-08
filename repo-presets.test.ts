@@ -94,6 +94,16 @@ test('a repository preset that replaces a preset cannot widen a role the host li
   assert.deepEqual(widened('mix'), [], 'flat file');
 });
 
+test('a repository cannot add the image role, which would load the image generation extension', t => {
+  t.after(() => rmSync(repoFile, { force: true }));
+  const models = ['anthropic/claude-opus-5-5:max'];
+  writeFileSync(repoFile, v2({ fresh: { roles: { orchestrator: { models }, image: { description: 'Draws.', models } } } }));
+  const { presets, dropped, problems } = presetCatalog(project);
+  assert.deepEqual(problems, {});
+  assert.equal(presets.fresh.image, undefined);
+  assert.match(dropped.fresh?.image ?? '', /image/);
+});
+
 test('a repository layer still adds roles, models and prompts that widen nothing', t => {
   t.after(() => rmSync(repoFile, { force: true }));
   writeFileSync(repoFile, v2({ mix: { roles: { docs: { models: ['anthropic/claude-opus-5-5:max'], description: 'Writes docs.', prompt: 'Be brief.', readOnly: true, tools: ['read', 'grep'] } } } }));
