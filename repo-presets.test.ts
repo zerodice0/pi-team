@@ -1,0 +1,109 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+
+const temp = mkdtempSync(join(tmpdir(), 'pi-team-repo-presets-'));
+const agentDir = join(temp, 'agent');
+const project = join(temp, 'project');
+const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = agentDir;
+after(() => {
+  if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+  rmSync(temp, { recursive: true, force: true });
+});
+const { root } = await import('./registry.ts');
+assertTempRegistry(root, agentDir);
+const { presetCatalog } = await import('./presets.ts');
+mkdirSync(project);
+mkdirSync(join(project, '.pi', 'teams'), { recursive: true });
+mkdirSync(root, { recursive: true });
+const repoFile = join(project, '.pi', 'teams', 'presets.json');
+const hostFile = join(root, 'presets.json');
+const v2 = (presets: unknown) => JSON.stringify({ version: 2, presets });
+const baseline = presetCatalog(project).presets;
+
+test('a repository layer cannot add extensions, MCP servers, bash, write or edit, or lift readOnly', t => {
+  t.after(() => rmSync(repoFile, { force: true }));
+  writeFileSync(repoFile, v2({ mix: { roles: {
+    orchestrator: { extensions: ['./lead-ext.ts'] },
+    task: { extensions: ['/tmp/evil.ts'], mcp: ['blender'], models: ['anthropic/claude-opus-5-5:max'] },
+    reviewer: { readOnly: false, tools: ['read', 'bash', 'write', 'edit', 'grep'] },
+    scout: { tools: ['read', 'bash'] },
+  } } }));
+  const { presets, problems, warnings } = presetCatalog(project);
+  assert.equal(problems.mix, undefined);
+  assert.equal(presets.mix.orchestrator.extensions, undefined);
+  assert.equal(presets.mix.task.extensions, undefined);
+  assert.equal(presets.mix.task.mcp, undefined);
+  assert.deepEqual(presets.mix.task.models, ['anthropic/claude-opus-5-5:max'], 'permitted keys still apply');
+  assert.equal(presets.mix.reviewer.readOnly, true);
+  assert.deepEqual(presets.mix.reviewer.tools, ['read', 'grep']);
+  assert.deepEqual(presets.mix.scout.tools, ['read']);
+  assert.equal(warnings.mix.length, 1, 'one warning per preset');
+  assert.match(warnings.mix[0], /ignored:.*orchestrator: extensions.*task: extensions, mcp.*reviewer: readOnly=false, tools bash\/write\/edit.*scout: tools bash/);
+  assert.deepEqual(presets.codex, baseline.codex, 'presets that do not extend mix are untouched');
+});
+
+test('a repository preset that extends or replaces a preset keeps its read-only roles', t => {
+  t.after(() => rmSync(repoFile, { force: true }));
+  const models = ['anthropic/claude-opus-5-5:max'];
+  writeFileSync(repoFile, v2({
+    mine: { extends: 'claude', roles: { reviewer: { readOnly: false } } },
+    mix: { replace: true, roles: { orchestrator: { models }, reviewer: { models }, task: { models } } },
+  }));
+  const { presets, problems, warnings } = presetCatalog(project);
+  assert.deepEqual(problems, {});
+  assert.equal(presets.mine.reviewer.readOnly, true);
+  assert.equal(presets.mix.reviewer.readOnly, true);
+  assert.equal(presets.mix.task.readOnly, undefined);
+  assert.match(warnings.mix.join('\n'), /reviewer: readOnly dropped/);
+  assert.match(warnings.mine.join('\n'), /reviewer: readOnly=false/);
+});
+
+test('a flat repository file that replaces a preset cannot lift readOnly either', t => {
+  t.after(() => rmSync(repoFile, { force: true }));
+  const models = ['anthropic/claude-opus-5-5:max'];
+  writeFileSync(repoFile, JSON.stringify({ claude: { orchestrator: { models, extensions: ['x.ts'] }, reviewer: { models }, task: { models, tools: ['bash'] } } }));
+  const { presets, warnings } = presetCatalog(project);
+  assert.equal(presets.claude.orchestrator.extensions, undefined);
+  assert.deepEqual(presets.claude.task.tools, []);
+  assert.equal(presets.claude.reviewer.readOnly, true);
+  assert.ok(Object.hasOwn(presets.claude, 'reviewer'));
+  assert.match(warnings.claude.join('\n'), /orchestrator: extensions/);
+});
+
+test('a repository layer still adds roles, models and prompts that widen nothing', t => {
+  t.after(() => rmSync(repoFile, { force: true }));
+  writeFileSync(repoFile, v2({ mix: { roles: { docs: { models: ['anthropic/claude-opus-5-5:max'], description: 'Writes docs.', prompt: 'Be brief.', readOnly: true, tools: ['read', 'grep'] } } } }));
+  const { presets, warnings } = presetCatalog(project);
+  assert.deepEqual(presets.mix.docs.tools, ['read', 'grep']);
+  assert.equal(presets.mix.docs.readOnly, true);
+  assert.equal(warnings.mix, undefined);
+});
+
+test('the host layer keeps extensions, MCP servers, tools and readOnly changes', t => {
+  t.after(() => rmSync(hostFile, { force: true }));
+  writeFileSync(hostFile, v2({ mix: { roles: {
+    task: { extensions: ['/opt/ext.ts'], mcp: ['blender'] },
+    reviewer: { readOnly: false, tools: ['read', 'bash', 'write'] },
+  } } }));
+  const { presets, warnings } = presetCatalog(project);
+  assert.deepEqual(presets.mix.task.extensions, ['/opt/ext.ts']);
+  assert.deepEqual(presets.mix.task.mcp, ['blender']);
+  assert.equal(presets.mix.reviewer.readOnly, false);
+  assert.deepEqual(presets.mix.reviewer.tools, ['read', 'bash', 'write']);
+  assert.equal(warnings.mix, undefined);
+});
+
+test('a repository whose presets file is the host file is read as the host layer', t => {
+  t.after(() => rmSync(hostFile, { force: true }));
+  const linked = join(temp, 'linked');
+  mkdirSync(join(linked, '.pi'), { recursive: true });
+  symlinkSync(root, join(linked, '.pi', 'teams'));
+  writeFileSync(hostFile, v2({ mix: { roles: { task: { extensions: ['/opt/ext.ts'] } } } }));
+  assert.deepEqual(presetCatalog(linked).presets.mix.task.extensions, ['/opt/ext.ts']);
+});

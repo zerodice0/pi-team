@@ -76,19 +76,35 @@ const skillFields = ['skills', 'optionalSkills', 'core'] as const;
 interface PatchOrigin { path: string; preset: string }
 type RawRole = Omit<Role, 'models'> & { models?: string | string[]; [patchedRole]?: PatchOrigin; [repositoryFields]?: Set<string> };
 interface PresetDef { extends?: string; abstract?: boolean; description?: string; slots?: Record<string, string[]>; roles?: Record<string, RawRole | null>; replace?: boolean }
-interface Layer { models: Record<string, string>; presets: Record<string, PresetDef>; patchPath?: string }
+// `ignored` lists, per preset, what a repository layer asked for that it may not have (see readLayer).
+interface Layer { models: Record<string, string>; presets: Record<string, PresetDef>; patchPath?: string; ignored?: Record<string, string[]> }
 type DroppedRoles = Record<string, string>;
 export interface Catalog { presets: Presets; descriptions: Record<string, string>; problems: Record<string, string>; warnings: Record<string, string[]>; dropped: Partial<Record<string, DroppedRoles>>; models: Record<string, string>; repositorySkills: Partial<Record<string, SkillAssignments>> }
 const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 const aliasPattern = /^[a-z][\w.-]*$/;
 const physicalPattern = /^[\w.-]+\/[\w./-]+$/;
+// A repository can come from anyone, so its layer sets models, prompts and skills but not what runs with
+// the user's rights: no extensions or MCP servers, no lifting readOnly, no bash, write or edit in tools.
+const widenedTools = new Set(['bash', 'write', 'edit']);
 function readLayer(path: string, relativeTo: string, source?: 'host' | 'repository'): Layer {
   const data = readJson<unknown>(path);
   if (data === undefined) return { models: {}, presets: {} };
   if (!plain(data)) throw new Error(`Presets must be a JSON object: ${path}`);
-  const prepare = (role: RawRole) => {
+  const ignored: Record<string, string[]> = Object.create(null);
+  const prepare = (role: RawRole, preset: string, roleName: string) => {
     const clean = { ...role };
-    if (Array.isArray(role.extensions)) clean.extensions = role.extensions.map(p => typeof p === 'string' && p && !isAbsolute(p) ? resolve(relativeTo, p) : p);
+    if (source === 'repository') {
+      const skipped: string[] = [];
+      for (const key of ['extensions', 'mcp'] as const) if (Object.hasOwn(clean, key)) { delete clean[key]; skipped.push(key); }
+      // An explicit false reads as "absent" for a role the repository adds, and lifts readOnly for one it patches.
+      if (clean.readOnly === false) { delete clean.readOnly; skipped.push('readOnly=false'); }
+      if (Array.isArray(clean.tools) && clean.tools.some(t => widenedTools.has(t))) {
+        skipped.push(`tools ${clean.tools.filter(t => widenedTools.has(t)).join('/')}`);
+        clean.tools = clean.tools.filter(t => !widenedTools.has(t));
+      }
+      if (skipped.length) (ignored[preset] ??= []).push(`${roleName}: ${skipped.join(', ')}`);
+    }
+    if (Array.isArray(clean.extensions)) clean.extensions = clean.extensions.map(p => typeof p === 'string' && p && !isAbsolute(p) ? resolve(relativeTo, p) : p);
     // Keep the provenance of each field through both layer merging and preset inheritance.
     if (source === 'repository') clean[repositoryFields] = new Set(skillFields.filter(field => Object.hasOwn(role, field)));
     return clean;
@@ -96,9 +112,9 @@ function readLayer(path: string, relativeTo: string, source?: 'host' | 'reposito
   if (data.version === undefined) {
     const presets: Record<string, PresetDef> = {};
     for (const [name, roles] of Object.entries(data)) {
-      presets[name] = { replace: true, roles: plain(roles) ? Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, plain(v) ? prepare(v as RawRole) : v as null])) : roles as never };
+      presets[name] = { replace: true, roles: plain(roles) ? Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, plain(v) ? prepare(v as RawRole, name, r) : v as null])) : roles as never };
     }
-    return { models: {}, presets };
+    return { models: {}, presets, ignored };
   }
   if (data.version !== 2) throw new Error(`Unsupported presets version in ${path}: ${String(data.version)}`);
   const models = data.models ?? {};
@@ -111,10 +127,10 @@ function readLayer(path: string, relativeTo: string, source?: 'host' | 'reposito
   for (const [name, def] of Object.entries(presets)) {
     if (!plain(def)) { result[name] = { replace: true, roles: 'invalid' as never }; continue; }
     const roles = plain(def.roles) ? Object.fromEntries(Object.entries(def.roles).map(([r, v]) => [r,
-      plain(v) ? prepare(v as RawRole) : v as null])) : def.roles;
+      plain(v) ? prepare(v as RawRole, name, r) : v as null])) : def.roles;
     result[name] = { ...def, roles } as PresetDef;
   }
-  return { models: models as Record<string, string>, presets: result, patchPath: source ? path : undefined };
+  return { models: models as Record<string, string>, presets: result, patchPath: source ? path : undefined, ignored };
 }
 function mergeRoles(roles: Record<string, RawRole | null>, patch: PresetDef['roles'], origin?: PatchOrigin) {
   for (const [role, value] of Object.entries(patch ?? {})) {
@@ -194,8 +210,20 @@ export function presetCatalog(cwd: string): Catalog {
   const hostPath = join(root, 'presets.json'), repoPath = join(cwd, '.pi', 'teams', 'presets.json');
   const realFile = (path: string) => { try { return realpathSync(path); } catch { return path; } };
   const layers = [readLayer(defaultsPath, here), readLayer(hostPath, root, 'host')];
-  if (realFile(repoPath) !== realFile(hostPath)) layers.push(readLayer(repoPath, cwd, 'repository'));
+  const lowerLayers = [...layers];
+  let ignored: Record<string, string[]> = {};
+  if (realFile(repoPath) !== realFile(hostPath)) {
+    const layer = readLayer(repoPath, cwd, 'repository');
+    layers.push(layer);
+    ignored = layer.ignored ?? {};
+  }
   const { models, presets: defs } = merge(layers);
+  // A repository preset that replaces a whole preset, or extends one, must not drop what the layers below made read-only.
+  const lower = layers.length > lowerLayers.length ? merge(lowerLayers) : undefined;
+  const readOnlyBelow = (name: string) => {
+    try { return Object.entries(resolvePreset(name, lower!.presets, lower!.models, Object.create(null), Object.create(null))).filter(([, role]) => role.readOnly === true).map(([role]) => role); }
+    catch { return []; }
+  };
   const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, warnings: Object.create(null), dropped: Object.create(null), models, repositorySkills: Object.create(null) };
   // One broken preset must not take the others down: teams started from them keep working.
   for (const [name, def] of Object.entries(defs)) {
@@ -203,13 +231,16 @@ export function presetCatalog(cwd: string): Catalog {
     try {
       const dropped: DroppedRoles = Object.create(null);
       const assignments: SkillAssignments = Object.create(null);
-      Object.assign(catalog.presets, validate({ [name]: resolvePreset(name, defs, models, dropped, assignments) }, root));
+      const resolved = resolvePreset(name, defs, models, dropped, assignments);
+      const restored = lower && Object.hasOwn(lower.presets, name) ? readOnlyBelow(name).filter(role => resolved[role] && resolved[role].readOnly !== true) : [];
+      for (const role of restored) resolved[role] = { ...resolved[role], readOnly: true };
+      Object.assign(catalog.presets, validate({ [name]: resolved }, root));
       catalog.repositorySkills[name] = assignments;
       const messages = Object.values(dropped);
-      if (messages.length) {
-        catalog.dropped[name] = dropped;
-        catalog.warnings[name] = messages.map(message => `Warning: ${message}`);
-      }
+      if (messages.length) catalog.dropped[name] = dropped;
+      const skipped = [...(ignored[name] ?? []), ...restored.map(role => `${role}: readOnly dropped`)];
+      const notes = [...messages, ...(skipped.length ? [`${repoPath} may not load extensions or MCP servers, lift readOnly, or add bash, write or edit to a role's tools; ignored: ${skipped.join('; ')}. Put these in ${hostPath}.`] : [])];
+      if (notes.length) catalog.warnings[name] = notes.map(message => `Warning: ${message}`);
       if (typeof def.description === 'string') catalog.descriptions[name] = def.description;
     } catch (e) { catalog.problems[name] = e instanceof Error ? e.message : String(e); }
   }

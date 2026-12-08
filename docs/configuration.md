@@ -118,6 +118,14 @@ export PI_CACHE_RETENTION=long
 
 호스트나 저장소의 버전 2 설정에서 하위 층에 이미 있는 preset을 수정하면서, 그 preset과 상속받은 preset 어디에도 없는 구성원 역할을 추가하려면 한 줄짜리 `description`을 써야 합니다. 설명이 없으면 그 역할만 제외하고 나머지 변경 사항은 그대로 적용합니다. 새 이름으로 만든 preset이나 `"replace": true`로 통째로 대체한 preset은 설명이 없는 역할도 유지합니다. 기존 역할의 모델이나 스킬만 바꿀 때도 설명을 다시 쓸 필요가 없습니다. 제외된 역할의 파일 경로, preset 이름과 역할 이름은 `/team preset show`에 나옵니다. `/team start`, `/team delegate`, `/team preset use`도 해당 preset을 쓰면 경고를 표시합니다. 메인 모드에서는 같은 경고를 세션당 한 번 표시합니다. 제외된 역할에 위임을 요청하면, 메인 모드는 요청을 거부하고 해당 파일에 역할 설명을 추가하거나 역할을 삭제하라고 안내합니다.
 
+저장소의 `<repo>/.pi/teams/presets.json`은 내려받은 저장소에 들어 있을 수 있으므로, 사용자 권한으로 실행되는 항목은 적용하지 않습니다. 이 층에서는 다음을 무시합니다.
+
+- 역할의 `extensions`와 `mcp`
+- 하위 층(기본 preset과 호스트 파일)에서 읽기 전용인 역할을 `readOnly: false`로 풀거나, 통째로 대체하면서 `readOnly`를 빼는 것
+- `tools` 목록에 `bash`, `write`, `edit`을 넣는 것
+
+무시한 항목은 해당 preset의 경고로 한 번 알려 주며, `/team preset show`와 팀 시작 결과에 나옵니다. 모델, 스킬, `prompt`, `max`, `description`과 새 역할 추가는 그대로 적용됩니다. 확장, MCP, 권한 확대가 필요하면 `~/.pi/agent/teams/presets.json`에 씁니다. 호스트 파일과 기본 preset에는 이 제한이 없습니다.
+
 `version`이 없는 예전 형식(`{ "<preset>": { "<role>": {...} } }`)도 읽지만, 그 preset은 같은 이름의 기본 preset을 통째로 대체합니다. 그래서 별칭 변경이 반영되지 않습니다. 잘못된 preset이 하나 있어도 그 preset만 빠지고 나머지는 동작하며, 이유는 `/team preset show`에 나옵니다.
 
 팀을 시작할 때 preset의 첫 후보에 로그인되어 있지 않은 역할이 있으면 경고합니다. 예를 들어 Claude만 로그인된 호스트에서 `mix`를 고르면 이 경고가 나오며, 이때는 `claude` preset을 쓰는 편이 맞습니다.
