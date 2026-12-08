@@ -195,7 +195,8 @@ test('a member that records stopped and then hangs while exiting still gets SIGT
 
 test('no signal goes to a pid that cannot be shown to be the run\'s process', async () => {
   const id = team();
-  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
+  // A group leader, so a signal that is wrongly sent to -pid really reaches it.
   try {
     const pid = bystander.pid!;
     const real = processIdentity(pid)!;
