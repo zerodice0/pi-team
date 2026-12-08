@@ -27,6 +27,8 @@ export interface RunStatus {
   /** A tool call that has shown no output for a while; delivered once to the lead as a notice. */
   attention?: { tool: string; since: number; callId: string };
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number };
+  /** Peak resident memory of the member process in KB, recorded when it ends. */
+  maxRssKB?: number;
   /** Mail to this member still waiting when it exited, recorded as undelivered by the mailbox. */
   unreadMail?: number;
 }

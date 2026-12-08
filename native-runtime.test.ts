@@ -218,6 +218,7 @@ test('the member applies control files and records how the run ended', async () 
   const status = readStatus(m.id, m.runId)!;
   assert.equal(status.state, 'paused');
   assert.equal(status.usage?.turns, 1);
+  assert.ok((status.maxRssKB ?? 0) > 10_000, String(status.maxRssKB));
   assert.equal(readFileSync(join(m.dir, 'result.md'), 'utf8'), 'partial work\n');
   await m.s.emit('session_shutdown');
 });

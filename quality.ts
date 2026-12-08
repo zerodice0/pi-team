@@ -7,7 +7,7 @@ export const qualityGuide = (tool: string) => `- When a delegated task is finish
 export const reportQualityGuide = '- In your final team_report, include quality outcomes you know for delegated tasks.';
 
 export const qualityInput = Type.Array(Type.Object({
-  member: Type.String({ description: 'Finished member key from team_peers.' }),
+  member: Type.String({ description: 'Finished member: key from team_peers, role, or run id.' }),
   followUp: Type.Optional(Type.Boolean({
     description: 'True only for a fresh run that continued the same task after its first result. Record task outcomes on the first run. False clears this designation.',
   })),

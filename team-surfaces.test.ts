@@ -1104,7 +1104,7 @@ test('main mode records and updates quality without changing its lifecycle', asy
   await emit('before_agent_start', { systemPromptOptions: options });
   assert.match(options.sections['pi-team-main'], /^- When a delegated task is finished, use team_record_quality to record its known quality outcomes\.$/m);
   const p: Participant = { key: 'reviewer-1', role: 'reviewer', state: 'done', pid: 0, at: Date.now(), sessionId: 'main-reviewer',
-    sideEffects: false, tokens: 0, result: '## 지적 사항\n- P1: 되돌리기에 실패합니다.' };
+    sessionFile: '/s/main-reviewer.jsonl', sideEffects: false, tokens: 0, result: '## 지적 사항\n- P1: 되돌리기에 실패합니다.' };
   writeJson(join(teamDir(team().id), 'members', `${p.key}.json`), p);
   const child = session(cwd, p.sessionId, false);
   trackRun(child.api, team(), () => p);
@@ -1113,6 +1113,12 @@ test('main mode records and updates quality without changing its lifecycle', asy
   const record = (quality: object[]) => tools.get('team_record_quality')!.execute('quality', { quality });
   assert.match((await record([{ member: p.key, firstResultAccepted: true, userRejectedOrReverted: false }])).content[0].text, /Recorded quality for reviewer-1/);
   await record([{ member: p.key, reworkRounds: 0, userRejectedOrReverted: null }]);
+  // The role, its agent name or a native run id find the same member; a wrong name lists the finished ones.
+  assert.match((await record([{ member: 'reviewer', reworkRounds: 0 }])).content[0].text, /Recorded quality for reviewer-1/);
+  assert.match((await record([{ member: 'pi-team.test-reviewer', reworkRounds: 0 }])).content[0].text, /Recorded quality for reviewer-1/);
+  writeJson(join(teamDir(team().id), 'runs', 'r-abcdefgh-0a0b0c', 'status.json'), { v: 1, state: 'done', sessionFile: p.sessionFile });
+  assert.match((await record([{ member: 'r-abcdefgh-0a0b0c', reworkRounds: 0 }])).content[0].text, /Recorded quality for reviewer-1/);
+  await assert.rejects(record([{ member: 'secret-word', reworkRounds: 0 }]), /^Error: No finished member secret-word in this team\. Finished members: reviewer-1 \(reviewer\)\.$/);
   const run = loadStats().find(r => r.team === team().id && r.key === p.key);
   const stated = run?.quality?.coordinator;
   assert.equal(stated?.firstResultAccepted?.value, true);

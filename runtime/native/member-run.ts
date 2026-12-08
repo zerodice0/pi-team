@@ -126,12 +126,12 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
     const state: RunState = ending?.state ?? (event.aborted ? 'paused' : last.stopReason === 'error' ? 'failed' : 'done');
     const error = ending?.error ?? (state === 'failed' ? last.error ?? 'The model request failed.' : undefined);
     write({ state, endedAt: clock.now(), attention: undefined, step: undefined, usage: usageSince(entries, startedAt),
-      sessionFile: ctx.sessionManager.getSessionFile(), ...(error ? { error } : {}) });
+      sessionFile: ctx.sessionManager.getSessionFile(), maxRssKB: process.resourceUsage().maxRSS, ...(error ? { error } : {}) });
   });
   pi.on('session_shutdown', () => {
     watcher?.close(); clearInterval(timer); clearInterval(poll);
     // Killed or shut down before the run settled: record it, so the owner does not wait for it.
-    if (status.state === 'running') write({ state: ending?.state ?? 'stopped', endedAt: clock.now(), ...(ending?.error ? { error: ending.error } : {}) });
+    if (status.state === 'running') write({ state: ending?.state ?? 'stopped', endedAt: clock.now(), maxRssKB: process.resourceUsage().maxRSS, ...(ending?.error ? { error: ending.error } : {}) });
   });
   return { tick, applyControls };
 }

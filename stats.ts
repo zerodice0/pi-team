@@ -5,14 +5,14 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { commandStart, shellStatements, shellWords } from './shell.ts';
 import { classifyLeadBash, leadTeamPath, memberReportPath, type Coordination, type LeadBash } from './lead-bash.ts';
 import { isRevivalNotice } from './step.ts';
-import { getTeam, locked, members, mkdir, namePattern, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
+import { getTeam, locked, members, mkdir, namePattern, readJson, root, teamDir, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
 import { presetCatalog, reportFilesRequired, type Presets, type Role } from './presets.ts';
 import { mainTeamId } from './main-team.ts';
 import { inside, isRepoSkill } from './skills.ts';
 import { maxSkillSearches, skillHitLines, skillHitSummary, skillSearchFrom, usedSkills, wholeReads, type SkillSearchRecord } from './skill-hits.ts';
 import { notifyCheckpoint, readCheckpointLimits, type CheckpointLimits, type CheckpointNotice } from './checkpoint.ts';
 import { candidateRework, coordinatorQuality, hasQualityInput, qualityLines, qualityTaskId, reviewerFindings, type QualityInput, type RunQuality } from './quality.ts';
-import { ASK_TOOL } from './runtime/index.ts';
+import { ASK_TOOL, runSessionFile } from './runtime/index.ts';
 
 // One record per participant session: which skills it was offered, read, or ran scripts from, and
 // what the run cost. Records outlive their teams (teams are archived), so role and skill choices can be
@@ -688,15 +688,28 @@ export function loadStats(dir = statsDir, team?: string) {
   });
 }
 
+// The coordinator names a member by its key, but often by what it launched: the role (or the agent
+// name pi-team.<role> / pi-team.<preset>-<role>) or a native run id. Resolve those to one finished
+// member, and list the finished ones when that fails, so one retry is enough.
+function qualityTarget(team: string, name: string, rows: readonly Participant[]) {
+  const finished = rows.filter(row => row.role !== 'orchestrator' && row.state === 'done');
+  const byKey = rows.find(row => row.key === name && row.role !== 'orchestrator');
+  if (byKey?.state === 'done') return byKey;
+  const sessionFile = byKey ? undefined : runSessionFile(teamDir(team), name);
+  const matches = byKey ? [] : sessionFile ? finished.filter(row => row.sessionFile === sessionFile)
+    : finished.filter(row => name === row.role || new RegExp(`^pi-team\\.(?:[\\w.]+-)?${row.role.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).test(name));
+  if (matches.length === 1) return matches[0];
+  const list = finished.map(row => `${row.key} (${row.role})`).join(', ') || 'none';
+  throw new Error(`${matches.length > 1 ? `${name} matches more than one finished member` : `No finished member ${name} in this team`}. Finished members: ${list}.`);
+}
 export function recordMemberQuality(team: string, input: QualityInput, source: 'team_report' | 'team_record_quality',
   dir = statsDir, rows = members(team), at = Date.now()) {
   const seen = new Set<string>();
   const targets = input.map(item => {
-    const member = rows.find(row => row.key === item.member && row.role !== 'orchestrator');
-    if (!member || member.state !== 'done') throw new Error(`No finished member ${item.member} in this team.`);
-    if (seen.has(item.member)) throw new Error(`Duplicate quality entry for ${item.member}.`);
+    const member = qualityTarget(team, item.member, rows);
+    if (seen.has(member.key)) throw new Error(`Duplicate quality entry for ${member.key}.`);
     if (!hasQualityInput(item)) throw new Error(`Provide a quality value for ${item.member}.`);
-    seen.add(item.member);
+    seen.add(member.key);
     return { item, member, path: runPath(dir, team, member.key, member.sessionId) };
   });
   const read = ({ member, path }: typeof targets[number]) => {
