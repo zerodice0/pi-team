@@ -366,10 +366,7 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     item.prompt?.trim().replaceAll('team worktree', main ? 'repository' : 'team worktree'),
     repo?.names.length ? `The repository ships its own skills (${repo.names.join(', ')}). When a task matches one, read it before starting; where it and a general skill both fit, follow the repository's.` : '',
   ].filter(Boolean).join('\n\n');
-  const description = `pi-team ${preset} ${role} member${item.description ? `: ${item.description.trim()}` : ''}`;
-  // Repository folders first, so a project skill wins over pi-team's role skill of the same name.
-  const skillPath = [...(repo?.dirs ?? []), ...(exists(roleSkillsDir) ? [roleSkillsDir] : [])];
-  return { description, model: `team/${preset}.${role}`, tools, excludeTools, skills, ...(skillPath.length ? { skillPath } : {}), memberExtensions, systemPrompt };
+  return { model: `team/${preset}.${role}`, tools, excludeTools, skills, memberExtensions, systemPrompt };
 }
 // pi-team once generated agent files for pi-subagents here; remove the ones it wrote, keeping any
 // file a user added to the folder.

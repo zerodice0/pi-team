@@ -38,7 +38,6 @@ test('modeler lists Blender procedures, parts and reconstruction skills without 
     assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
     assert.ok(blenderTools.every(tool => agent.tools.includes(toolName(tool))));
     assert.ok(agent.memberExtensions.includes(blenderEntry));
-    assert.deepEqual(agent.skillPath, [roleSkillsDir]);
     for (const name of [...procedures, 'forma-hard-surface']) {
       const body = readFileSync(join(roleSkillsDir, name, 'SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
       assert.ok(!agent.systemPrompt.includes(body), `${name} must not be inlined`);
@@ -71,8 +70,7 @@ test('only the built-in modeler gets the reconstruction bundle and resolves it w
     const agent = roleAgent('mix', 'modeler', item, mode, repoSkills(root));
     const load = (skillPaths: string[]) => loadSkills({ cwd: root, agentDir, skillPaths, includeDefaults: false });
     assert.deepEqual(load([]).skills, []);
-    assert.ok(agent.skillPath);
-    const { skills, diagnostics } = load(agent.skillPath);
+    const { skills, diagnostics } = load([...repoSkills(root).dirs, roleSkillsDir]);
     assert.ok(!diagnostics.some(({ message }) => reconstruction.some(name => message.includes(name))));
     for (const name of reconstruction) {
       const skill = skills.find(skill => skill.name === name && !skill.disableModelInvocation);
@@ -209,8 +207,7 @@ test('repo skills override bundled skills for both listed and core skills, witho
   const paths = [fixture('.omp/skills', collisions[0]), fixture('.agents/skills', collisions[1]), fixture('.pi/skills', collisions[2])];
   fixture('.agents/skills', 'blender-core');
   const agent = roleAgent('mix', 'modeler', item, 'team', repoSkills(root));
-  assert.ok(agent.skillPath);
-  const local = loadSkills({ cwd: root, agentDir: getAgentDir(), skillPaths: agent.skillPath, includeDefaults: false }).skills;
+  const local = loadSkills({ cwd: root, agentDir: getAgentDir(), skillPaths: [...repoSkills(root).dirs, roleSkillsDir], includeDefaults: false }).skills;
   for (const [i, name] of collisions.entries()) {
     assert.equal(local.find(s => s.name === name)?.filePath, paths[i]);
     assert.equal(skillCatalog(root).find(s => s.name === name)?.filePath, paths[i]);
