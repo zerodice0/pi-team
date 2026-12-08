@@ -8,9 +8,10 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
+import { basename } from 'node:path';
 import { clip, fenceResultText, plainText } from '../../fence.ts';
 import { exists, mkdir, readText, writeJson } from '../../registry.ts';
-import { RESULT_TYPE } from '../config.ts';
+import { LIVE_FILE, RESULT_TYPE } from '../config.ts';
 import { endRun, overdue, timeoutNote } from './terminate.ts';
 import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunState, type RunStatus } from './store.ts';
 
@@ -47,6 +48,14 @@ type Waiter = { runIds?: Set<string>; resolve: (how: 'ended' | 'shutdown') => vo
 export interface Collected { how: 'ended' | 'timeout' | 'cancelled' | 'shutdown'; covered: string[]; queued: string[]; results: { runId: string; state: RunState; text: string }[] }
 type Entry = { type: string; id?: string; customType?: string; details?: unknown; message?: { role?: string } };
 
+/** Streaming writes (including the snapshot's atomic temp files) cannot change result delivery. */
+export function isDeliveryChange(name: string | null) {
+  if (name === null) return true;
+  if (name.endsWith('stderr.log')) return false;
+  const file = basename(name);
+  return file !== LIVE_FILE && !file.startsWith(`${LIVE_FILE}.`);
+}
+
 export function runDelivery(pi: ExtensionAPI, owner: Owner) {
   let ctxRef: ExtensionContext | undefined;
   let watcher: ReturnType<typeof watch> | undefined;
@@ -68,7 +77,7 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
     if (watching() || !ctxRef) return;
     watched = team;
     mkdir(runsDir(team));
-    try { watcher = watch(runsDir(team), { persistent: false, recursive: true }, (_event, name) => { if (!name?.endsWith('stderr.log')) scan(); }); watcher.on('error', () => watcher?.close()); }
+    try { watcher = watch(runsDir(team), { persistent: false, recursive: true }, (_event, name) => { if (isDeliveryChange(name)) scan(); }); watcher.on('error', () => watcher?.close()); }
     catch { /* the poll still finds every change */ }
     poll = setInterval(() => scan(), POLL_MS); poll.unref();
   };

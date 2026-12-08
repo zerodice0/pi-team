@@ -11,6 +11,7 @@ import { applyMainCache, cacheNotice, cacheReport, shellCache } from './cache.ts
 import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTeams, usageLine } from './disk.ts';
 import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
 import { teamPanel } from './panel.ts';
+import { memberViewer } from './viewer.ts';
 import { herdrStatus, mainHerdrState } from './herdr-status.ts';
 import { ensureEmbeddingChoice, registerEmbeddingPrompter } from './embedding.ts';
 import { setupVerb } from './main-setup.ts';
@@ -375,6 +376,7 @@ export default async function piTeam(pi: ExtensionAPI) {
   const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => lead?.state.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx), panelShown: (columns, rows) => panel.shown(columns, rows) });
   watchUpdates(pi, 'pi-team');
   const panel = teamPanel(pi, team?.id);
+  memberViewer(pi, { team: () => team?.id ?? main?.owner()?.team });
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
   const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, mainMail.mode, refresh);

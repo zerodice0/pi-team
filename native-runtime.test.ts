@@ -11,8 +11,9 @@ import { loadNativeRuntime } from './runtime/index.ts';
 import { openRuns } from './runtime/runs-view.ts';
 import { resultNotice } from './fence.ts';
 import { launchDefinition } from './native-lead.ts';
-import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
+import { isDeliveryChange, resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
+import { readLive } from './runtime/viewer-data.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
 import { endRun, killTiming, overdue, workedMs } from './runtime/native/terminate.ts';
 import { isLiveState, readDelivery, readStatus, runFile, runIds, type RunSpec } from './runtime/native/store.ts';
@@ -525,6 +526,18 @@ test('a process that dies without a final record is lost and still delivered', a
   await s.emit('session_shutdown');
 });
 
+test('delivery watcher ignores live snapshots, their atomic temp files and stderr', () => {
+  const run = 'r-abcdefgh-000001';
+  for (const file of ['stderr.log', 'live.json', 'live.json.123.abcdef123456.tmp']) {
+    assert.equal(isDeliveryChange(file), false, file);
+    assert.equal(isDeliveryChange(join(run, file)), false, file);
+  }
+  for (const file of ['status.json', 'status.json.123.abcdef123456.tmp', 'delivery.json', 'result.md']) {
+    assert.equal(isDeliveryChange(join(run, file)), true, file);
+  }
+  assert.equal(isDeliveryChange(null), true, 'a watcher can omit the path');
+});
+
 test('the label in a result message is cut without splitting an emoji', () => {
   const head = resultMessage({ team: 't', runId: 'r-abcdefgh-000001', role: 'coder', label: `${'a'.repeat(78)}😀😀😀` }, { state: 'done' }, 'ok').split('\n')[0];
   assert.equal(head, `Member coder done: ${'a'.repeat(78)}😀…`);
@@ -605,6 +618,20 @@ function memberSetup(spec: Partial<RunSpec> = {}) {
   const handle = memberRun(s.pi, dir, { now: () => now })!;
   return { id, runId, dir, s, handle, advance(ms: number) { now += ms; } };
 }
+
+test('a steer typed in the viewer reaches the member as the user\'s instruction, and it writes a live snapshot only while a message streams', async () => {
+  const m = memberSetup();
+  await m.s.emit('session_start');
+  writeFileSync(join(m.dir, 'control', '000000001-a.json'), JSON.stringify({ type: 'steer', message: 'use b', from: 'user' }));
+  writeFileSync(join(m.dir, 'control', '000000002-b.json'), JSON.stringify({ type: 'follow_up', message: 'then c' }));
+  m.handle.applyControls();
+  assert.deepEqual(m.s.user.map(u => u.text), ['[User instruction]\nuse b', '[Team lead instruction]\nthen c']);
+  await m.s.emit('message_update', { message: { role: 'assistant', timestamp: 1, content: [{ type: 'text', text: 'partial' }] } });
+  assert.equal((readLive(m.dir)?.message as any)?.content[0].text, 'partial');
+  await m.s.emit('message_end', { message: { role: 'assistant', content: [] } });
+  assert.equal(readLive(m.dir)?.message, undefined);
+  await m.s.emit('session_shutdown');
+});
 
 test('the member applies control files and records how the run ended', async () => {
   const m = memberSetup();

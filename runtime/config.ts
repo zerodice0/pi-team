@@ -34,6 +34,8 @@ export const memberResultPath = (path: string) => /(?:^|\/)\.pi\/agent\/teams\/[
 
 /** The custom message type of a member's result; the main board reads it back from the session. */
 export const RESULT_TYPE = 'pi-team-run-result';
+/** The file in a run folder that holds what the member is generating right now (see native/live.ts). */
+export const LIVE_FILE = 'live.json';
 /** A native run id, as member_run reports it. */
 export const RUN_ID_PATTERN = /^r-[0-9a-z]+-[0-9a-f]{6}$/;
 /** The session file a native run of the team recorded, read without loading the native backend. */
