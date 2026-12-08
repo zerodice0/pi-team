@@ -4,6 +4,7 @@ import { canPruneMainTeam, mainLeadLive, mainRecord, mainTeamId, processIdentity
 import { teamDetails } from './frame.ts';
 import { teamToken } from './herdr-status.ts';
 import { mainHistory } from './main-board.ts';
+import { resultMessage } from './runtime/native/delivery.ts';
 import { cleanGoal, namePattern, ownTeam, refreshIdentity, teamScope, teamTitle, type Participant, type Team } from './registry.ts';
 
 test('team goals preserve multiple lines, strip control characters and have a bounded length', () => {
@@ -120,11 +121,11 @@ test('main Messages pairs member_run calls with their result messages and inline
   const result = (toolCallId: string, details: object, timestamp: number, text = '') => ({ type: 'message', message: { role: 'toolResult', toolName: 'member_run', toolCallId, details, content: [{ type: 'text', text }], isError: false, timestamp } });
   const entries = [
     { type: 'message', message: { role: 'assistant', timestamp: 100, content: [call('fg', 'task', 'Foreground'), call('bg', 'scout', 'Background'), call('bad', 'nobody', 'Refused')] } },
-    result('fg', { runId: 'r-abcdefgh-00000f', role: 'task', label: 'Foreground', state: 'done' }, 200, 'Member task done: Foreground\n\nFinished task.\n\nRun r-abcdefgh-00000f · done · result: /x/result.md'),
+    result('fg', { runId: 'r-abcdefgh-00000f', role: 'task', label: 'Foreground', state: 'done' }, 200, resultMessage({ team: 't', runId: 'r-abcdefgh-00000f', role: 'task', label: 'Foreground' }, { state: 'done' }, 'Finished task.')),
     result('bg', { runId: 'r-abcdefgh-00000b', role: 'scout', label: 'Background' }, 300, 'Started scout run r-abcdefgh-00000b.'),
     { type: 'message', message: { role: 'toolResult', toolName: 'member_run', toolCallId: 'bad', isError: true, content: [{ type: 'text', text: 'Role nobody is not available' }], timestamp: 310 } },
     { type: 'custom_message', customType: 'pi-team-run-result', timestamp: '1970-01-01T00:00:00.400Z', details: { runId: 'r-abcdefgh-00000b', role: 'scout', state: 'failed' },
-      content: 'Member scout failed: Background\n\nCould not finish.\n\nRun r-abcdefgh-00000b · failed · result: /x/result.md' },
+      content: resultMessage({ team: 't', runId: 'r-abcdefgh-00000b', role: 'scout', label: 'Background' }, { state: 'failed' }, 'Could not finish.') },
   ] as Parameters<typeof mainHistory>[0];
   assert.deepEqual(mainHistory(entries).map(r => [r.agent, r.label, r.task, r.outcome, r.report]), [
     ['scout', 'Background', 'Brief for scout', 'failed', 'Could not finish.'],

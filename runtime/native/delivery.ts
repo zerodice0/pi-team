@@ -6,7 +6,9 @@
 // over its whole context, and the lead nearly always chose to wait. member_status, the panel and the
 // board show it from the run status instead.
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
+import { fenceAgentText } from '../../fence.ts';
 import { exists, mkdir, readText, writeJson } from '../../registry.ts';
 import { endRun, overdue, timeoutNote } from './terminate.ts';
 import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunStatus } from './store.ts';
@@ -17,13 +19,19 @@ export const RESULT_TEXT_MAX = 2500;
 const POLL_MS = 3000;
 
 const oneLine = (text: string, max: number) => { const t = text.replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+/**
+ * The text a lead receives when a run ends. The member's answer is another agent's text, so it sits in a
+ * fence under the data notice, and it is the only thing that does: the header line, the run id and the
+ * result path are ours. The fence carries a fresh random id the member could not have written into its answer.
+ */
 export function resultMessage(spec: Pick<RunSpec, 'team' | 'runId' | 'role' | 'label'>, status: Pick<RunStatus, 'state' | 'error'>, text: string) {
   const path = runFile(spec.team, spec.runId, 'result.md');
   const body = text.trim() || '(The member gave no final answer.)';
   const cut = body.length > RESULT_TEXT_MAX;
   const head = `Member ${spec.role} ${status.state}: ${oneLine(spec.label, 80)}`;
   const meta = `Run ${spec.runId} · ${status.state}${status.error ? ` · ${oneLine(status.error, 60)}` : ''} · ${cut ? 'full result' : 'result'}: ${path}`;
-  return `${head}\n\n${cut ? `${body.slice(0, RESULT_TEXT_MAX)}\n[cut]` : body}\n\n${meta}`;
+  const fenced = fenceAgentText('result', `${spec.runId}-${randomBytes(8).toString('hex')}`, `member ${spec.role}`, cut ? body.slice(0, RESULT_TEXT_MAX) : body);
+  return `${head}\n\n${fenced}${cut ? '\n[cut]' : ''}\n\n${meta}`;
 }
 
 export interface Owner {
