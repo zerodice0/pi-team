@@ -85,6 +85,26 @@ test('a repository layer still adds roles, models and prompts that widen nothing
   assert.equal(warnings.mix, undefined);
 });
 
+test('a role the repository adds starts read-only unless it lists its own tools', t => {
+  t.after(() => rmSync(repoFile, { force: true }));
+  writeFileSync(repoFile, v2({
+    mix: { roles: { helper: { description: 'Helps.', models: ['anthropic/claude-opus-5-5:max'] },
+      lister: { description: 'Lists.', models: ['anthropic/claude-opus-5-5:max'], tools: ['read', 'grep'] }, task: { skills: [] } } },
+    mine: { extends: 'mix', roles: { another: { description: 'More.', models: ['anthropic/claude-opus-5-5:max'] } } },
+    fresh: { roles: { orchestrator: { models: ['anthropic/claude-opus-5-5:max'] }, solo: { description: 'Alone.', models: ['anthropic/claude-opus-5-5:max'] } } },
+  }));
+  const { presets, warnings, problems } = presetCatalog(project);
+  assert.deepEqual(problems, {});
+  assert.equal(presets.mix.helper.readOnly, true);
+  assert.equal(presets.mix.lister.readOnly, undefined, 'an explicit tools list is already limited to what is allowed');
+  assert.equal(presets.mix.task.readOnly, baseline.mix.task.readOnly, 'an existing role keeps its permissions');
+  assert.equal(presets.mine.another.readOnly, true);
+  assert.equal(presets.mine.task.readOnly, baseline.mix.task.readOnly, 'a role inherited from the extended preset is not new');
+  assert.equal(presets.fresh.solo.readOnly, true);
+  assert.equal(presets.fresh.orchestrator.readOnly, undefined, 'the lead is not a member role');
+  assert.match(warnings.mix.join('\n'), /adds helper without a tools list or readOnly.*read-only/);
+});
+
 test('the host layer keeps extensions, MCP servers, tools and readOnly changes', t => {
   t.after(() => rmSync(hostFile, { force: true }));
   writeFileSync(hostFile, v2({ mix: { roles: {

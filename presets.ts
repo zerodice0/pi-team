@@ -224,6 +224,17 @@ export function presetCatalog(cwd: string): Catalog {
     try { return Object.entries(resolvePreset(name, lower!.presets, lower!.models, Object.create(null), Object.create(null))).filter(([, role]) => role.readOnly === true).map(([role]) => role); }
     catch { return []; }
   };
+  // Roles that a lower layer, or a preset the repository extends, already defines. Anything else the
+  // repository adds is new, and a new role without an explicit tool list or readOnly would default to
+  // write, edit and bash, so it starts read-only. The orchestrator is the lead, which is not a member.
+  const knownRoles = (name: string, depth = 0): Set<string> => {
+    if (Object.hasOwn(lower!.presets, name)) {
+      try { return new Set(Object.keys(resolvePreset(name, lower!.presets, lower!.models, Object.create(null), Object.create(null)))); }
+      catch { return new Set(); }
+    }
+    const base = defs[name];
+    return base && !base.replace && typeof base.extends === 'string' && depth < 16 ? knownRoles(base.extends, depth + 1) : new Set();
+  };
   const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, warnings: Object.create(null), dropped: Object.create(null), models, repositorySkills: Object.create(null) };
   // One broken preset must not take the others down: teams started from them keep working.
   for (const [name, def] of Object.entries(defs)) {
@@ -234,12 +245,21 @@ export function presetCatalog(cwd: string): Catalog {
       const resolved = resolvePreset(name, defs, models, dropped, assignments);
       const restored = lower && Object.hasOwn(lower.presets, name) ? readOnlyBelow(name).filter(role => resolved[role] && resolved[role].readOnly !== true) : [];
       for (const role of restored) resolved[role] = { ...resolved[role], readOnly: true };
+      const added: string[] = [];
+      if (lower) {
+        const known = knownRoles(name);
+        for (const [role, item] of Object.entries(resolved)) {
+          if (role === 'orchestrator' || known.has(role) || item.readOnly !== undefined || item.tools !== undefined) continue;
+          resolved[role] = { ...item, readOnly: true };
+          added.push(role);
+        }
+      }
       Object.assign(catalog.presets, validate({ [name]: resolved }, root));
       catalog.repositorySkills[name] = assignments;
       const messages = Object.values(dropped);
       if (messages.length) catalog.dropped[name] = dropped;
       const skipped = [...(ignored[name] ?? []), ...restored.map(role => `${role}: readOnly dropped`)];
-      const notes = [...messages, ...(skipped.length ? [`${repoPath} may not load extensions or MCP servers, lift readOnly, or add bash, write or edit to a role's tools; ignored: ${skipped.join('; ')}. Put these in ${hostPath}.`] : [])];
+      const notes = [...messages, ...(added.length ? [`${repoPath} adds ${added.join(', ')} without a tools list or readOnly, so ${added.length > 1 ? 'they are' : 'it is'} read-only (no write, edit or bash). Set tools or readOnly in the file, or put write access in ${hostPath}.`] : []), ...(skipped.length ? [`${repoPath} may not load extensions or MCP servers, lift readOnly, or add bash, write or edit to a role's tools; ignored: ${skipped.join('; ')}. Put these in ${hostPath}.`] : [])];
       if (notes.length) catalog.warnings[name] = notes.map(message => `Warning: ${message}`);
       if (typeof def.description === 'string') catalog.descriptions[name] = def.description;
     } catch (e) { catalog.problems[name] = e instanceof Error ? e.message : String(e); }
