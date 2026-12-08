@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { CustomMessageEntryDraft, ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
@@ -230,11 +230,12 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
   let paused = false;
   let reconcile: ((aborted: boolean) => void) | undefined;
   let close: (() => void) | undefined;
+  let beforeSettle: (() => CustomMessageEntryDraft[] | undefined) | undefined;
   let lease: MainListener | undefined;
   let listeningTeam: string | undefined;
   const stop = () => {
     const cleanup = close;
-    close = drain = reconcile = undefined;
+    close = drain = reconcile = beforeSettle = undefined;
     lease = listeningTeam = undefined;
     cleanup?.();
   };
@@ -248,6 +249,7 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
       return;
     }
     const dir = mailbox(a.team, a.key);
+    const member = a.key !== 'lead';
     mkdir(dir);
     const listener = mainLead ? locked(mailLock, () => {
       const row = getLead(a.team);
@@ -305,6 +307,10 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
             continue;
           }
           if (state === 'closed') { seen.add(filename); continue; }
+          // An idle member has finished its run and may exit at any moment. Mail entered now would count
+          // as delivered but never be read, so keep it in the inbox: the next run, or the exit record
+          // ('undelivered'), accounts for it. Mail that comes while the member works is entered as before.
+          if (member && ctx.isIdle()) continue;
           if (queued.has(m.id) && settled === undefined) continue;
           const retryAfterAbort = queued.has(m.id) && settled === true;
           // An abort may have cleared the steer queue. Recover the message without starting a
@@ -317,6 +323,23 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
           if (!announced.has(m.id)) { announced.add(m.id); available?.(); }
         }
         settled = undefined;
+      });
+    };
+    // A member about to settle gets the mail that is still waiting as entries of this run and one more
+    // turn to act on it. Progress-only (passive) mail alone does not buy that turn.
+    beforeSettle = () => {
+      if (!member || paused) return;
+      return locked(mailLock, () => {
+        const entered = new Set(ctx.sessionManager.getEntries().flatMap(e => e.type === 'custom_message' && e.customType === 'pi-team-mail'
+          ? [(e.details as { id?: string } | undefined)?.id] : []));
+        const { states, delivered } = history(a.team);
+        const waiting = names(dir).sort().filter(n => n.endsWith('.json') && idPattern.test(n.slice(0, -5)))
+          .map(n => readJson<Message>(join(dir, n)))
+          .filter((m): m is Message => !!m && states.get(m.id)?.event === 'sent' && !delivered.has(m.id) && !entered.has(m.id) && !queued.has(m.id));
+        if (!waiting.some(m => !m.passive)) return;
+        for (const m of waiting) { queued.add(m.id); announced.add(m.id); }
+        available?.();
+        return waiting.map(m => ({ type: 'custom_message' as const, customType: 'pi-team-mail', content: renderMessage(m), display: true, details: m }));
       });
     };
     const safeDrain = () => { try { scan(); } catch (e) { if (ctx.hasUI) ctx.ui.notify(String(e), 'warning'); else console.error(e); } };
@@ -344,6 +367,11 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
   };
   pi.on('turn_end', () => { drain?.(); });
   pi.on('agent_settled', e => { reconcile?.(e.aborted); });
+  pi.on('agent_before_settle', event => {
+    let entries: CustomMessageEntryDraft[] | undefined;
+    try { entries = beforeSettle?.(); } catch (e) { console.error(e); }
+    return entries?.length ? { entries: [...event.entries, ...entries], continue: true } : undefined;
+  });
   pi.on('session_shutdown', stop);
   const handoff = (action: 'check' | 'freeze' | 'release') => {
     const a = getOwner();
