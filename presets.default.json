@@ -300,7 +300,7 @@
             "security-threat-model",
             "security-ownership-map"
           ],
-          "prompt": "Use bash only to inspect (git log, grep, running analysis scripts); do not change files."
+          "prompt": "Use bash only to inspect and verify: reading files and git history, running analysis or audit tools, and reproducing a finding with a harmless proof of concept. Never change the repository under review or its git state (no edits, checkout, commit, stash or install into it). Write only inside a temporary directory you create yourself, and delete it before you finish."
         },
         "qa-tester": {
           "models": [
