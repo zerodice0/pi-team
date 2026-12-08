@@ -144,8 +144,8 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
   enableMail: () => void, sender: () => Address | undefined) {
   const hints = aliasHints(targets);
   const activation = hints
-    ? `Only call when the user expressly asks you to create or manage a Pi team or to delegate work to a named team. Configured team aliases: ${hints}. Use team_delegate for named-team delegation even if the team already exists.`
-    : 'Only call when the user expressly asks you to create or manage a Pi team.';
+    ? `Only call when the user expressly asks you to create or manage a Pi team or to delegate work to a named team, or when a team's lead asks you to close its own team. Configured team aliases: ${hints}. Use team_delegate for named-team delegation even if the team already exists.`
+    : 'Only call when the user expressly asks you to create or manage a Pi team, or when a team\'s lead asks you to close its own team.';
   const toolNames = ['team_start', 'team_status', 'team_send', 'team_delegate', 'team_close'];
   // People tell teams apart by title; the name only becomes the branch and address.
   const title = Type.Optional(Type.String({ description: 'Short title of the work for the panel, board and Herdr, in the user\'s language, about 15-40 characters, e.g. "폴더블 시뮬레이터 동작 검증". Always give one for a new team.' }));
@@ -173,7 +173,7 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           } });
         // Closing removes a worktree and maybe a branch, so the user confirms every call in a dialog.
         pi.registerTool({ name: 'team_close', label: 'Close team',
-          description: 'Close a team the user asked you to close: archive its record and artifacts/, remove its worktree and delete its branch if merged. The user confirms in a dialog. confirmLead closes while the lead still runs, confirmUnmerged removes the worktree of an unmerged branch (the branch stays), keepWorktree archives the team but keeps the worktree and branch for the repository\'s own cleanup. Only when the user expressly asks; never to tidy up on your own.',
+          description: 'Close a team when the user asks, or when that team\'s lead asks you to close its own team (quote the request): archive its record and artifacts/, remove its worktree and delete its branch if merged. The dialog is the user\'s approval. confirmLead closes while the lead still runs, confirmUnmerged removes the worktree of an unmerged branch (the branch stays), keepWorktree archives the team but keeps the worktree and branch for the repository\'s own cleanup. Never close a team to tidy up on your own.',
           parameters: Type.Object({ team: Type.String(), confirmLead: Type.Optional(Type.Boolean()), confirmUnmerged: Type.Optional(Type.Boolean()), keepWorktree: Type.Optional(Type.Boolean()) }),
           async execute(_id, p, _signal, _update, ctx) {
             const target = getTeam(p.team);
@@ -612,7 +612,7 @@ export default async function piTeam(pi: ExtensionAPI) {
       }
       if (targets && verb === 'alias' && args === 'show') return show(ctx, showAliases(targets));
       if (team && verb === 'close') {
-        return show(ctx, `This is the lead pane of ${team.id}; a team is closed from the main session (a pi in the repository without this team): /team close ${team.id} [--confirm-lead] [--confirm-unmerged] [--keep-worktree]. Use --confirm-lead while this lead still runs.`);
+        return show(ctx, `This is the lead pane of ${team.id}; a team is closed from the main session (a pi in the repository without this team): /team close ${team.id} [--confirm-lead] [--confirm-unmerged] [--keep-worktree]. Use --confirm-lead while this lead still runs. You can ask the main session to close it; the user approves in its confirmation dialog.`);
       }
       if (!team && verb === 'close') {
         const [name, ...flags] = args.split(/\s+/).filter(Boolean);

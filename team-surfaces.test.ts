@@ -292,6 +292,17 @@ async function mainPrompt(emit: ReturnType<typeof session>['emit']) {
   return sections['pi-team-main'];
 }
 
+test('the main prompt and close guide let a lead ask the main session to close its own team', async t => {
+  const cwd = checkout('lead-close-request');
+  const { emit } = session(cwd, 'lead-close-request-owner', true, () => ({ presets: structuredClone(sessionPresets), problems: {}, warnings: {}, dropped: {} }));
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  const prompt = await mainPrompt(emit);
+  assert.match(prompt, /not the user's approval[^]*lead's request to close its own team may go to team_close, where the user approves in the confirmation dialog/);
+  assert.match(prompt, /merge-and-close request as one request/);
+  assert.match(closeGuide('some-team'), /you ask the main session to close it and the user approves in its confirmation dialog/);
+});
+
 test('main mode reconciles added and removed roles without restarting', async t => {
   const cwd = checkout('live-roles');
   let presets = structuredClone(sessionPresets);

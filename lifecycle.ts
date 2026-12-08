@@ -192,7 +192,7 @@ export function routingGuide(presets: Presets, preset: string, prefix = '') {
   return lines.length ? `When to use the common roles:\n${lines.join('\n')}` : '';
 }
 // Where and how a team is closed; a lead pane cannot do it, so leads must not tell the user to type it there.
-export const closeGuide = (id: string) => `Closing team ${id} happens in the main session (a pi in the repository that is not this lead), not in this lead pane: the user runs /team close ${id}, or asks the main session to close it. Add --confirm-lead while this lead still runs, --confirm-unmerged when the branch is not merged, or --keep-worktree to archive the team and keep its worktree and branch for the repository's own cleanup.`;
+export const closeGuide = (id: string) => `Closing team ${id} happens in the main session (a pi in the repository that is not this lead), not in this lead pane: the user runs /team close ${id}, or you ask the main session to close it and the user approves in its confirmation dialog. Add --confirm-lead while this lead still runs, --confirm-unmerged when the branch is not merged, or --keep-worktree to archive the team and keep its worktree and branch for the repository's own cleanup.`;
 // The lead prompt is sent with every request, so a long goal is cut to a short one plus the path of a
 // file holding the whole text. The lead also gets the full goal as its first message when the team
 // starts, and compaction keeps it verbatim; the file covers the rest (a resumed lead, a changed goal).
