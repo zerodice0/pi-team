@@ -176,7 +176,8 @@ test('stop escalates to SIGTERM and then SIGKILL for a member that ignores both'
 
 test('a member that records stopped and then hangs while exiting still gets SIGTERM and SIGKILL', async () => {
   const timing = { ...killTiming };
-  Object.assign(killTiming, { termGraceMs: 100, killGraceMs: 300 });
+  // Wide graces: the test must see the stopped record while the process still lives, even when the host is slow.
+  Object.assign(killTiming, { termGraceMs: 3000, killGraceMs: 3000 });
   try {
     const id = team();
     const s = await lead(id);
