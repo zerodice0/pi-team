@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 
 export const assetTypes: Record<string, string> = {
@@ -15,6 +15,52 @@ export type Question = { id: string; title: string; context: string; visuals: Vi
 export type Page = { title: string; intro?: string; language: string; questions: Question[] };
 
 const fail = (description: string): never => { throw new Error(`Decision page: ${description}`); };
+
+// A visual is published to whoever opens the page, so it must be a real media file in the form its
+// extension names, never a link to some other file the model hopes to expose.
+const ascii = (head: Buffer, at: number, text: string) => head.subarray(at, at + text.length).toString('latin1') === text;
+const signatures: Record<string, (head: Buffer) => boolean> = {
+  '.png': h => h.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  '.jpg': h => h.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
+  '.gif': h => ascii(h, 0, 'GIF87a') || ascii(h, 0, 'GIF89a'),
+  '.webp': h => ascii(h, 0, 'RIFF') && ascii(h, 8, 'WEBP'),
+  '.avif': h => ascii(h, 4, 'ftyp') && (ascii(h, 8, 'avif') || ascii(h, 8, 'avis') || h.includes('avif')),
+  '.mp4': h => ['ftyp', 'moov', 'mdat', 'free', 'wide', 'skip'].some(box => ascii(h, 4, box)),
+  '.webm': h => h.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])),
+  '.ogg': h => ascii(h, 0, 'OggS'),
+};
+signatures['.jpeg'] = signatures['.jpg'];
+signatures['.mov'] = signatures['.mp4'];
+signatures['.ogv'] = signatures['.ogg'];
+// Opens the file without following a link and hands over its descriptor, or fails when the file is not
+// a regular file of the type its extension names. The check and the copy both go through here, so they
+// read the file they inspected even if the path is swapped in between.
+function withVisual<T>(source: string, extension: string, use: (fd: number) => T): T {
+  const link = lstatSync(source, { throwIfNoEntry: false });
+  if (link?.isSymbolicLink()) fail(`visual is a symbolic link: ${source}.`);
+  if (!link?.isFile()) fail(`visual is not a regular file: ${source}.`);
+  let fd: number;
+  try { fd = openSync(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); }
+  catch { return fail(`visual cannot be opened as a regular file: ${source}.`); }
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== link!.dev || opened.ino !== link!.ino) fail(`visual is not a regular file: ${source}.`);
+    const head = Buffer.alloc(64);
+    const size = readSync(fd, head, 0, head.length, 0);
+    if (!signatures[extension]?.(head.subarray(0, size))) fail(`visual content does not match its ${extension} type: ${source}.`);
+    return use(fd);
+  } finally { closeSync(fd); }
+}
+const checkVisual = (source: string, extension: string) => withVisual(source, extension, () => undefined);
+export function copyVisual(source: string, target: string) {
+  withVisual(source, extname(source).toLowerCase(), fd => {
+    const out = openSync(target, 'w', 0o600);
+    try {
+      const chunk = Buffer.alloc(1 << 20);
+      for (let at = 0, n = readSync(fd, chunk, 0, chunk.length, at); n > 0; at += n, n = readSync(fd, chunk, 0, chunk.length, at)) writeSync(out, chunk, 0, n);
+    } finally { closeSync(out); }
+  });
+}
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : fail('expected an object.');
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : fail('expected a list.');
 function text(value: unknown, label: string, allowEmpty = false): string {
@@ -60,7 +106,7 @@ export function preparePage(raw: unknown, cwd: string): { page: Page; assets: Ma
       const caption = text(v.caption, 'visual caption');
       const extension = extname(source).toLowerCase();
       if (!Object.hasOwn(assetTypes, extension)) fail(`unsupported image or video: ${source}.`);
-      if (!statSync(source, { throwIfNoEntry: false })?.isFile()) fail(`visual is not a regular file: ${source}.`);
+      checkVisual(source, extension);
       const name = `media-${assets.size + 1}${extension}`;
       assets.set(name, source);
       return { name, caption };

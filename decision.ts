@@ -1,11 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Type } from 'typebox';
-import { checkedAnswers, preparePage, renderDecisionPage, type Answers } from './decision-page.ts';
+import { checkedAnswers, copyVisual, preparePage, renderDecisionPage, type Answers } from './decision-page.ts';
 import { ensureDecisionServer } from './decision-server.ts';
 import { createDecisionSetup, type TailscaleRunner } from './decision-setup.ts';
 import { decisionNamespace, expireDecision, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
@@ -219,7 +219,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
         const transport = config();
         const published = Date.now();
         mkdir(stage);
-        for (const [name, source] of assets) copyFileSync(source, join(stage, name));
+        for (const [name, source] of assets) copyVisual(source, join(stage, name));
         writeFileSync(join(stage, 'index.html'), renderDecisionPage(page, formName(slug)), { mode: 0o600 });
         const pg = { slug, page, owner, published };
         let ready: Pending;

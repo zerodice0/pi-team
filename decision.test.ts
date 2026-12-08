@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders } from 'node:http';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,7 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { decideTool, decisionMessage, registerDecisionSession, type DecisionLink } from './decision.ts';
-import { checkedAnswers, preparePage, renderDecisionPage } from './decision-page.ts';
+import { checkedAnswers, copyVisual, preparePage, renderDecisionPage } from './decision-page.ts';
 import { decisionServer } from './decision-server.ts';
 import { createTailscaleRunner, type TailscaleRunner } from './decision-setup.ts';
 import { mainHerdrState } from './herdr-status.ts';
@@ -34,6 +34,7 @@ const delay = async (ok: () => boolean | Promise<boolean>, timeout = 1500) => {
   while (Date.now() < until) { if (await ok()) return; await sleep(20); }
   assert.fail('Timed out waiting for the expected state');
 };
+const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom'), Buffer.alloc(16)]);
 function temporary(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-decision-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -69,7 +70,7 @@ function raw(port: number, path: string, options: { method?: string; headers?: R
 test('renders numbered cards with their own images and video above the answer, and uses the script-free portal convention', t => {
   const dir = temporary(t);
   writeFileSync(join(dir, 'frame.png'), png);
-  writeFileSync(join(dir, 'video.mp4'), 'sample');
+  writeFileSync(join(dir, 'video.mp4'), mp4);
   const { page, assets } = preparePage(sample([{ path: 'frame.png', caption: '확인 <장면>' }, { path: 'video.mp4', caption: '동영상' }]), dir);
   const slug = makeSlug();
   const html = renderDecisionPage(page, formName(slug));
@@ -104,6 +105,44 @@ test('validates visual files, unique decision IDs and option values, and allowed
   assert.throws(() => checkedAnswers(page, id, Date.now(), { page: id, saved_at: '2020-01-01', answers: { q1: 'A', q2: 'text' } }), /do not belong/);
 });
 
+test('visuals must be regular files of the type their extension names, and are copied without following links', t => {
+  const dir = temporary(t);
+  const secret = join(dir, 'secret.txt');
+  writeFileSync(secret, 'private key material');
+  writeFileSync(join(dir, 'real.png'), png);
+  symlinkSync(secret, join(dir, 'shot.png'));
+  symlinkSync(join(dir, 'real.png'), join(dir, 'alias.png'));
+  writeFileSync(join(dir, 'fake.png'), 'private key material');
+  writeFileSync(join(dir, 'fake.mp4'), 'private key material');
+  mkdirSync(join(dir, 'folder.png'));
+  const visuals = (path: string) => sample([{ path, caption: 'x' }]);
+  assert.throws(() => preparePage(visuals('shot.png'), dir), /symbolic link/);
+  assert.throws(() => preparePage(visuals('alias.png'), dir), /symbolic link/, 'a link to an image is refused too');
+  assert.throws(() => preparePage(visuals('fake.png'), dir), /does not match its \.png/);
+  assert.throws(() => preparePage(visuals('fake.mp4'), dir), /does not match its \.mp4/);
+  assert.throws(() => preparePage(visuals('folder.png'), dir), /regular file/);
+  assert.throws(() => preparePage(visuals(join(dir, 'shot.png')), dir), /symbolic link/, 'absolute paths are checked the same way');
+  // A path outside the working directory stays allowed when it is a real image.
+  const outside = temporary(t);
+  writeFileSync(join(outside, 'far.png'), png);
+  const { assets } = preparePage(visuals(join(outside, 'far.png')), dir);
+  assert.deepEqual([...assets.values()], [join(outside, 'far.png')]);
+  // The copy refuses a path that became a link, or other content, after the check.
+  const stage = join(dir, 'stage');
+  mkdirSync(stage);
+  const { assets: checked } = preparePage(visuals('real.png'), dir);
+  const [[name, source]] = [...checked];
+  copyVisual(source, join(stage, name));
+  assert.deepEqual(readFileSync(join(stage, name)), png);
+  rmSync(source);
+  symlinkSync(secret, source);
+  assert.throws(() => copyVisual(source, join(stage, 'again.png')), /symbolic link/);
+  rmSync(source);
+  writeFileSync(source, 'private key material');
+  assert.throws(() => copyVisual(source, join(stage, 'again.png')), /does not match/);
+  assert.equal(existsSync(join(stage, 'again.png')), false);
+});
+
 test('validates transport configuration and uses only generic example hosts in the feature documentation', () => {
   assert.deepEqual(decisionConfig(undefined), { bind: loopback, port: defaultDecisionPort });
   assert.deepEqual(decisionConfig({ bind: '::1', port: 48899, publicUrl: 'https://decisions.example.com/review/' }), { bind: '::1', port: 48899, publicUrl: 'https://decisions.example.com/review' });
@@ -128,7 +167,7 @@ test('server handles form POST, unknown and finished slugs, size limits, media, 
   const dir = temporary(t);
   const slug = makeSlug();
   writeFileSync(join(dir, 'frame.png'), png);
-  writeFileSync(join(dir, 'sample.mp4'), 'abcdef');
+  writeFileSync(join(dir, 'sample.mp4'), mp4);
   const { page } = preparePage(sample([{ path: 'frame.png', caption: 'Frame' }, { path: 'sample.mp4', caption: 'Video' }, { path: 'frame.png', caption: 'Symlink test' }]), dir);
   const localConfig = { bind: loopback, port: defaultDecisionPort };
   const cfg = { ...localConfig, publicUrl: 'https://decisions.example.com/review' };
