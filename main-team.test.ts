@@ -93,7 +93,10 @@ test('a live PID alone does not prove that another Pi owns this session', () => 
   assert.equal(mainLeadLive(lead, session), false);
   const identity = processIdentity(process.pid);
   if (identity) assert.equal(mainLeadLive({ ...lead, processIdentity: identity }, session), true);
-  assert.equal(mainLeadLive({ ...lead, processIdentity: 'other-start' }, session), false);
+  const other = identity?.startsWith('ps1:') ? 'ps1:Thu Jan 1 00:00:00 1970' : '00000000-0000-0000-0000-000000000000:1';
+  assert.equal(mainLeadLive({ ...lead, processIdentity: other }, session), false);
+  // A fingerprint in a format that cannot be compared, or one that was never read, is no proof of death.
+  assert.equal(mainLeadLive({ ...lead, processIdentity: 'other-start' }, session), true);
   assert.equal(mainLeadLive({ ...lead, processIdentity: identity }, 'another-session'), false);
 });
 

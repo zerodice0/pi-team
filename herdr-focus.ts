@@ -1,8 +1,7 @@
 import { createConnection } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import type { TuiMouseEvent } from '@earendil-works/pi-tui';
-import { getLead, isLive, type Team } from './registry.ts';
-import { processIdentity } from './main-team.ts';
+import { getLead, identityDiffers, isLive, processIdentityAsync, type Team } from './registry.ts';
 
 export function herdrEnvironment(env = process.env, platform = process.platform) {
   const { HERDR_PANE_ID: pane, HERDR_SOCKET_PATH: socketPath, HERDR_WORKSPACE_ID: workspace } = env;
@@ -51,8 +50,10 @@ export async function focusTeamPane(herdr: Herdr, team: Team, own: boolean, canc
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(1450)]);
   try {
     const lead = getLead(team.id);
-    if (!lead || !isLive(lead) || (team.kind === 'main' && lead.sessionId !== team.session) ||
-        (lead.processIdentity && lead.processIdentity !== processIdentity(lead.pid))) return false;
+    if (!lead || !isLive(lead) || (team.kind === 'main' && lead.sessionId !== team.session)) return false;
+    // A lookup that fails does not prove another process holds the PID; the pane match below decides.
+    const liveIdentity = lead.processIdentity ? await processIdentityAsync(lead.pid) : undefined;
+    if (lead.processIdentity && liveIdentity && identityDiffers(lead.processIdentity, liveIdentity)) return false;
     const matches = async (pane_id: string) => {
       const reply = await request<ProcessInfo>(herdr, 'pane.process_info', { pane_id }, signal);
       const info = reply?.process_info;

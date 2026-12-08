@@ -231,42 +231,93 @@ export function pidLive(pid: number) {
   catch (e) { if (errorCode(e) === 'ESRCH') return false; throw e; }
 }
 // A fingerprint of the process that holds `pid`, so a recycled PID is told apart from the original
-// process. Linux uses the boot id and start time, other systems the `lstart` that `ps` prints.
+// process. Linux uses the boot id and start time. Other systems use the `lstart` that `ps` prints, read
+// under a fixed locale and time zone so the same process gives the same text in every environment, and
+// tagged `ps1:` so it is never compared with text written by an older version (which used the caller's
+// locale and time zone).
+const psArgs = (pid: number) => ['-p', String(pid), '-o', 'lstart='];
+const psEnv = () => ({ ...process.env, LC_ALL: 'C', LANG: 'C', TZ: 'UTC' });
+const psIdentity = (out: string) => { const text = out.trim().replace(/\s+/g, ' '); return text ? `ps1:${text}` : undefined; };
+function procfsIdentity(pid: number) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (fields[0] === 'Z') return { zombie: true as const };
+    const start = fields[19];
+    const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    if (start && boot) return { identity: `${boot}:${start}` };
+  } catch { /* Use ps if procfs is unavailable. */ }
+  return undefined;
+}
 export function processIdentity(pid: number) {
   if (process.platform === 'linux') {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (fields[0] === 'Z') return undefined;
-      const start = fields[19];
-      const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-      if (start && boot) return `${boot}:${start}`;
-    } catch { /* Use ps if procfs is unavailable. */ }
+    const found = procfsIdentity(pid);
+    if (found) return 'identity' in found ? found.identity : undefined;
   }
   try {
-    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 150, killSignal: 'SIGKILL',
-    }).trim() || undefined;
+    return psIdentity(execFileSync('ps', psArgs(pid), {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 150, killSignal: 'SIGKILL', env: psEnv(),
+    }));
   } catch { return undefined; }
 }
-// The identity of a live process changes only when its PID is reused, so a short-lived cache keeps
-// hot liveness checks from spawning `ps` again and again.
-const identityCache = new Map<number, { at: number; identity: string | undefined }>();
-function recentIdentity(pid: number) {
+// The same lookup without blocking the event loop.
+export function processIdentityAsync(pid: number): Promise<string | undefined> {
+  if (process.platform === 'linux') {
+    const found = procfsIdentity(pid);
+    if (found) return Promise.resolve('identity' in found ? found.identity : undefined);
+  }
+  return new Promise(done => {
+    try {
+      execFile('ps', psArgs(pid), { encoding: 'utf8', timeout: 2_000, killSignal: 'SIGKILL', env: psEnv() },
+        (error, stdout) => done(error ? undefined : psIdentity(stdout)));
+    } catch { done(undefined); }
+  });
+}
+const identityKind = (identity: string) => /^[0-9a-f-]{36}:\d+$/.test(identity) ? 'procfs' : identity.startsWith('ps1:') ? 'ps' : undefined;
+// True only when both fingerprints are in the same known format and differ. A fingerprint written by an
+// older version or by another kind of lookup cannot be compared, so it is no proof of a different process.
+export function identityDiffers(recorded: string, current: string) {
+  const kind = identityKind(recorded);
+  return !!kind && kind === identityKind(current) && recorded !== current;
+}
+// The identity of a live process changes only when its PID is reused. The first lookup for a PID is
+// made at once (bounded by the `ps` timeout, and only once per PID); later lookups return the cached
+// value and refresh it in the background once it is older than the cache time, so the 1-2 second
+// refresh loops never wait for `ps` again.
+const identityCache = new Map<number, { at: number; identity: string | undefined; refreshing?: Promise<void> }>();
+const identityFresh = (hit: { at: number; identity: string | undefined }) => Date.now() - hit.at < (hit.identity ? 5_000 : 1_000);
+export function recentIdentity(pid: number) {
   const hit = identityCache.get(pid);
-  // A failed lookup (a loaded host can time `ps` out) is retried sooner than a successful one.
-  if (hit && Date.now() - hit.at < (hit.identity ? 5_000 : 1_000)) return hit.identity;
+  if (hit) {
+    if (!identityFresh(hit)) void refreshIdentity(pid);
+    return hit.identity;
+  }
   const identity = processIdentity(pid);
   if (identityCache.size > 256) identityCache.clear();
   identityCache.set(pid, { at: Date.now(), identity });
   return identity;
 }
+// Refresh the cached identity of `pid` in the background. Resolves when the cache holds the new value.
+export function refreshIdentity(pid: number) {
+  let entry = identityCache.get(pid);
+  if (entry?.refreshing) return entry.refreshing;
+  if (!entry) { entry = { at: 0, identity: undefined }; identityCache.set(pid, entry); }
+  const current = entry;
+  current.refreshing = processIdentityAsync(pid).then(identity => {
+    // A failed lookup keeps the last known identity and is retried soon.
+    if (identity) { current.identity = identity; current.at = Date.now(); }
+    else current.at = Date.now() - (current.identity ? 4_000 : 0);
+    current.refreshing = undefined;
+  });
+  return current.refreshing;
+}
 // True only when the process that recorded `identity` is certainly gone although its PID is in use again.
-// An unreadable identity (zombie, `ps` failure) is not proof, so it counts as still the same process.
+// An unreadable or incomparable identity (zombie, `ps` failure, older format) is not proof, so it counts as
+// still the same process.
 function pidReused(pid: number, identity: string | undefined) {
   if (!identity) return false;
   const current = recentIdentity(pid);
-  return !!current && current !== identity;
+  return !!current && identityDiffers(identity, current);
 }
 export class RegistryLockBusy extends Error {}
 const lockDelay = new Int32Array(new SharedArrayBuffer(4));
@@ -287,9 +338,17 @@ function parseLockOwner(text: string | undefined): { pid: number; identity?: str
       ? { pid, identity: typeof identity === 'string' ? identity : undefined } : undefined;
   } catch { return undefined; }
 }
-function lockOwnerGone(text: string | undefined) {
+// Critical sections are short, so a lock held by a live PID is only checked for PID reuse (which can
+// cost a `ps` call) once it has been held for a while. A dead PID is judged at once.
+const lockReuseCheckAfterMs = 2_000;
+function lockOwnerGone(text: string | undefined, path: string) {
   const owner = parseLockOwner(text);
-  return !!owner && (!pidLive(owner.pid) || pidReused(owner.pid, owner.identity));
+  if (!owner) return false;
+  if (!pidLive(owner.pid)) return true;
+  if (!owner.identity) return false;
+  let age = 0;
+  try { age = Date.now() - statSync(path).mtimeMs; } catch { return false; }
+  return age >= lockReuseCheckAfterMs && pidReused(owner.pid, owner.identity);
 }
 // Remove a lock whose holder is certainly dead. Only one process at a time may judge a lock (the
 // `.reclaim` guard), and the verdict is checked again under that guard. A live holder never deletes
@@ -297,7 +356,7 @@ function lockOwnerGone(text: string | undefined) {
 // is the very one that was judged stale.
 function reclaimStaleLock(path: string) {
   const seen = readText(path);
-  if (!lockOwnerGone(seen)) return false;
+  if (!lockOwnerGone(seen, path)) return false;
   const guard = `${path}.reclaim`;
   const mine = `${guard}.${process.pid}.${randomBytes(6).toString('hex')}`;
   writeFileSync(mine, lockOwnerText(), { flag: 'wx', mode: 0o600 });
@@ -307,7 +366,7 @@ function reclaimStaleLock(path: string) {
       catch (e) {
         if (errorCode(e) !== 'EEXIST') throw e;
         // A reclaimer that died before releasing its guard must not block recovery forever.
-        if (tries > 0 || !lockOwnerGone(readText(guard))) return false;
+        if (tries > 0 || !lockOwnerGone(readText(guard), guard)) return false;
         remove(guard);
       }
     }

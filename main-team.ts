@@ -1,8 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { MainQuestion, MainState } from './main-state.ts';
-import { exec, exists, getLead, getTeam, isLive, locked, members, processIdentity, readJson, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeTeam, type Participant, type Team } from './registry.ts';
+import { exists, getLead, getTeam, identityDiffers, isLive, locked, members, processIdentity, readJson, recentIdentity, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeTeam, type Participant, type Team } from './registry.ts';
 
 export function mainTeamId(session: string): string {
   const hex = session.replaceAll('-', '').toLowerCase();
@@ -76,22 +77,28 @@ export function writeMainState(id: string, claim: LeadClaim, mainState?: MainSta
 
 export { processIdentity };
 
+// True unless the lead is certainly not the process that owns `session`. A lookup that cannot decide (`ps`
+// fails or times out, the recorded fingerprint comes from another format) counts as alive, because the
+// callers use a "not live" verdict to take over a session or delete its team.
 export function mainLeadLive(lead: Participant | undefined, session?: string) {
   if (!lead || lead.sessionId !== session || !isLive(lead)) return false;
-  const identity = processIdentity(lead.pid);
-  if (!identity) return false;
-  if (lead.processIdentity) return identity === lead.processIdentity;
+  if (lead.processIdentity) {
+    const current = recentIdentity(lead.pid);
+    return !current || !identityDiffers(lead.processIdentity, current);
+  }
   // Older rows have no process fingerprint. Only trust an explicit session argument on a Pi process
   // that already existed when the row was written (procfs identity itself is not a wall-clock date).
-  try {
-    const launched = Date.parse(exec('ps', ['-p', String(lead.pid), '-o', 'lstart='], process.cwd()));
-    if (!(launched <= (lead.startedAt ?? lead.at))) return false;
-    const argv = process.platform === 'linux' ? readFileSync(`/proc/${lead.pid}/cmdline`, 'utf8').split('\0')
-      : exec('ps', ['-p', String(lead.pid), '-o', 'args='], process.cwd()).split(/\s+/);
-    const isPi = argv.slice(0, 2).some(arg => /^(?:pi|pi\.m?js)$/.test(basename(arg)) || /\/pi-coding-agent\/.*\/cli\.js$/.test(arg));
-    return isPi && argv.some((arg, i) => (arg === '--session-id' && argv[i + 1] === session) ||
-      (!!lead.sessionFile && arg === '--session' && argv[i + 1] === lead.sessionFile));
-  } catch { return false; }
+  const ps = (field: string) => execFileSync('ps', ['-p', String(lead.pid), '-o', `${field}=`],
+    { encoding: 'utf8', timeout: 1_000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C' } }).trim();
+  let launched: number;
+  try { launched = Date.parse(ps('lstart')); } catch { return true; }
+  if (!(launched <= (lead.startedAt ?? lead.at))) return false;
+  let argv: string[];
+  try { argv = process.platform === 'linux' ? readFileSync(`/proc/${lead.pid}/cmdline`, 'utf8').split('\0') : ps('args').split(/\s+/); }
+  catch { return process.platform === 'linux' ? false : true; }
+  const isPi = argv.slice(0, 2).some(arg => /^(?:pi|pi\.m?js)$/.test(basename(arg)) || /\/pi-coding-agent\/.*\/cli\.js$/.test(arg));
+  return isPi && argv.some((arg, i) => (arg === '--session-id' && argv[i + 1] === session) ||
+    (!!lead.sessionFile && arg === '--session' && argv[i + 1] === lead.sessionFile));
 }
 
 export type MainInboxTransfer = { token: string; pid: number; startedAt: number; processIdentity: string };

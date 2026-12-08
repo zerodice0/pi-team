@@ -1,7 +1,7 @@
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -15,7 +15,11 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { RegistryLockBusy, appendLedger, diffStatAsync, diffStat, isLive, ledger, locked, log, processIdentity, takeLedgerWarnings, teamDir } = await import('./registry.ts');
+const { RegistryLockBusy, appendLedger, diffStatAsync, diffStat, identityDiffers, isLive, ledger, locked, log, processIdentity, processIdentityAsync, refreshIdentity, takeLedgerWarnings, teamDir } = await import('./registry.ts');
+
+// A well-formed fingerprint of a different process, in the format this platform records.
+const otherIdentity = () => processIdentity(process.pid)?.startsWith('ps1:') ? 'ps1:Thu Jan 1 00:00:00 1970' : '00000000-0000-0000-0000-000000000000:1';
+const makeOld = (path: string) => utimesSync(path, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
 
 function ledgerPath(team: string) {
   mkdirSync(teamDir(team), { recursive: true });
@@ -81,9 +85,55 @@ test('a lock left by a dead owner is reclaimed, a live owner is respected', asyn
 test('a lock whose PID now belongs to another process is reclaimed', { skip: !processIdentity(process.pid) }, () => {
   const path = join(temp, 'locks', 'reused.lock');
   mkdirSync(join(temp, 'locks'), { recursive: true });
-  writeFileSync(path, JSON.stringify({ pid: process.pid, identity: 'started long ago' }));
+  writeFileSync(path, JSON.stringify({ pid: process.pid, identity: otherIdentity() }));
+  makeOld(path);
   assert.equal(locked(path, () => 'ran', 0), 'ran');
   assert.equal(existsSync(path), false);
+});
+
+test('a freshly taken lock is not checked for PID reuse, an unreadable identity format is never proof', { skip: !processIdentity(process.pid) }, () => {
+  const path = join(temp, 'locks', 'fresh.lock');
+  mkdirSync(join(temp, 'locks'), { recursive: true });
+  writeFileSync(path, JSON.stringify({ pid: process.pid, identity: otherIdentity() }));
+  assert.throws(() => locked(path, () => 'never', 0), RegistryLockBusy, 'a lock held only moments is left alone');
+  makeOld(path);
+  writeFileSync(path, JSON.stringify({ pid: process.pid, identity: 'Mon Jan  5 10:00:00 2026' })); // written by an older version
+  makeOld(path);
+  assert.throws(() => locked(path, () => 'never', 0), RegistryLockBusy, 'an older format cannot be compared, so the owner counts as alive');
+  rmSync(path);
+});
+
+test('the same process has the same identity under any locale and time zone', () => {
+  const saved = { LC_ALL: process.env.LC_ALL, LANG: process.env.LANG, TZ: process.env.TZ };
+  try {
+    const seen = new Set<string | undefined>();
+    for (const env of [{ LC_ALL: 'C', LANG: 'C', TZ: 'UTC' }, { LC_ALL: 'ko_KR.UTF-8', LANG: 'ko_KR.UTF-8', TZ: 'Asia/Seoul' },
+      { LC_ALL: 'de_DE.UTF-8', LANG: 'de_DE.UTF-8', TZ: 'America/New_York' }, { LC_ALL: 'ja_JP.UTF-8', LANG: 'ja_JP.UTF-8', TZ: 'Pacific/Auckland' }]) {
+      Object.assign(process.env, env);
+      seen.add(processIdentity(process.pid));
+    }
+    assert.equal(seen.size, 1);
+    assert.ok([...seen][0]);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
+});
+
+test('the asynchronous identity lookup agrees with the synchronous one and refreshes the cache', async () => {
+  assert.equal(await processIdentityAsync(process.pid), processIdentity(process.pid));
+  assert.equal(await processIdentityAsync(await deadPid()), undefined);
+  await refreshIdentity(process.pid);
+  assert.equal(isLive({ key: 'lead', pid: process.pid, state: 'idle', processIdentity: processIdentity(process.pid) }), true);
+});
+
+test('fingerprints in different or unknown formats are never judged different', () => {
+  const own = processIdentity(process.pid);
+  assert.ok(own);
+  assert.equal(identityDiffers(own, own), false);
+  assert.equal(identityDiffers(own, otherIdentity()), true);
+  assert.equal(identityDiffers('Mon Jan  5 10:00:00 2026', own), false);
+  assert.equal(identityDiffers('another start time', 'ps1:Thu Jan 1 00:00:00 1970'), false);
+  assert.equal(identityDiffers('ps1:Thu Jan 1 00:00:00 1970', '00000000-0000-0000-0000-000000000000:1'), false);
 });
 
 test('a stale reclaim guard does not block recovery', async () => {
@@ -123,8 +173,9 @@ test('a lead whose PID was reused by another process is not live, members keep t
   const lead = { key: 'lead', pid: process.pid, state: 'idle' as const };
   assert.equal(isLive(lead), true);
   assert.equal(isLive({ ...lead, processIdentity: processIdentity(process.pid) }), true);
-  assert.equal(isLive({ ...lead, processIdentity: 'another start time' }), false);
-  assert.equal(isLive({ key: 'task-1', pid: process.pid, state: 'working', processIdentity: 'another start time' }), true);
+  assert.equal(isLive({ ...lead, processIdentity: otherIdentity() }), false);
+  assert.equal(isLive({ ...lead, processIdentity: 'another start time' }), true, 'an unknown format is no proof of reuse');
+  assert.equal(isLive({ key: 'task-1', pid: process.pid, state: 'working', processIdentity: otherIdentity() }), true);
 });
 
 test('the async diff summary matches the synchronous one', async () => {
