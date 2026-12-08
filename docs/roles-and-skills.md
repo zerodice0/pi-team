@@ -99,16 +99,18 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 - git은 셸 없이 인수 배열로 호출하며 `--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`을 쓰므로 `git status` 같은 인덱스 갱신이 일어나지 않습니다. 저장소 설정에 있는 `core.fsmonitor`, 외부 diff, pager, hook은 실행하지 않고, `log.showSignature=false`와 `GIT_NO_LAZY_FETCH=1`을 지정하므로 서명 검증(`gpg.program`)이 돌지 않으며 partial clone에서 빠진 객체를 원격에서 받아 오지도 않습니다. 범위 검사(`repo_scan`의 `range`)는 diff 접두사를 `a/`, `b/`로 고정해 사용자의 `diff.noprefix` 같은 설정에 영향을 받지 않습니다.
 - `-`로 시작하는 리비전은 거부하고, 경로는 저장소 안으로 제한합니다. `.git` 안과 저장소 밖을 가리키는 심볼릭 링크는 읽지 않습니다.
 - `repo_audit`은 lock 파일을 임시 폴더에 복사해서 실행하며(`npm audit --package-lock-only --ignore-scripts`, `cargo audit --file`), 저장소의 lock 파일을 건드리지 않습니다.
-- 출력은 도구마다 60000바이트로 제한하고 잘렸다는 표시를 붙입니다. 하위 프로세스는 제한 시간이 지나면 프로세스 그룹째 종료합니다.
+- 출력은 도구마다 60000바이트(`--max-bytes`, 최대 400000)로 제한합니다. 한도를 넘는 `repo_diff`·`repo_log`·`repo_search`는 실패하지 않고 한도까지 온전한 줄만 보여 준 뒤, 잘렸다는 표시와 함께 전체 크기(또는 읽기 한도 `max-bytes`의 2배+4096바이트를 넘었다는 사실)와 범위를 줄이는 방법(`path`, `statOnly`, `context`, `max` 등)을 알립니다. 전체 출력이 필요한 내부 호출(파일 목록 등)이 한도를 넘으면 바이트 한도를 적은 오류로 끝납니다. 하위 프로세스는 제한 시간이 지나면 프로세스 그룹째 종료합니다.
+- partial clone에서 빠진 blob은 `repo_scan`이 "unreadable"로 따로 세고 경고 줄을 출력하므로, `findings: 0`이 "문제 없음"으로 읽히지 않습니다(크기를 알 수 없는 blob을 "큰 파일"로 세지도 않습니다).
+- `GIT_NO_LAZY_FETCH`는 git 2.45부터 있습니다(2.45.0 릴리스 노트의 `git --no-lazy-fetch` 항목). 더 오래된 git에서는 partial clone 저장소의 리비전을 읽는 명령(`rev`, `range`, `log`, `diff` 등 리비전을 해석하는 모든 명령)을 원격에서 객체를 받아 올 수 있다는 이유로 거부하고 오류에 이유를 적습니다. 작업 트리를 읽는 명령은 영향이 없습니다.
 
 ### 운영 명령
 
-`/team ops <명령>`은 사람이 입력하는 명령이고, 팀장과 메인 세션에는 같은 기능의 `team_ops` 도구가 있습니다. 모두 모델 비용 없이 로컬 프로그램이 계산합니다. `stats`와 `hosts`는 읽기만 하지만, `test`는 읽기 전용이 아닙니다. 대상 저장소(현재 디렉터리가 pi-team 저장소이면 그곳, 아니면 `repo` 인수)의 테스트 코드를 실제로 실행하므로 신뢰하는 저장소에서만 사용합니다. 격리되는 것은 HOME과 Pi 에이전트 디렉터리이며, 코드 실행 자체는 막지 않습니다.
+`/team ops <명령>`은 사람이 입력하는 명령이고, 팀장과 메인 세션에는 같은 기능의 `team_ops` 도구가 있습니다. 모두 모델 비용 없이 로컬 프로그램이 계산합니다. `stats`와 `hosts`는 읽기만 하지만, `test`는 읽기 전용이 아닙니다. 대상 저장소(현재 디렉터리가 pi-team 저장소이면 그곳, 아니면 `repo` 인수)의 테스트 코드를 실제로 실행하므로 신뢰하는 저장소에서만 사용합니다. 격리되는 것은 HOME과 Pi 에이전트 디렉터리이며, 코드 실행 자체는 막지 않습니다. 모델이 `team_ops` 도구로 `test`를 호출하면 실행할 저장소와 옵션을 보여 주고 사용자에게 확인(`ctx.ui.confirm`)을 받으며, 대화형 화면이 없으면 거부합니다. 사용자가 직접 입력하는 `/team ops test`는 확인 없이 실행합니다.
 
 | 명령 | 하는 일 |
 |---|---|
 | `stats [--since YYYY-MM-DD] [--role <역할>] [--json]` | `~/.pi/agent/teams/stats`의 기록을 읽어 팀 수, 역할별 위임 수, 중단 비율, 소요 시간(재개한 실행은 따로), 비용과 토큰, 품질 기록 분포를 보여 줍니다. 읽기만 합니다. 형식은 [실행 기록과 회고](stats-and-retro.md)를 따릅니다. |
-| `hosts [호스트...] [--no-local] [--json]` | 이 컴퓨터와 지정한 SSH 호스트(생략하면 `main.json`의 `retroHosts`)에서 pi 버전, 설치된 pi-team 커밋(`~/.pi/agent/git/github.com/zerodice0/pi-team`), `settings.json`의 pi-team 패키지 출처를 읽어 표로 비교합니다. 호스트 이름은 `retroHosts`와 같은 규칙으로 검사하고, 원격에서 실행하는 명령은 고정된 문자열이며 `sh -c`로 감싸 fish 로그인 셸에서도 동작합니다. 원격은 아무것도 바꾸지 않습니다. |
+| `hosts [호스트...] [--no-local] [--json]` | 이 컴퓨터와 지정한 SSH 호스트(생략하면 `main.json`의 `retroHosts`)에서 pi 버전, 설치된 pi-team 커밋(`~/.pi/agent/git/github.com/zerodice0/pi-team`), `settings.json`의 pi-team 패키지 출처를 읽어 표로 비교합니다. 호스트 이름은 `retroHosts`와 같은 규칙으로 검사하고, 원격에서 실행하는 명령은 고정된 문자열이며 `sh -c`로 감싸 fish 로그인 셸에서도 동작합니다. 설치 폴더가 없고 `settings.json`이 pi-team을 로컬 경로 패키지로 가리키면(상대 경로는 에이전트 폴더 기준, `~/` 지원, 공백이 든 경로는 찾지 못함) "not installed" 대신 `(local path)` 표시와 함께 그 경로의 최근 커밋과 변경 파일 수를 읽습니다. 원격은 아무것도 바꾸지 않습니다. |
 | `test [--suite node\|rpc\|all] [--file <이름>] [--name <패턴>] [--case <사례>]` | README의 테스트 절차를 한 번에 실행합니다. 임시 HOME과 `PI_CODING_AGENT_DIR`, `test-preload.ts`, Herdr 환경 변수 제거, 끝난 뒤 임시 폴더 삭제를 하고 통과·실패 수와 실패한 테스트 위치를 요약합니다. `--suite rpc`는 `tests/handoff-rpc.py`를 실행하며, 비용이 드는 `tests/handoff-cache.py`는 포함하지 않습니다. 제한 시간은 40분입니다. |
 
 `test`는 한 번에 하나만, 사용자가 요청했을 때 실행합니다. `package.json`에 `npm test`가 있다면 터미널에서 Node 테스트만 돌릴 때는 그것으로 충분합니다. `/team ops test`는 세션 안에서 같은 격리 절차를 실행하고, 필요하면 RPC 테스트를 더해 요약까지 받고 싶을 때 씁니다.
