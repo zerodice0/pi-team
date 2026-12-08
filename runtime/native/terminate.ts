@@ -12,6 +12,8 @@ export const killTiming = {
   killGraceMs: 5_000,
   /** How long past `timeoutMs` of work the owner lets a run live before it ends it. */
   overdueGraceMs: 2 * 60_000,
+  /** The most one open team_wait takes off a run's worked time: its 120 s maximum and a margin. A member stuck inside a wait must still reach its limit. */
+  waitCapMs: 150_000,
 };
 
 /** `same`: the recorded process holds the pid. `gone`: it does not exist any more. `unknown`: not provable either way. */
@@ -28,7 +30,7 @@ export async function checkProcess(pid: number | undefined, identity: string | u
 
 /** Time the run has worked: wall time since it started minus the time its member spent waiting for mail. */
 export function workedMs(spec: Pick<RunSpec, 'createdAt'>, status: Pick<RunStatus, 'startedAt' | 'waitedMs' | 'waitingSince'>, now: number) {
-  const waiting = (status.waitingSince ?? []).reduce((sum, since) => sum + Math.max(0, now - since), 0);
+  const waiting = (status.waitingSince ?? []).reduce((sum, since) => sum + Math.min(killTiming.waitCapMs, Math.max(0, now - since)), 0);
   return now - (status.startedAt ?? spec.createdAt) - (status.waitedMs ?? 0) - waiting;
 }
 /** True once a run with a time limit has outlived it by the owner's grace. Runs without a limit are never overdue. */

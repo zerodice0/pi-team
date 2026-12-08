@@ -1,6 +1,6 @@
 // A stand-in for `pi --mode json` in tests: reports to the run folder like the member extension would,
 // without a model. The brief decides what it does: "SLEEP <ms>" waits, "FAIL" ends failed,
-// "HANG_AFTER_STOP" records `stopped` on a stop command and then stays alive, "IGNORE_STOP" never reads control files, "IGNORE_TERM" survives SIGTERM (it leaves term-received.txt behind).
+// "WAITING" reports an open team_wait from its start on, "HANG_AFTER_STOP" records `stopped` on a stop command and then stays alive, "IGNORE_STOP" never reads control files, "IGNORE_TERM" survives SIGTERM (it leaves term-received.txt behind).
 import { readFileSync, writeFileSync, readdirSync, renameSync } from 'node:fs';
 import { processIdentity } from '../../../registry.ts';
 import { join } from 'node:path';
@@ -19,7 +19,7 @@ process.on('SIGTERM', () => {
   writeFileSync(join(dir, 'term-received.txt'), String(Date.now()));
   if (!brief.includes('IGNORE_TERM')) process.exit(143);
 });
-status({ state: 'running', startedAt, sessionFile: join(dir, 'session.jsonl') });
+status({ state: 'running', startedAt, sessionFile: join(dir, 'session.jsonl'), ...(brief.includes('WAITING') ? { waitingSince: [startedAt] } : {}) });
 writeFileSync(join(dir, 'args.json'), JSON.stringify({ argv: process.argv.slice(2), env: { PI_TEAM_ID: process.env.PI_TEAM_ID, PI_SUBAGENT_CHILD: process.env.PI_SUBAGENT_CHILD, PI_TEAM_ROLE: process.env.PI_TEAM_ROLE, HERDR_PANE_ID: process.env.HERDR_PANE_ID, PI_TEAM_MAIN_KEY: process.env.PI_TEAM_MAIN_KEY } }));
 const sleep = Number(/SLEEP (\d+)/.exec(brief)?.[1] ?? 0);
 const end = (state, text) => { writeFileSync(join(dir, 'result.md'), text); status({ state, startedAt, endedAt: Date.now(), sessionFile: join(dir, 'session.jsonl') }); process.exit(0); };

@@ -392,8 +392,23 @@ test('the member records its waits, and the owner counts only work toward the li
   assert.equal(overdue(spec, status, end + 5 * 60_000), false, 'time spent waiting for mail is not work');
   assert.equal(overdue(spec, status, end + 20 * 60_000 + killTiming.overdueGraceMs), true);
   assert.equal(overdue({ createdAt: 0 }, status, end + 100 * 3_600_000), false, 'a run without a limit is never overdue');
-  assert.equal(workedMs(spec, { startedAt: 0, waitingSince: [0] }, 40 * 60_000), 0, 'an open wait is not work either');
+  assert.equal(workedMs(spec, { startedAt: 0, waitingSince: [0] }, 60_000), 0, 'an open wait is not work either');
+  assert.equal(workedMs(spec, { startedAt: 0, waitingSince: [0] }, 40 * 60_000), 40 * 60_000 - killTiming.waitCapMs, 'but one open wait takes off no more than team_wait can last');
   await m.s.emit('session_shutdown');
+});
+
+test('a member stuck inside team_wait is still ended once the capped wait time is used up', async () => {
+  const timing = { ...killTiming };
+  Object.assign(killTiming, { overdueGraceMs: 100, killGraceMs: 300, waitCapMs: 500 });
+  try {
+    const id = team();
+    const s = await lead(id);
+    const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 WAITING IGNORE_STOP IGNORE_TERM', timeoutMinutes: 0.02 }));
+    const pid = readStatus(id, runId)!.pid!;
+    await until(() => readStatus(id, runId)?.state === 'timed_out', 30_000);
+    assert.equal(pidLive(pid), false);
+    await s.emit('session_shutdown');
+  } finally { Object.assign(killTiming, timing); }
 });
 
 test('the owner session ends a run that outlives its limit, and leaves one without a limit alone', async () => {
