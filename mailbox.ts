@@ -1,7 +1,7 @@
 import type { CustomMessageEntryDraft, ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { randomBytes } from 'node:crypto';
-import { watch } from 'node:fs';
+import { statSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { agentMailNotice, fenceAgentText } from './fence.ts';
 import { mainInboxTransfer, mainInboxTransferPath, mainLeadLive, processIdentity, type MainInboxTransfer } from './main-team.ts';
@@ -102,8 +102,13 @@ function adoptUnrecorded(owner: Address) {
 }
 /** Records every unrecorded mail file in the team's inboxes. The caller holds the mail lock. Closing a team uses it so such mail is archived with a ledger entry. */
 export function adoptUnrecordedMail(team: string) {
-  for (const key of names(join(teamDir(team), 'inbox'))) adoptUnrecorded({ team, key });
+  const inbox = join(teamDir(team), 'inbox');
+  // Only the folders of receivers: the inbox also holds files such as listener records or a stray .DS_Store.
+  for (const key of names(inbox)) {
+    if ((key === 'lead' || addressPattern.test(key)) && isDirectory(join(inbox, key))) adoptUnrecorded({ team, key });
+  }
 }
+const isDirectory = (path: string) => { try { return statSync(path).isDirectory(); } catch { return false; } };
 const MAIN_WINDOW_MS = 24 * 60 * 60_000;
 export function teamMailCount(events: readonly Pick<LedgerEntry, 'event' | 'at'>[], main: boolean, now: number) {
   return events.filter(e => e.event === 'sent' && (!main || e.at > now - MAIN_WINDOW_MS)).length;

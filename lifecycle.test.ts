@@ -107,6 +107,8 @@ test('closing a team records mail whose sender died before its ledger entry as u
   const unrecorded = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
   const inbox = join(teamDir('close-mail'), 'inbox', 'coder-1');
   mkdirSync(inbox, { recursive: true });
+  writeFileSync(join(teamDir('close-mail'), 'inbox', '.DS_Store'), 'not a receiver');
+  mkdirSync(join(teamDir('close-mail'), 'inbox', 'Not A Key'), { recursive: true });
   const message = (id: string) => ({ v: 1, id, team: 'close-mail', from: 'lead@close-mail', to: 'coder-1@close-mail', body: `body ${id}`, hops: 0, sentAt: Date.now() });
   for (const id of [recorded, unrecorded]) writeJson(join(inbox, `${id}.json`), message(id));
   // Only the first has a ledger entry: the sender of the second died between the two writes.
