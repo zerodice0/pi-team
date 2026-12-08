@@ -15,7 +15,7 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { getTeam, root, teamDir, writeJson } = await import('./registry.ts');
+const { getTeam, processIdentity, root, teamDir, writeJson } = await import('./registry.ts');
 const { closeTeam, start } = await import('./lifecycle.ts');
 
 const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
@@ -120,6 +120,20 @@ test('closing a team records mail whose sender died before its ledger entry as u
     assert.deepEqual(events.filter(e => e.id === id).map(e => e.event), ['sent', 'undelivered'], id);
   }
   assert.equal(events.find(e => e.id === unrecorded && e.event === 'sent').body, `body ${unrecorded}`);
+});
+
+test('a run whose pid now belongs to another process does not block closing the team', () => {
+  const repo = repository('ghost-run');
+  start(repo, { preset: 'claude', name: 'ghost-run', goal: 'goal' });
+  const run = join(teamDir('ghost-run'), 'runs', 'r-abcdefgh-000001');
+  mkdirSync(run, { recursive: true });
+  const record = (identity?: string) => writeJson(join(run, 'status.json'), { v: 1, state: 'running', pid: process.pid, at: Date.now(), ...(identity ? { identity } : {}) });
+  record();
+  assert.throws(() => closeTeam('ghost-run', false, false), /still live/);
+  const real = processIdentity(process.pid)!;
+  assert.ok(real);
+  record(real.replace(/.$/, c => c === '0' ? '1' : '0'));
+  assert.match(closeTeam('ghost-run', false, false), /Closed ghost-run/);
 });
 
 test('a team whose worktree removal fails is restored, and a live member blocks closing', t => {

@@ -7,7 +7,7 @@ import { imageDisabled, readPresets, repositorySkillAssignments, unknownPreset, 
 import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
 import { reportQualityGuide } from './quality.ts';
-import { appendLedger, pidLive, readJson, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, names, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
+import { appendLedger, processAlive, readJson, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, names, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
 import { adoptUnrecordedMail } from './mailbox.ts';
 import { LEGACY_MEMBER_CACHE_ENV, MEMBER_CACHE_ENV } from './runtime/index.ts';
 
@@ -562,8 +562,8 @@ export function closePlan(id: string, keepWorktree = false) {
 function liveNativeRuns(id: string) {
   const runs = join(teamDir(id), 'runs');
   return names(runs).some(run => {
-    const status = readJson<{ state?: string; pid?: number }>(join(runs, run, 'status.json'));
-    return (status?.state === 'starting' || status?.state === 'running') && !!status.pid && pidLive(status.pid);
+    const status = readJson<{ state?: string; pid?: number; identity?: string }>(join(runs, run, 'status.json'));
+    return (status?.state === 'starting' || status?.state === 'running') && !!status.pid && processAlive(status.pid, status.identity);
   });
 }
 export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boolean, keepWorktree = false) {

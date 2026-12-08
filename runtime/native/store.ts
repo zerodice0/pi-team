@@ -3,7 +3,7 @@
 // second session on the same team only rereads files. Nothing here keeps run history in memory.
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { identityDiffers, locked, mkdir, names, pidLive, readJson, recentIdentity, root, teamDir, teams, writeJson } from '../../registry.ts';
+import { locked, mkdir, names, processAlive, readJson, root, teamDir, teams, writeJson } from '../../registry.ts';
 
 export type RunState = 'starting' | 'running' | 'done' | 'failed' | 'paused' | 'timed_out' | 'stopped' | 'lost';
 export const finalStates: ReadonlySet<RunState> = new Set(['done', 'failed', 'paused', 'timed_out', 'stopped', 'lost']);
@@ -67,7 +67,7 @@ export const runIds = (team: string) => names(runsDir(team)).filter(isRunId).sor
 export function currentStatus(team: string, runId: string, now = Date.now()): RunStatus | undefined {
   const status = readStatus(team, runId);
   if (!status || finalStates.has(status.state)) return status;
-  if (status.pid && alive(status.pid, status.identity)) return status;
+  if (status.pid && processAlive(status.pid, status.identity)) return status;
   if (status.state === 'starting' && now - status.at < 30_000 && !status.pid) return status;
   // The process may have written its final record between the two reads.
   const again = readStatus(team, runId);
@@ -75,13 +75,6 @@ export function currentStatus(team: string, runId: string, now = Date.now()): Ru
   const lost: RunStatus = { ...status, state: 'lost', at: now, endedAt: now, error: status.error ?? 'The member process ended without a final record.' };
   try { writeStatus(team, runId, lost); } catch { /* a reader without write access still reports it */ }
   return lost;
-}
-export function alive(pid: number, identity?: string) {
-  if (!pidLive(pid)) return false;
-  if (!identity) return true;
-  // Cached: a stale or unknown identity counts as the same process, never as proof of reuse.
-  const current = recentIdentity(pid);
-  return !current || !identityDiffers(identity, current);
 }
 export const isLiveState = (state: RunState | undefined) => state === 'starting' || state === 'running';
 

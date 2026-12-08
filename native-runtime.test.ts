@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { spawn } from 'node:child_process';
 import { pidLive, processIdentity, teamDir, writeJson, writeTeam } from './registry.ts';
 import { loadNativeRuntime } from './runtime/index.ts';
+import { openRuns } from './runtime/runs-view.ts';
 import { resultNotice } from './fence.ts';
 import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
@@ -359,6 +360,20 @@ test('no signal goes to a pid that cannot be shown to be the run\'s process', as
     assert.equal(pidLive(pid), true);
     assert.equal(readStatus(id, unknown)?.state, 'running');
   } finally { bystander.kill('SIGKILL'); }
+});
+
+test('the board does not show a run whose pid was reused by another process as live', () => {
+  const id = team();
+  const runId = 'r-abcdefgh-000003';
+  mkdirSync(join(teamDir(id), 'runs', runId, 'control'), { recursive: true });
+  writeJson(runFile(id, runId, 'spec.json'), { v: 1, runId, team: id, role: 'coder', preset: 'example', label: 'x', cwd: '/', ownerSession: 'x', background: true, createdAt: 0 });
+  const real = processIdentity(process.pid)!;
+  assert.ok(real);
+  const record = (identity: string) => writeJson(runFile(id, runId, 'status.json'), { v: 1, state: 'running', pid: process.pid, identity, at: Date.now() });
+  record(real);
+  assert.equal(openRuns(id)[0].live, true);
+  record(real.replace(/.$/, c => c === '0' ? '1' : '0'));
+  assert.deepEqual(openRuns(id).map(r => [r.state, r.live]), [['lost', false]]);
 });
 
 test('a tool with no output is shown in member_status but never sent to the lead', async () => {

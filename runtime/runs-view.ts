@@ -2,7 +2,7 @@
 // drawing them never loads the backend. Delivered runs are skipped after one small read: a long team
 // keeps many of them and they add nothing to the view.
 import { join } from 'node:path';
-import { names, pidLive, readJson, teamDir } from '../registry.ts';
+import { names, processAlive, readJson, teamDir } from '../registry.ts';
 import { RUN_ID_PATTERN } from './config.ts';
 
 export interface RunView {
@@ -16,7 +16,7 @@ export interface RunView {
   quiet?: { tool: string; since: number };
 }
 type Spec = { role?: string; label?: string; createdAt?: number };
-type Status = { state?: string; pid?: number; at?: number; startedAt?: number; step?: string; attention?: { tool: string; since: number } };
+type Status = { state?: string; pid?: number; identity?: string; at?: number; startedAt?: number; step?: string; attention?: { tool: string; since: number } };
 const LIVE = new Set(['starting', 'running']);
 const STARTING_GRACE_MS = 30_000;
 
@@ -32,7 +32,7 @@ export function openRuns(team: string, now = Date.now()): RunView[] {
       const spec = readJson<Spec>(join(dir, runId, 'spec.json'));
       const status = readJson<Status>(join(dir, runId, 'status.json'));
       if (!spec?.role || !status?.state) continue;
-      const alive = status.pid ? pidLive(status.pid) : status.state === 'starting' && now - (status.at ?? 0) < STARTING_GRACE_MS;
+      const alive = status.pid ? processAlive(status.pid, status.identity) : status.state === 'starting' && now - (status.at ?? 0) < STARTING_GRACE_MS;
       const live = LIVE.has(status.state) && alive;
       rows.push({ runId, role: spec.role, label: spec.label ?? '', state: LIVE.has(status.state) && !alive ? 'lost' : status.state, live,
         startedAt: status.startedAt ?? spec.createdAt, ...(live && status.step ? { step: status.step } : {}),
