@@ -5,7 +5,7 @@ import { dirname, basename, isAbsolute, join, relative, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { imageDisabled, readPresets, repositorySkillAssignments, unknownPreset, type Presets } from './presets.ts';
 import { leadSkillArgs } from './skills.ts';
-import { retroReport, writeRetro } from './stats.ts';
+import { retroReport, writeRetro } from './stats-report.ts';
 import { reportQualityGuide } from './quality.ts';
 import { appendLedger, processAlive, readJson, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, names, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
 import { adoptUnrecordedMail } from './mailbox.ts';

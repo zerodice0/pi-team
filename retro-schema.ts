@@ -2,7 +2,7 @@ import { Type, type TSchema } from 'typebox';
 import { Check, Clean } from 'typebox/value';
 import { retroLimits, retroSchemaVersion, type RetroExport } from './retro-export.ts';
 import { skillSearchMethods } from './skill-hits.ts';
-import { briefHeadings, reportHeadings } from './stats.ts';
+import { briefHeadings, reportHeadings } from './brief-report.ts';
 
 const number = Type.Number({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });

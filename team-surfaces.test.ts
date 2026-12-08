@@ -35,7 +35,8 @@ const { registerTeamReport } = await import('./index.ts');
 // Members start as a stand-in for pi that reports to its run folder and exits.
 process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, join(dirname(new URL(import.meta.url).pathname), 'runtime/native/fixtures/fake-pi.mjs')]);
 const { closeGuide, closeTeam, leadPrompt } = await import('./lifecycle.ts');
-const { loadStats, retroAsk, retroDraft, retroReport, statsDir, trackRun } = await import('./stats.ts');
+const { loadStats, statsDir, trackRun } = await import('./stats.ts');
+const { retroAsk, retroDraft, retroReport } = await import('./stats-report.ts');
 const { board, status, widget } = await import('./board.ts');
 const { teamLines, teamPanel } = await import('./panel.ts');
 const { readOverrides, setOverride, teamRoutes } = await import('./overrides.ts');

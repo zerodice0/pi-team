@@ -1,5 +1,6 @@
 import { commandStart, shellStatements, shellWords } from './shell.ts';
 import { memberResultPath, RUN_FOLDER } from './runtime/index.ts';
+import type { RunStat } from './stats.ts';
 
 const gitCoordination = new Set(['commit', 'add', 'merge', 'rebase', 'cherry-pick', 'push', 'tag', 'stash', 'worktree']);
 const gitValueOptions = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
@@ -275,3 +276,46 @@ export function classifyLeadBash(input: string, durationMs?: number): LeadBash |
   if ([...buckets].every(b => b === 'ham' || b === 'git' || b === 'reports' || b === 'team')) return 'mixed';
   return buckets.has('work') || buckets.has('build') || buckets.has('test') || focused ? 'mixed-work' : 'mixed-activity';
 }
+
+const workTools = new Set(['bash', 'read', 'edit', 'write', 'grep', 'find', 'ls']);
+export type WorkBash = 'acceptance' | 'build' | 'test' | 'mixed-work' | 'mixed-activity';
+export const workBash = (kind: LeadBash | undefined): kind is WorkBash => kind === 'acceptance' || kind === 'build' || kind === 'test' || kind === 'mixed-work' || kind === 'mixed-activity';
+export const leadActivity = (tool: 'read' | 'bash', args: unknown, durationMs?: number): LeadBash | undefined => {
+  const a = args as { path?: string; command?: string } | undefined;
+  if (tool === 'bash') return classifyLeadBash(String(a?.command ?? ''), durationMs);
+  if (typeof a?.path === 'string') {
+    if (memberReportPath(a.path)) return 'reports';
+    if (leadTeamPath(a.path)) return 'team';
+    if (/(?:^|\/)SKILL\.md$/.test(a.path)) return 'skill';
+  }
+};
+export const leadCheckMayRunLong = (tool: string, args: unknown) => tool === 'bash' &&
+  leadActivity('bash', args) === 'acceptance' && leadActivity('bash', args, Infinity) !== 'acceptance';
+export const leadTool = (tool: string): tool is 'read' | 'bash' => tool === 'read' || tool === 'bash';
+// Watching still uses the lead's context, so it counts for the live warning. The retrospective
+// subtracts it separately so repeated polling does not look like work done in place of a member.
+export const directWork = (tool: string, args: unknown, durationMs?: number) => {
+  if (!workTools.has(tool)) return false;
+  const activity = leadTool(tool) ? leadActivity(tool, args, durationMs) : undefined;
+  return activity === undefined || ['watch', 'build', 'test', 'mixed-work'].includes(activity);
+};
+type WorkCounts = Pick<RunStat, 'tools' | 'coordinationBash' | 'coordination' | 'watchBash' | 'leadBash'>;
+const directCalls = (r: WorkCounts) => Object.entries(r.tools ?? {}).flatMap(([tool, count]): [string, number][] => {
+  const coordination = (tool === 'bash' ? (r.coordinationBash ?? 0) + (r.watchBash ?? 0) + (r.leadBash?.acceptance ?? 0) +
+    (r.leadBash?.['mixed-work'] ?? 0) + (r.leadBash?.['mixed-activity'] ?? 0) : 0) + (leadTool(tool)
+    ? Object.values(r.coordination ?? {}).reduce((n, byTool) => n + (byTool[tool] ?? 0), 0) : 0);
+  const direct = count - coordination;
+  return workTools.has(tool) && direct > 0 ? [[tool, direct]] : [];
+});
+export const directCount = (r: WorkCounts) => directCalls(r).reduce((n, [, c]) => n + c, 0);
+export const directList = (r: WorkCounts) => directCalls(r).sort((a, b) => b[1] - a[1]).map(([t, c]) => `${t} ${c}`).join(', ');
+export const coordinationList = (r: WorkCounts) => {
+  const labels: [Coordination, string][] = [['reports', 'member report reads'], ['ham', 'HAM'], ['git', 'Git'], ['team', 'team records'], ['mixed', 'mixed']];
+  const parts = labels.flatMap(([kind, label]) => {
+    const counts = r.coordination?.[kind];
+    const total = (counts?.read ?? 0) + (counts?.bash ?? 0);
+    return total ? [`${label} ${total}`] : [];
+  });
+  if (r.coordinationBash) parts.push(`legacy HAM/Git ${r.coordinationBash}`);
+  return parts.join(', ');
+};

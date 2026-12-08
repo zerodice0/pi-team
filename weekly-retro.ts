@@ -2,7 +2,8 @@ import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { namePattern, readJson, root, type Team } from './registry.ts';
 import { skillHitLines, skillHitSummary } from './skill-hits.ts';
-import { loadStats, memberRunSignals, type RunStat } from './stats.ts';
+import { loadStats, type RunStat } from './stats.ts';
+import { memberRunSignals } from './stats-report.ts';
 
 const localDate = (date: Date) => [String(date.getFullYear()).padStart(4, '0'), date.getMonth() + 1, date.getDate()]
   .map(part => String(part).padStart(2, '0')).join('-');

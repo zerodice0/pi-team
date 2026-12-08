@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { minComparableUses, skillHitLines, skillHitSummary, skillHits, skillSearchFrom, type SkillSearchRecord } from './skill-hits.ts';
-import { retroReport, type RunStat } from './stats.ts';
+import { retroReport } from './stats-report.ts';
+import type { RunStat } from './stats.ts';
 
 const run = (key: string, role: string, extra: Partial<RunStat> = {}): RunStat => ({
   v: 1, team: 'hits', preset: 'mix', repo: 'fixture', role, key, sessionId: key, startedAt: 1000, endedAt: 2000,

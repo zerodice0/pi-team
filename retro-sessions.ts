@@ -2,7 +2,9 @@ import { createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { readJson, type Participant, type Snapshot, type Team } from './registry.ts';
-import { briefCheck, reportCheck, sessionRunMeasurement, type RunStat } from './stats.ts';
+import { briefCheck, reportCheck } from './brief-report.ts';
+import { sessionRunMeasurement } from './stats-import.ts';
+import type { RunStat } from './stats.ts';
 import type { Role } from './presets.ts';
 import { isRevivalNotice } from './step.ts';
 

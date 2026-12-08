@@ -39,7 +39,10 @@ import { retroOptions, retroUsage, weeklyRetro } from './weekly-retro.ts';
 import { opsUsage, registerTeamOps, runOps } from './repo-tools/ops.ts';
 import { retroExport } from './retro-export.ts';
 import { mergeRetros, readRetroHosts, remoteRetroWindow, saveRetroJson } from './retro-hosts.ts';
-import { backfillStats, directWork, leadCheckMayRunLong, loadStats, recordMemberQuality, retroAsk, retroDraft, retroReport, roleSkills, statsReport, trackRun, writeRetro } from './stats.ts';
+import { loadStats, recordMemberQuality, trackRun } from './stats.ts';
+import { directWork, leadCheckMayRunLong } from './lead-bash.ts';
+import { retroAsk, retroDraft, retroReport, roleSkills, statsReport, writeRetro } from './stats-report.ts';
+import { backfillStats } from './stats-import.ts';
 import { qualityInput } from './quality.ts';
 import { clipText, errorCode, getLead, getTeam, git, hostPreset, isLive, members, requireWorktree, root, scopedTeams, teamDir, teams, teamTitle, text, writeJson, type Team } from './registry.ts';
 
