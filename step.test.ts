@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { displayedTask, isRevivalNotice, maskSecrets, resumedTaskLabel, revivalFollowUp, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
+import { displayedTask, isRevivalNotice, maskSecrets, summarizeStep, taskLabel } from './step.ts';
 
 const masks: [string, string][] = [
   ['flutter run --dart-define=API_KEY=short-secret', 'flutter run --dart-define=API_KEY=***'],
@@ -88,27 +88,15 @@ assert.equal(summarizeStep('mcp_search', { token: 'xyz', query: 'Cover thumbnail
 assert.equal(summarizeStep('mcp_login', { token: 'xyz' }), 'mcp_login ***');
 assert.equal(summarizeStep('custom', null), 'custom');
 
-assert.equal(sessionTaskLabel('pi-team.claude-task.team-panel: 커버 여백 패치', 'Task: Another brief'), '커버 여백 패치');
 assert.equal(taskLabel(undefined, 'Task: ## Goal\n\n- Fix API_TOKEN=privatevalue now.\nSecond line.'), 'Fix API_TOKEN=*** now.');
-assert.equal(sessionTaskLabel('pi-team.claude-task.team-panel: ## Goal Fix the new panel carefully...', 'Task: ## Goal\nFix the new panel carefully, including scope.'), undefined);
-assert.equal(sessionTaskLabel('pi-team.claude-task.team-panel: Rotate 0123456789abcdef01...', 'Unrelated brief.'), 'Rotate');
 assert.equal(taskLabel('Fix API_TOKEN=privatevalue first', 'Backup brief'), 'Fix API_TOKEN=*** first');
 assert.equal(taskLabel(undefined, '# Goal\n\n## Scope'), undefined);
 assert.equal([...taskLabel(undefined, '한'.repeat(150))!].length, 80);
 const notice = 'You are reviving a previous subagent conversation.';
 const followUp = '  Keep this indentation.\nFollow-up:\nSecond section.\n';
 const header = `${notice}\n\nOriginal run: fixture\nOriginal agent: pi-team.claude-task\nOriginal session file: /tmp/original.jsonl\n\nUse the stored session context as background. Answer the orchestrator's follow-up below. Do not assume the original child session is still running.\n\nFollow-up:\n`;
-assert.equal(revivalFollowUp(`Task: ${header}${followUp}`), followUp);
-assert.equal(revivalFollowUp(`${header.replace('Original session file: /tmp/original.jsonl\n', '').replaceAll('\n', '\r\n')}${followUp}`), followUp);
-assert.equal(revivalFollowUp(`Task: ${notice}\n\nFollow-up:\nnot the transport wrapper`), undefined);
 assert.equal(isRevivalNotice(`${notice} Original run: fixture Original agent: task`), true);
 assert.equal(isRevivalNotice(`${notice}\nThis is an ordinary task, not a revival wrapper.`), false);
 assert.equal(taskLabel(undefined, `Task: ${header}${followUp}`), undefined);
 assert.equal(displayedTask(notice, 'task'), 'task');
-assert.equal(resumedTaskLabel('task', 'Previous row task', 'pi-team.claude-task: Original label', 'Original brief'), 'Previous row task');
-assert.equal(resumedTaskLabel('task', notice, 'pi-team.claude-task: Original label', 'Original brief'), 'Original label');
-assert.equal(resumedTaskLabel('task', undefined, undefined, '## Goal\nOriginal brief'), 'Original brief');
-assert.equal(resumedTaskLabel('task', notice, undefined, '', `pi-team.claude-task: ${notice}`), 'task');
-assert.equal(resumedTaskLabel('task', undefined, undefined, '', 'pi-team.claude-task: Keep this indentation.', followUp), 'task');
-assert.equal(resumedTaskLabel('task', undefined, undefined, '', 'pi-team.claude-task: Original label', followUp), 'Original label');
 console.log(`Passed ${masks.length} masking cases and all step/label assertions.`);

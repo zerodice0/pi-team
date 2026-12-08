@@ -69,27 +69,7 @@ export const isRevivalNotice = (text?: string) => {
   return body === revivalNotice || (body.startsWith(revivalNotice) && /^\s+Original run: /u.test(body.slice(revivalNotice.length)));
 };
 
-export function revivalFollowUp(prompt: string) {
-  // Match the transport header only. Even a later "Follow-up:" line belongs to the lead's text.
-  const header = /^You are reviving a previous subagent conversation\.\r?\n\r?\nOriginal run: [^\r\n]+\r?\nOriginal agent: [^\r\n]+\r?\n(?:Original session file: [^\r\n]+\r?\n)?\r?\nUse the stored session context as background\. Answer the orchestrator's follow-up below\. Do not assume the original child session is still running\.\r?\n\r?\nFollow-up:\r?\n/u;
-  const body = prompt.replace(/^\s*(?:Task:[ \t]*)?/u, '');
-  const match = header.exec(body);
-  return match ? body.slice(match[0].length) : undefined;
-}
-
 export const displayedTask = (task: string | undefined, role: string) => isRevivalNotice(task) ? role : task;
-
-export function sessionTaskLabel(sessionName: string | undefined, brief: string): string | undefined {
-  const label = /^pi-team\.[^\s:]+:\s*(.+)$/su.exec(sessionName ?? '')?.[1]?.trim();
-  const excerpt = label?.replace(/(?:\.{3}|…)$/u, '');
-  // pi-subagents also uses the flattened brief as the session-name suffix when no label was given.
-  if (label && excerpt && !revivalNotice.startsWith(excerpt) && !isRevivalNotice(label) && !flat(childTaskText(brief)).startsWith(excerpt)) {
-    // The upstream session name may already be clipped. Drop its unfinished final word first.
-    const safeLabel = excerpt === label ? label : excerpt.replace(/\S+$/u, '').trimEnd();
-    if (safeLabel) return limit(maskSecrets(safeLabel), 80) || undefined;
-  }
-  return undefined;
-}
 
 export function taskLabel(explicitLabel: string | undefined, brief: string): string | undefined {
   if (explicitLabel?.trim() && !isRevivalNotice(explicitLabel)) return limit(maskSecrets(explicitLabel), 80);
@@ -100,13 +80,6 @@ export function taskLabel(explicitLabel: string | undefined, brief: string): str
     return limit(maskSecrets(text.replace(/^(?:[-*+>]|\d+[.)])\s+/u, '')), 80) || undefined;
   }
   return undefined;
-}
-
-export function resumedTaskLabel(role: string, previousTask?: string, oldSessionName?: string, oldBrief = '', currentSessionName?: string, followUp?: string) {
-  if (previousTask?.trim() && !isRevivalNotice(previousTask)) return previousTask;
-  return sessionTaskLabel(oldSessionName, oldBrief) ??
-    taskLabel(undefined, oldBrief) ??
-    (followUp !== undefined ? sessionTaskLabel(currentSessionName, followUp) : undefined) ?? role;
 }
 
 export function pathPreview(path: string, worktree?: string): string {
