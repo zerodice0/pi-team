@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { visibleWidth, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import type { MainState } from './main-state.ts';
 import { after, test, type TestContext } from 'node:test';
@@ -202,7 +203,8 @@ function session(cwd: string, key: string, installMain = true,
   const blocked: unknown[] = [];
   const agents = new Map<string, { tools: string[]; excludeTools: string[]; systemPrompt: string; skills: string[] }>();
   const notices: [string, string][] = [];
-  const tools = new Map<string, { name: string; execute(id: string, args: object): Promise<{ content: { text: string }[] }> }>();
+  const sent: { customType: string; content: string }[] = [];
+  const tools = new Map<string, { name: string; execute(id: string, args: object, signal?: AbortSignal, update?: unknown, ctx?: ExtensionContext): Promise<{ content: { text: string }[] }> }>();
   let active: string[] = [];
   let idle = true;
   let registerHandlers = installMain;
@@ -230,6 +232,7 @@ function session(cwd: string, key: string, installMain = true,
     setActiveTools: (names: string[]) => { active = names; },
     getThinkingLevel: () => 'off',
     appendEntry() {},
+    sendMessage(message: { customType: string; content: string }) { sent.push(message); },
   };
   const ctx = {
     cwd, hasUI: false, isIdle: () => idle,
@@ -247,7 +250,7 @@ function session(cwd: string, key: string, installMain = true,
   };
   const team = () => getTeam(mainTeamId(key))!;
   return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, agents, notices, state: () => team().mainState,
-    setIdle: (value: boolean) => { idle = value; }, active: () => active };
+    setIdle: (value: boolean) => { idle = value; }, active: () => active, sent };
 }
 
 async function mainPrompt(emit: ReturnType<typeof session>['emit']) {
@@ -1500,3 +1503,37 @@ test('Herdr panel title drags and card drags do not focus; a card click does', a
   await until(() => focused().length === 1);
   assert.deepEqual(focused(), ['w2:p1']);
 });
+
+test('main mode on the native runtime delegates with member_run and registers nothing with pi-subagents', async t => {
+  const cwd = checkout('native-main');
+  process.env.PI_TEAM_RUNTIME = 'native';
+  process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, fileURLToPath(new URL('./runtime/native/fixtures/fake-pi.mjs', import.meta.url))]);
+  t.after(() => { delete process.env.PI_TEAM_RUNTIME; delete process.env.PI_TEAM_PI_COMMAND; });
+  const key = 'native-main-owner';
+  const s = session(cwd, key);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  const prompt = await mainPrompt(s.emit);
+  assert.match(prompt, /lead these roles through member_run/);
+  assert.match(prompt, /^- scout\b/m);
+  assert.doesNotMatch(prompt, /pi-team\.scout/);
+  assert.equal(s.agents.size, 0);
+  for (const name of ['member_run', 'member_resume', 'member_steer', 'member_stop', 'member_status', 'member_wait']) assert.ok(s.active().includes(name), name);
+  const ctx = { ...s.ctx, isProjectTrusted: () => false } as ExtensionContext;
+  await assert.rejects(s.tools.get('member_run')!.execute('c', { role: 'nobody', task: 'x' }, undefined, undefined, ctx), /Role nobody is not available in preset test/);
+  const started = await s.tools.get('member_run')!.execute('c', { role: 'scout', task: 'SLEEP 50 look' }, undefined, undefined, ctx);
+  const runId = /run (r-[0-9a-z]+-[0-9a-f]+)/.exec(started.content[0].text)![1];
+  const dir = join(teamDir(mainTeamId(key)), 'runs', runId);
+  await waitFor(() => existsSync(join(dir, 'args.json')));
+  const { argv, env } = JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8'));
+  assert.equal(env.PI_TEAM_MAIN_KEY, key);
+  assert.equal(argv.filter((a: string) => a.endsWith('/models.ts')).length, 1);
+  await waitFor(() => s.sent.some(m => m.customType === 'pi-team-run-result'));
+  assert.match(s.sent.find(m => m.customType === 'pi-team-run-result')!.content, /echo: SLEEP 50 look/);
+  assert.equal(s.main.handoffNoRun(), false); // the result is queued but not in the session yet
+});
+async function waitFor(check: () => boolean, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!check()) { if (Date.now() > end) throw new Error('timed out'); await setTimeout(20); }
+}
+

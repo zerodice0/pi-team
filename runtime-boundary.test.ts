@@ -42,7 +42,7 @@ test('plain sessions never load the native backend: it is reached only through d
   }
   for (const file of sources(root)) {
     const rel = relative(root, file);
-    assert.ok(!/from '\.\/native-lead\.ts'/.test(read(rel)), `${rel} imports native-lead.ts statically`);
+    assert.ok(!/^(?:import|export)\s+(?!type\b)[^;]*?from\s+'\.\/native-lead\.ts'/m.test(read(rel)), `${rel} imports native-lead.ts statically`);
   }
 });
 

@@ -51,7 +51,7 @@ const definition = { model: 'team/example.coder', systemPrompt: 'You are a coder
 async function lead(id: string, max?: number) {
   const native = await loadNativeRuntime();
   const s = fakeSession();
-  const delivery = native.runDelivery(s.pi, { team: id, isOwner: () => true, ownerSession: () => 'lead-session' });
+  const delivery = native.runDelivery(s.pi, { team: () => id, isOwner: () => true, ownerSession: () => 'lead-session' });
   native.registerMemberTools(s.pi, {
     team: () => id, delivery,
     prepare: role => ({ team: id, role, preset: 'example', cwd: process.cwd(), definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),

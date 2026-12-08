@@ -13,7 +13,7 @@ pi-team이 구성원을 실행하고, 제어하고, 상태를 읽는 부분입�
 
 ## 자체 백엔드(native, 시험 중)
 
-`main.json`에 `"runtime": "native"`를 두거나 `PI_TEAM_RUNTIME=native`를 주면 worktree 팀장이 pi-subagents 대신 이 백엔드를 씁니다. 기본값은 아직 pi-subagents입니다. 설계와 단계 계획은 `docs/DESIGN-member-runtime.md`에 있습니다.
+`main.json`에 `"runtime": "native"`를 두거나 `PI_TEAM_RUNTIME=native`를 주면 worktree 팀장과 메인 모드가 pi-subagents 대신 이 백엔드를 씁니다. 기본값은 아직 pi-subagents입니다. 설계와 단계 계획은 `docs/DESIGN-member-runtime.md`에 있습니다.
 
 구성원 하나는 분리된 `pi --mode json` 프로세스 하나입니다. 상주 서버, 소켓, 포트는 없습니다. brief는 stdin으로 넘기고, stdout과 stderr는 run 폴더의 파일로 바로 씁니다. 구성원은 응답을 마치면 스스로 끝납니다.
 
@@ -27,7 +27,7 @@ pi-team이 구성원을 실행하고, 제어하고, 상태를 읽는 부분입�
 | `native/delivery.ts` | 팀장 쪽: 끝난 run의 결과와 주의 알림을 한 번씩 전달하고, 압축으로 사라진 미응답 결과를 한 줄씩 다시 알립니다. |
 | `native/tools.ts` | `member_run`, `member_resume`, `member_steer`, `member_stop`, `member_status`, `member_wait` |
 
-평범한 세션은 이 백엔드를 싣지 않습니다. 팀장은 `loadNativeRuntime()`(동적 import)로, 구성원은 `PI_TEAM_RUN_DIR`이 있을 때만 싣습니다.
+평범한 세션은 이 백엔드를 싣지 않습니다. worktree 팀장은 시작할 때, 메인 모드는 처음 켤 때 `native-lead.ts`를 동적 import합니다. 구성원은 `PI_TEAM_RUN_DIR`이 있을 때만 구성원 쪽 코드를 싣습니다(팀 구성원은 `child.ts`, 메인 모드 구성원은 `models.ts`에서).
 
 ## 시험
 

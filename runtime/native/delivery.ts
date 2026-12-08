@@ -28,7 +28,8 @@ export function attentionMessage(spec: Pick<RunSpec, 'runId' | 'role'>, attentio
 }
 
 export interface Owner {
-  team: string;
+  /** The team whose runs this session delivers; undefined while it leads none (main mode off). */
+  team(): string | undefined;
   /** True while this session is the team's registered lead (or main session); only it delivers. */
   isOwner(): boolean;
   /** The session the team's registration names now; a result queued to another session is sent again. */
@@ -40,6 +41,7 @@ type Entry = { type: string; id?: string; customType?: string; details?: unknown
 export function runDelivery(pi: ExtensionAPI, owner: Owner) {
   let ctxRef: ExtensionContext | undefined;
   let watcher: ReturnType<typeof watch> | undefined;
+  let watched: string | undefined;
   let poll: NodeJS.Timeout | undefined;
   const waiters = new Set<Waiter>();
   // Foreground runs this session is waiting on: their tool call returns the result, so no message is sent.
@@ -52,27 +54,30 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
     writeJson(runFile(spec.team, spec.runId, 'delivery.json'), { v: 1, at: Date.now(), ...old, ...change }, false);
   };
   const watching = () => !!poll;
-  const startWatching = () => {
+  const startWatching = (team: string) => {
+    if (watched !== team) stopWatching();
     if (watching() || !ctxRef) return;
-    mkdir(runsDir(owner.team));
-    try { watcher = watch(runsDir(owner.team), { persistent: false, recursive: true }, () => scan()); watcher.on('error', () => watcher?.close()); }
+    watched = team;
+    mkdir(runsDir(team));
+    try { watcher = watch(runsDir(team), { persistent: false, recursive: true }, () => scan()); watcher.on('error', () => watcher?.close()); }
     catch { /* the poll still finds every change */ }
     poll = setInterval(() => scan(), POLL_MS); poll.unref();
   };
-  const stopWatching = () => { watcher?.close(); watcher = undefined; clearInterval(poll); poll = undefined; };
+  const stopWatching = () => { watcher?.close(); watcher = undefined; clearInterval(poll); poll = undefined; watched = undefined; };
 
   /** Delivers what is due and reports whether anything still needs watching. */
   const scan = () => {
-    if (!ctxRef) return;
+    const team = owner.team();
+    if (!ctxRef || !team) { stopWatching(); return; }
     const mine = owner.isOwner();
     const inSession = entered();
     let pending = false;
-    for (const runId of runIds(owner.team)) {
+    for (const runId of runIds(team)) {
       // Most runs of a long team are long delivered; read one small file for them.
-      const delivery = readDelivery(owner.team, runId);
+      const delivery = readDelivery(team, runId);
       if (delivery?.state === 'delivered' || delivery?.state === 'inline') continue;
-      const spec = readSpec(owner.team, runId);
-      const status = spec && currentStatus(owner.team, runId);
+      const spec = readSpec(team, runId);
+      const status = spec && currentStatus(team, runId);
       if (!spec || !status) continue;
       if (isLiveState(status.state)) {
         pending = true;
@@ -93,7 +98,7 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
       // Queued to a session that no longer leads the team, or not queued yet.
       if (delivery?.state === 'queued' && delivery.sessionId === owner.ownerSession()) { pending = true; continue; }
       if (!mine) { pending = true; continue; }
-      const text = readText(runFile(owner.team, runId, 'result.md')) ?? '';
+      const text = readText(runFile(team, runId, 'result.md')) ?? '';
       pi.sendMessage({ customType: RESULT_TYPE, content: resultMessage(spec, status, text), display: true, details: { runId, state: status.state, role: spec.role } },
         { deliverAs: 'followUp', triggerTurn: true });
       writeDelivery(spec, { state: 'queued', sessionId: sessionId() });
@@ -101,14 +106,15 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
     }
     for (const waiter of waiters) {
       const done = waiter.runIds
-        ? [...waiter.runIds].every(id => !isLiveState(currentStatus(owner.team, id)?.state))
-        : !runIds(owner.team).some(id => isLiveState(currentStatus(owner.team, id)?.state));
+        ? [...waiter.runIds].every(id => !isLiveState(currentStatus(team, id)?.state))
+        : !runIds(team).some(id => isLiveState(currentStatus(team, id)?.state));
       if (done) { waiters.delete(waiter); waiter.resolve(); }
     }
-    if (pending || waiters.size) startWatching(); else stopWatching();
+    if (pending || waiters.size) startWatching(team); else stopWatching();
   };
 
-  pi.on('session_start', (_e, ctx) => { ctxRef = ctx; if (exists(runsDir(owner.team))) scan(); });
+  const start = (ctx: ExtensionContext) => { ctxRef = ctx; const team = owner.team(); if (team && exists(runsDir(team))) scan(); };
+  pi.on('session_start', (_e, ctx) => start(ctx));
   pi.on('session_shutdown', () => { stopWatching(); for (const w of waiters) w.resolve(); waiters.clear(); ctxRef = undefined; });
   pi.on('turn_end', () => { if (watching()) scan(); });
   // A result compacted away before the lead answered after it is named again, one line each, without a new turn.
@@ -122,7 +128,8 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
       const answered = branch.slice(i + 1).some(x => x.type === 'message' && x.message?.role === 'assistant');
       if (answered) return;
       const d = e.details as { runId?: string; role?: string; state?: string } | undefined;
-      if (d?.runId) lines.push(`- ${d.role ?? 'member'} ${d.runId} (${d.state ?? 'ended'}): ${runFile(owner.team, d.runId, 'result.md')}`);
+      const team = owner.team();
+      if (d?.runId && team) lines.push(`- ${d.role ?? 'member'} ${d.runId} (${d.state ?? 'ended'}): ${runFile(team, d.runId, 'result.md')}`);
     });
     if (lines.length) pi.sendMessage({ customType: REANNOUNCE_TYPE, content: `Results compacted before you acted on them:\n${lines.join('\n')}`, display: true },
       { deliverAs: 'steer', triggerTurn: false });
@@ -131,6 +138,8 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
   return {
     /** Called after a launch so the watcher runs even when nothing else is pending. */
     kick() { scan(); },
+    /** For a backend loaded after session_start (main mode): adopt the running session. */
+    start,
     /** Resolves when the given runs (or every live run of the team) end, or after `ms`. */
     wait(ids: string[] | undefined, ms: number, signal?: AbortSignal) {
       return new Promise<'ended' | 'timeout' | 'cancelled'>(resolve => {
@@ -151,10 +160,11 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
     inline(spec: RunSpec) { foreground.delete(spec.runId); writeDelivery(spec, { state: 'inline', sessionId: sessionId() }); },
     blockers() {
       let activeRuns = 0, undeliveredResults = 0;
-      for (const runId of runIds(owner.team)) {
-        const d = readDelivery(owner.team, runId)?.state;
+      const team = owner.team();
+      for (const runId of team ? runIds(team) : []) {
+        const d = readDelivery(team!, runId)?.state;
         if (d === 'delivered' || d === 'inline') continue;
-        const status = currentStatus(owner.team, runId);
+        const status = currentStatus(team!, runId);
         if (isLiveState(status?.state)) activeRuns++;
         else if (status && finalStates.has(status.state)) undeliveredResults++;
       }

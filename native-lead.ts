@@ -1,10 +1,11 @@
 // A worktree team's lead on the native member runtime: turns the team's preset roles into launch
 // requests and attaches the member_* tools and result delivery. index.ts imports this file only when
-// the host uses the native runtime and the session is a lead, so other sessions never load it.
+// the host uses the native runtime and the session is a lead, and main.ts only when main mode turns on,
+// so other sessions never load it.
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { dirname } from 'node:path';
 import { memberCacheRetention } from './lifecycle.ts';
-import { childEntry, imageDisabled, repositorySkillAssignments, roleAgent, type Presets } from './presets.ts';
+import { childEntry, imageDisabled, modelsEntry, repositorySkillAssignments, roleAgent, type Presets } from './presets.ts';
 import { getLead, type Team } from './registry.ts';
 import { repoSkills, repoSkillsForRole, roleSkillCatalog } from './skills.ts';
 import { loadNativeRuntime, MEMBER_CACHE_ENV, type MemberDefinition } from './runtime/index.ts';
@@ -26,7 +27,7 @@ export function memberDefinition(team: Team, presets: Presets, role: string, ext
   const names = [...new Set([...def.skills, ...extraSkills])];
   return {
     model: def.model, systemPrompt: def.systemPrompt, tools: def.tools, excludeTools: def.excludeTools,
-    extensions: [entry, ...def.subagentOnlyExtensions],
+    extensions: [...new Set([entry, ...def.subagentOnlyExtensions])],
     skillDirs: [...new Set(names.flatMap(name => byName.get(name) ?? []))],
   };
 }
@@ -34,7 +35,7 @@ export function memberDefinition(team: Team, presets: Presets, role: string, ext
 export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Presets, owner: { row(): { pid: number; startedAt?: number } | undefined }) {
   const { registerMemberTools, runDelivery } = await loadNativeRuntime();
   const delivery = runDelivery(pi, {
-    team: team.id,
+    team: () => team.id,
     isOwner() {
       const claim = owner.row(), registered = getLead(team.id);
       return !!claim && registered?.pid === claim.pid && registered?.startedAt === claim.startedAt;
@@ -57,3 +58,42 @@ export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Pr
   });
   return delivery;
 }
+
+export interface MainSide {
+  /** The main team while main mode is on. */
+  team(): string | undefined;
+  /** True while this session still owns that team's registration. */
+  owns(): boolean;
+  /** The preset, its roles and the environment members of this main session need; throws when main mode is off. */
+  roles(ctx: ExtensionContext): { preset: string; presets: Presets; available: Set<string>; env: Record<string, string> };
+  cwd: string;
+}
+/** Main mode on the native runtime: the same member_* tools, for the main session's own team. */
+export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
+  const { registerMemberTools, runDelivery } = await loadNativeRuntime();
+  const delivery = runDelivery(pi, { team: side.team, isOwner: side.owns, ownerSession: () => { const id = side.team(); return id ? getLead(id)?.sessionId : undefined; } });
+  registerMemberTools(pi, {
+    team() {
+      const id = side.team();
+      if (!id) throw new Error('member_* tools work only in main mode (/team main <preset>).');
+      return id;
+    },
+    delivery,
+    prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]) {
+      const id = side.team();
+      const { preset, presets, available, env } = side.roles(ctx);
+      if (!id) throw new Error('member_* tools work only in main mode (/team main <preset>).');
+      if (!available.has(role)) throw new Error(`Role ${role} is not available in preset ${preset}. Use one of: ${[...available].join(', ')}.`);
+      const retention = memberCacheRetention();
+      return {
+        team: id, role, preset, cwd: ctx.cwd,
+        definition: memberDefinition({ preset, worktree: side.cwd } as Team, presets, role, extraSkills, 'main', modelsEntry),
+        env: { ...env, PI_CACHE_RETENTION: retention, [MEMBER_CACHE_ENV]: retention },
+        projectTrusted: ctx.isProjectTrusted(),
+        roleMax: presets[preset]?.[role]?.max,
+      };
+    },
+  });
+  return delivery;
+}
+
