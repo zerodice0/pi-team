@@ -245,38 +245,6 @@ pub fn summarize(records: &[Value], since: Option<f64>, only: Option<&str>) -> S
     s
 }
 
-/// A lead record of a main team that an earlier version imported (the TypeScript `legacyMainLead`). Such a
-/// record counts as a lead session of its own, so it is left out unless a worktree team of that name exists.
-/// The team id is checked against the session id for the usual hex session ids; a custom session id is
-/// hashed to make the id, so only the shape of the team id is compared there.
-fn legacy_main_lead(r: &Value, teams: Option<&std::path::Path>) -> bool {
-    let text = |key: &str| r.get(key).and_then(Value::as_str);
-    let (Some(team), Some(session)) = (text("team"), text("sessionId")) else { return false };
-    if text("role") != Some("orchestrator") || text("key") != Some("lead") {
-        return false;
-    }
-    if team.is_empty() || team.len() > 32 || !team.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
-        return false;
-    }
-    let hex = session.replace('-', "").to_lowercase();
-    let from_session = hex.len() >= 18 && hex.bytes().all(|b| b.is_ascii_hexdigit());
-    let parts: Vec<&str> = team.split('-').collect();
-    let shaped = parts.len() == 3
-        && parts[0] == "m"
-        && parts[1].len() == 12
-        && parts[2].len() == 6
-        && parts[1..].iter().all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()));
-    if from_session && team != format!("m-{}-{}", &hex[..12], &hex[hex.len() - 6..]) || !from_session && !shaped {
-        return false;
-    }
-    let Some(teams) = teams else { return true };
-    let kind = |dir: PathBuf| std::fs::read_to_string(dir.join("team.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    match kind(teams.join(team)).or_else(|| kind(teams.join("archive").join(team))) {
-        None => true,
-        Some(t) => t.get("kind").and_then(Value::as_str) == Some("main"),
-    }
-}
-
 pub fn load(dir: &std::path::Path) -> Result<(Vec<Value>, usize), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let mut records = Vec::new();
@@ -287,11 +255,7 @@ pub fn load(dir: &std::path::Path) -> Result<(Vec<Value>, usize), String> {
             continue;
         }
         match std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-            Some(v) if v.get("v").and_then(Value::as_u64) == Some(1) => {
-                if !legacy_main_lead(&v, dir.parent()) {
-                    records.push(v)
-                }
-            }
+            Some(v) if v.get("v").and_then(Value::as_u64) == Some(1) => records.push(v),
             _ => unreadable += 1,
         }
     }
@@ -497,23 +461,10 @@ mod tests {
     }
 
     #[test]
-    fn leaves_out_the_old_main_lead_and_the_runtime_line_without_members() {
+    fn leaves_out_the_runtime_line_without_members() {
         let teams = tempfile::tempdir().unwrap();
-        let session = "01a2b3c4-5d6e-7f80-9a0b-c1d2e3f40516";
-        let team = "m-01a2b3c45d6e-f40516";
-        let lead = |team: &str, session: &str| json!({"v":1,"team":team,"role":"orchestrator","key":"lead","sessionId":session});
-        let old = lead(team, session);
-        assert!(legacy_main_lead(&old, Some(teams.path())), "no registry record");
-        assert!(!legacy_main_lead(&lead("other", session), Some(teams.path())), "not the main team of that session");
-        assert!(!legacy_main_lead(&json!({"v":1,"team":team,"role":"task","key":"lead","sessionId":session}), None));
-        std::fs::create_dir(teams.path().join(team)).unwrap();
-        std::fs::write(teams.path().join(team).join("team.json"), r#"{"kind":"worktree"}"#).unwrap();
-        assert!(!legacy_main_lead(&old, Some(teams.path())), "a worktree team of that name exists");
-        std::fs::write(teams.path().join(team).join("team.json"), r#"{"kind":"main"}"#).unwrap();
-        assert!(legacy_main_lead(&old, Some(teams.path())));
         let stats = teams.path().join("stats");
         std::fs::create_dir(&stats).unwrap();
-        std::fs::write(stats.join("a.json"), old.to_string()).unwrap();
         std::fs::write(stats.join("b.json"), rec("task", "done", false, 0, 1, 0.0).to_string()).unwrap();
         assert_eq!(load(&stats).unwrap().0.len(), 1);
         let none = run(&["--dir".into(), stats.to_string_lossy().into(), "--role".into(), "orchestrator".into()]).unwrap();

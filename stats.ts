@@ -6,9 +6,8 @@ import { leadActivity, leadCheckMayRunLong, workBash, type Coordination, type Wo
 import { briefCheck, reportCheck } from './brief-report.ts';
 import { countTool, hasAccess, recordAccess, recordBrief, recordListedSkills, recordReadPath, scoutReadPath, textOf, toolAccess, type ToolSample } from './run-record.ts';
 import { isRevivalNotice } from './step.ts';
-import { getTeam, locked, members, namePattern, readJson, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
+import { locked, members, readJson, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
 import { presetCatalog, type Presets, type Role } from './presets.ts';
-import { mainTeamId } from './main-team.ts';
 import { inside } from './skills.ts';
 import { maxSkillSearches, skillSearchFrom, type SkillSearchRecord } from './skill-hits.ts';
 import { notifyCheckpoint, readCheckpointLimits, type CheckpointLimits, type CheckpointNotice } from './checkpoint.ts';
@@ -237,21 +236,11 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   pi.on('session_shutdown', save);
 }
 
-export function legacyMainLead(stat: RunStat) {
-  if (stat.role !== 'orchestrator' || stat.key !== 'lead' || !namePattern.test(stat.team) || typeof stat.sessionId !== 'string') return false;
-  if (stat.team !== mainTeamId(stat.sessionId)) return false;
-  try {
-    // A formerly imported lead record may outlive its main team. A worktree team with an
-    // intentionally similar ID still counts as a worktree team while its registry record exists.
-    const team = getTeam(stat.team) ?? readJson<Team>(join(root, 'archive', stat.team, 'team.json'));
-    return !team || team.kind === 'main';
-  } catch { return false; }
-}
 export function loadStats(dir = statsDir, team?: string) {
   let files: string[] = [];
   try { files = readdirSync(dir).filter(f => f.endsWith('.json') && (!team || f.startsWith(`${team}-`))); } catch { return []; }
   return files.flatMap(f => {
-    try { const s = readJson<RunStat>(join(dir, f)); return s?.v === 1 && (!team || s.team === team) && !legacyMainLead(s) ? [s] : []; }
+    try { const s = readJson<RunStat>(join(dir, f)); return s?.v === 1 && (!team || s.team === team) ? [s] : []; }
     catch { return []; }
   });
 }

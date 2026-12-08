@@ -8,7 +8,7 @@ import { namePattern, readJson, root, type Team } from './registry.ts';
 import { reportFilesRequired, type Presets } from './presets.ts';
 import { skillHitLines, skillHitSummary, usedSkills, wholeReads } from './skill-hits.ts';
 import { qualityLines } from './quality.ts';
-import { ended, legacyMainLead, loadStats, reportPreset, type RunStat } from './stats.ts';
+import { ended, loadStats, reportPreset, type RunStat } from './stats.ts';
 
 const scriptSummary = (runs: RunStat[]) => {
   const counts = new Map<string, number>();
@@ -141,7 +141,7 @@ export function* sequentialReadOverlap(runs: RunStat[]) {
   }
 }
 export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
-  const runs = all.filter(s => s.team === teamId && !legacyMainLead(s));
+  const runs = all.filter(s => s.team === teamId);
   if (!runs.length) return { text: `No run records for team ${teamId}.`, hasSignals: false };
   const reportOf = reportForSignals(teamId, runs, teamsDir);
   const total = runs.reduce((n, r) => n + r.cost, 0);
