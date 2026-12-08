@@ -15,8 +15,8 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { teamDir } = await import('./registry.ts');
-const { start } = await import('./lifecycle.ts');
+const { getTeam, root, teamDir, writeJson } = await import('./registry.ts');
+const { closeTeam, start } = await import('./lifecycle.ts');
 
 const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -80,3 +80,37 @@ echo '{"result":{}}'`);
   assert.match(git(repo, 'branch', '--list', 'pi-team/*'), /pi-team\/moved-branch/);
 });
 
+test('closing a team does not hold the participants lock while Git runs, and archives the team', t => {
+  const repo = repository('close');
+  const created = start(repo, { preset: 'claude', name: 'close-me', goal: 'goal' });
+  assert.match(created, /Created close-me/);
+  const log = join(temp, 'git-calls.log');
+  const lock = join(root, '.participants-close-me.lock');
+  const bin = join(temp, 'bin-git');
+  mkdirSync(bin);
+  script(join(bin, 'git'), `if [ -e "${lock}" ]; then echo "held $*" >> "${log}"; else echo "free $*" >> "${log}"; fi\nexec ${realGit} "$@"`);
+  withPath(t, bin);
+  const message = closeTeam('close-me', false, false);
+  assert.match(message, /Closed close-me/);
+  const calls = readFileSync(log, 'utf8').trim().split('\n');
+  assert.ok(calls.some(c => c.startsWith('free worktree remove')), calls.join('\n'));
+  assert.deepEqual(calls.filter(c => c.startsWith('held')), []);
+  assert.equal(getTeam('close-me'), undefined);
+  assert.ok(existsSync(join(root, 'archive', 'close-me', 'team.json')));
+  assert.deepEqual(worktrees(repo), [`worktree ${repo}`]);
+});
+
+test('a team whose worktree removal fails is restored, and a live member blocks closing', t => {
+  const repo = repository('close-fail');
+  start(repo, { preset: 'claude', name: 'stay-open', goal: 'goal' });
+  const bin = join(temp, 'bin-git-fail');
+  mkdirSync(bin);
+  script(join(bin, 'git'), `case "$1 $2" in "worktree remove") echo "cannot remove" >&2; exit 1;; esac\nexec ${realGit} "$@"`);
+  withPath(t, bin);
+  assert.throws(() => closeTeam('stay-open', false, false), /cannot remove/);
+  assert.ok(getTeam('stay-open'), 'the team record is back');
+  assert.equal(existsSync(join(root, 'archive', 'stay-open')), false);
+  writeJson(join(teamDir('stay-open'), 'members', 'task-1.json'), { key: 'task-1', role: 'task', pid: process.pid, sessionId: 's', at: Date.now(), state: 'working', tokens: 0, sideEffects: false });
+  assert.throws(() => closeTeam('stay-open', false, false), /still live/);
+  assert.ok(getTeam('stay-open'));
+});
