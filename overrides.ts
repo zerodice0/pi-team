@@ -17,9 +17,20 @@ export function ambientScope(): Scope | undefined {
   if (process.env.PI_TEAM_ID) return { team: process.env.PI_TEAM_ID };
   if (process.env.PI_TEAM_MAIN_KEY) return { main: process.env.PI_TEAM_MAIN_SCOPE ?? process.env.PI_TEAM_MAIN_KEY };
 }
+const isObject = (value: unknown): value is Overrides => !!value && typeof value === 'object' && !Array.isArray(value);
+// Routers read on every request and must keep working, so a damaged file reads as no overrides.
 export function readOverrides(scope?: Scope): Overrides {
   if (!scope) return {};
-  try { return readJson<Overrides>(scopePath(scope)) ?? {}; } catch { return {}; }
+  try { const value = readJson<unknown>(scopePath(scope)); return isObject(value) ? value : {}; } catch { return {}; }
+}
+// A writer must not treat a damaged file as empty: it would write the new entry over every other override.
+function readForUpdate(path: string): Overrides {
+  let value: unknown;
+  try { value = readJson<unknown>(path); }
+  catch (e) { throw new Error(`The routing overrides file ${path} cannot be read (${e instanceof Error ? e.message : String(e)}). Nothing was changed. Repair or delete the file, then try again.`); }
+  if (value === undefined) return {};
+  if (!isObject(value)) throw new Error(`The routing overrides file ${path} does not hold an object. Nothing was changed. Repair or delete the file, then try again.`);
+  return value;
 }
 export interface TeamRoutes { overrides: Overrides; roles: ReadonlySet<string> }
 export function teamRoutes(team: Team): TeamRoutes {
@@ -38,7 +49,7 @@ export function setOverride(scope: Scope, role: string, patch: RoleOverride | nu
   const path = scopePath(scope);
   mkdir(join(path, '..'));
   return locked(`${path}.lock`, () => {
-    const all = readOverrides(scope);
+    const all = readForUpdate(path);
     const next = patch ? { ...all[role], ...patch } : undefined;
     for (const k of ['level', 'model', 'models', 'preset'] as const) if (next && next[k] === undefined) delete next[k];
     if (next && Object.keys(next).length) all[role] = next; else delete all[role];
