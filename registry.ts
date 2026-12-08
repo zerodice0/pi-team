@@ -254,7 +254,8 @@ export function processIdentity(pid: number) {
 const identityCache = new Map<number, { at: number; identity: string | undefined }>();
 function recentIdentity(pid: number) {
   const hit = identityCache.get(pid);
-  if (hit && Date.now() - hit.at < 5_000) return hit.identity;
+  // A failed lookup (a loaded host can time `ps` out) is retried sooner than a successful one.
+  if (hit && Date.now() - hit.at < (hit.identity ? 5_000 : 1_000)) return hit.identity;
   const identity = processIdentity(pid);
   if (identityCache.size > 256) identityCache.clear();
   identityCache.set(pid, { at: Date.now(), identity });
