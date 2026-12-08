@@ -4,6 +4,7 @@ import { decisionConfig, external } from './decision-store.ts';
 import { embeddingSettings, embeddingStatusLine } from './embedding.ts';
 import { mainConfigPath, readJson, updateMainConfig, type MainConfigObject } from './registry.ts';
 import { validateRetroHosts } from './retro-hosts.ts';
+import { MEMBER_CACHE_ENV } from './runtime/index.ts';
 
 export const setupCommand = '/team setup';
 export const setupHostOnly = `${setupCommand}은 이 호스트 전체에 적용되는 설정입니다. 팀장이나 구성원 세션이 아니라 메인 세션에서 실행하세요.`;
@@ -152,7 +153,7 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
       const inherited = after.subagentCacheRetention === undefined && cacheValues.includes(after.cacheRetention as string) ? ' 서브에이전트 값은 지정하지 않았지만 cacheRetention이 있어 서브에이전트는 short를 씁니다.' : '';
       save(c => { if (value === undefined) delete c[key]; else c[key] = value; },
         c => { if (c[key] !== undefined && !cacheValues.includes(c[key] as string)) throw new Error(`${key}는 long, short, none 중 하나여야 합니다.`); },
-        `${name} 캐시 보존을 ${value ?? unset}(으)로 저장했습니다. 새로 시작하는 세션부터 적용됩니다.${inherited} 셸에 ${key === 'cacheRetention' ? 'PI_CACHE_RETENTION' : 'PI_SUBAGENT_CACHE_RETENTION'}이 지정되어 있으면 그 값이 우선합니다.`);
+        `${name} 캐시 보존을 ${value ?? unset}(으)로 저장했습니다. 새로 시작하는 세션부터 적용됩니다.${inherited} 셸에 ${key === 'cacheRetention' ? 'PI_CACHE_RETENTION' : MEMBER_CACHE_ENV}이 지정되어 있으면 그 값이 우선합니다.`);
     }
   }
 

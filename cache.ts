@@ -1,13 +1,14 @@
 import { join } from 'node:path';
 import { getLead, mainConfigPath, members, readJson, readText, root, writeJson, type Team } from './registry.ts';
 import { cacheRetention, memberCacheRetention } from './lifecycle.ts';
+import { MEMBER_CACHE_ENV } from './runtime/index.ts';
 
 // Prompt-cache retention is an environment setting only (pi has no settings key). Leads and members
 // get theirs from pi-team; a main session and a session Herdr restores take the shell's. This module
 // reports what applies and what recent turns actually wrote, and lets main.json stand in for the shell.
 
 // What the shell gave this process, before pi-team fills anything in.
-export const shellCache = { lead: process.env.PI_CACHE_RETENTION, member: process.env.PI_SUBAGENT_CACHE_RETENTION };
+export const shellCache = { lead: process.env.PI_CACHE_RETENTION, member: process.env[MEMBER_CACHE_ENV] };
 const mainPath = mainConfigPath;
 interface MainCache { cacheRetention?: string; subagentCacheRetention?: string }
 const valid = (v: unknown): v is string => v === 'long' || v === 'short' || v === 'none';
@@ -18,7 +19,7 @@ export function applyMainCache() {
   const applied: string[] = [];
   if (!process.env.PI_CACHE_RETENTION && valid(conf.cacheRetention)) { process.env.PI_CACHE_RETENTION = conf.cacheRetention; applied.push('PI_CACHE_RETENTION'); }
   const member = valid(conf.subagentCacheRetention) ? conf.subagentCacheRetention : valid(conf.cacheRetention) ? 'short' : undefined;
-  if (!process.env.PI_SUBAGENT_CACHE_RETENTION && member) { process.env.PI_SUBAGENT_CACHE_RETENTION = member; applied.push('PI_SUBAGENT_CACHE_RETENTION'); }
+  if (!process.env[MEMBER_CACHE_ENV] && member) { process.env[MEMBER_CACHE_ENV] = member; applied.push(MEMBER_CACHE_ENV); }
   return applied;
 }
 
@@ -32,10 +33,10 @@ export function cacheNotice() {
   const conf = readJson<MainCache>(mainPath) ?? {};
   const main = process.env.PI_CACHE_RETENTION ? `${process.env.PI_CACHE_RETENTION}${shellCache.lead ? '' : ' (from main.json)'}` : 'unset, so 5 minutes';
   return [
-    `pi-team: team leads run with the 1-hour prompt cache (PI_CACHE_RETENTION=long) and members with 5 minutes (PI_SUBAGENT_CACHE_RETENTION=short).`,
+    `pi-team: team leads run with the 1-hour prompt cache (PI_CACHE_RETENTION=long) and members with 5 minutes (${MEMBER_CACHE_ENV}=short).`,
     `This main session and sessions Herdr restores take the shell's value instead: ${main}.`,
     'If you often pause for more than five minutes, set it in the shell (fish: set -Ux PI_CACHE_RETENTION long; bash/zsh: export PI_CACHE_RETENTION=long)'
-      + `${valid(conf.cacheRetention) ? '' : ', or add "cacheRetention": "long" to ~/.pi/agent/teams/main.json'}. Members can be set apart with PI_SUBAGENT_CACHE_RETENTION.`,
+      + `${valid(conf.cacheRetention) ? '' : ', or add "cacheRetention": "long" to ~/.pi/agent/teams/main.json'}. Members can be set apart with ${MEMBER_CACHE_ENV}.`,
     '/team cache shows the settings and what recent turns wrote. This note is shown once per host.',
   ].join('\n');
 }
@@ -69,7 +70,7 @@ export function cacheReport(sessionFile: string | undefined, scope: Team[]) {
   const lines = [
     'Prompt cache retention',
     `  this session:            PI_CACHE_RETENTION=${src(process.env.PI_CACHE_RETENTION, shellCache.lead)}`,
-    `  its subagents:           PI_SUBAGENT_CACHE_RETENTION=${src(process.env.PI_SUBAGENT_CACHE_RETENTION, shellCache.member)}`,
+    `  its subagents:           ${MEMBER_CACHE_ENV}=${src(process.env[MEMBER_CACHE_ENV], shellCache.member)}`,
     `  main.json:               cacheRetention=${conf.cacheRetention ?? 'not set'}, subagentCacheRetention=${conf.subagentCacheRetention ?? 'not set'}`,
     `  leads started now:       ${cacheRetention()}, their members ${memberCacheRetention()}`,
     'Observed (last 20 turns that wrote to the cache)',

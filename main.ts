@@ -18,7 +18,7 @@ import type { RouteTarget } from './routing.ts';
 import { addedConditions, attentionGuide, delegateCommandsGuide, delegatedReportGuide, routingGuide, scoutGuide } from './lifecycle.ts';
 import { isRepoSkill, leadSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, type SkillAssignments } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { directMemberCall, hasWorkflow, launchGroups, resolveLaunchOutput, runHasSession, teamRunHint, type Launch } from './subagents.ts';
+import { DELEGATION_TOOLS, directMemberCall, EVENTS, hasWorkflow, isLaunchTool, LAUNCH_TOOL, launchGroups, registerMemberAgent, resolveLaunchOutput, runHasSession, teamRunHint, type Launch } from './runtime/index.ts';
 import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
 import { mainQualityTool, qualityGuide, qualityInput } from './quality.ts';
 import { recordMemberQuality } from './stats.ts';
@@ -32,7 +32,7 @@ const overflow = /context(?:[ _-]window| length)|too long|maximum context|prompt
 // pi-subagents' toolActivation "auto" shows only its subagents_enable loader, whose description
 // says not to delegate unless the user asks. Turning main mode on is that request, so main mode
 // keeps subagent (and the tools pi-subagents declares with it) active.
-const delegationTools = ['subagent', 'subagent_supervisor', 'bg_wait', 'team_peers', 'team_send'];
+const delegationTools = [...DELEGATION_TOOLS, 'team_peers', 'team_send'];
 
 interface LaunchReservation { counts: Map<string, number>; runId?: string; dir?: string }
 interface MainReload { background: Map<string, LaunchReservation>; question?: MainQuestion; usedMembers: boolean; count: number; warned: Set<string> }
@@ -315,13 +315,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         const serialized = JSON.stringify(definition);
         if (active.get(role)?.serialized === serialized) continue;
         dropRole(role);
-        const request: { version: 1; name: string; definition: object; result?: { ok: true; registration: Registration } | { ok: false; error: Error } } = {
-          version: 1, name: mainAgentName(role), definition,
-        };
-        pi.events.emit('pi-subagents:runtime-agent-register:v1', request);
-        if (!request.result) throw new Error('pi-team main mode requires the pi-subagents 0.90 runtime agent API.');
-        if (!request.result.ok) throw request.result.error;
-        active.set(role, { registration: request.result.registration, serialized });
+        active.set(role, { registration: registerMemberAgent(pi, mainAgentName(role), definition, 'pi-team main mode'), serialized });
       } catch (e) {
         dropRole(role);
         if (strict) throw e;
@@ -540,7 +534,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     }
     event.systemPromptOptions.sections['pi-team-main'] = [
       active.size
-        ? `pi-team main mode (${preset}): you work with the user directly and lead these agents through the subagent tool; each runs that role's preset model. The user turned this mode on, which authorizes delegating to them without asking each time:`
+        ? `pi-team main mode (${preset}): you work with the user directly and lead these agents through the ${LAUNCH_TOOL} tool; each runs that role's preset model. The user turned this mode on, which authorizes delegating to them without asking each time:`
         : `pi-team main mode (${preset}): ${problem ? `${problem}. Delegation is unavailable.` : 'no member roles are currently available.'}`,
       ...Object.entries(available).map(([role, item]) => `- ${mainAgentName(role)}${item.description ? `: ${item.description}` : ''}`),
       [
@@ -562,7 +556,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     ].filter(Boolean).join('\n\n');
   });
   pi.on('tool_call', (event, ctx) => {
-    if (event.toolName !== 'subagent' && event.toolName !== 'subagent_launch') return;
+    if (!isLaunchTool(event.toolName)) return;
     const input = event.input as Launch;
     const groups = launchGroups(input);
     const calls = groups.flat();
@@ -595,7 +589,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         : failure ? `Could not register ${agent} for preset ${preset}: ${failure}` : `${agent} is disabled in preset ${preset}.`;
       return { block: true, reason: `${reason} Check the preset, then run /reload or /team main ${preset}.` };
     }
-    if (event.toolName !== 'subagent' || (input.action && input.action !== 'null')) return;
+    if (event.toolName !== LAUNCH_TOOL || (input.action && input.action !== 'null')) return;
     const counts = new Map<string, number>();
     for (const group of groups) {
       const inGroup = new Map<string, number>();
@@ -622,7 +616,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     launching.set(event.toolCallId, { counts });
   });
   pi.on('tool_result', event => {
-    if (event.toolName !== 'subagent') return;
+    if (event.toolName !== LAUNCH_TOOL) return;
     const launch = launching.get(event.toolCallId);
     launching.delete(event.toolCallId);
     if (!preset) return;
@@ -635,7 +629,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     }
     return teamRunHint(pi, event);
   });
-  pi.events.on('subagent:async-complete', raw => {
+  pi.events.on(EVENTS.asyncComplete, raw => {
     const id = (raw as { runId?: string }).runId;
     if (id && background.delete(id)) tick();
   });

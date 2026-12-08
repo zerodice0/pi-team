@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { querySwitchBlockers } from './handoff/subagent-status.ts';
+import { querySwitchBlockers } from './runtime/index.ts';
 
 const snapshot = { version: 1, sessionId: '/fixture.jsonl', activeRunCount: 0, hasNestedWork: false,
   hasPendingResults: false, hasPendingSupervisorRequest: false };

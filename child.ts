@@ -10,6 +10,7 @@ import { trackRun } from './stats.ts';
 import { memberCompaction } from './compact.ts';
 import { skillGate } from './skill-gate.ts';
 import { setupHostOnly } from './main-setup.ts';
+import { ASK_TOOL } from './runtime/index.ts';
 
 export default function child(pi: ExtensionAPI) {
   const id = process.env.PI_TEAM_ID;
@@ -41,7 +42,7 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
   // Native progress only reaches the subagents widget. The child's regular Pi tool event also
   // carries the successful call and its full input, so relay it through the normal team mailbox.
   pi.on('tool_result', e => {
-    if (e.toolName !== 'contact_supervisor' || e.isError || e.input.reason !== 'progress_update' || typeof e.input.message !== 'string') return;
+    if (e.toolName !== ASK_TOOL || e.isError || e.input.reason !== 'progress_update' || typeof e.input.message !== 'string') return;
     const owner = state.owner();
     if (!owner) return;
     try {

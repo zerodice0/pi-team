@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { querySwitchBlockers } from './subagent-status.ts';
+import { ANSWER_ENTRY, EVENTS, LAUNCH_TOOL, LOADER_TOOL, QUESTION_MESSAGE, querySwitchBlockers, RESULT_MESSAGE, RESULT_PENDING, SUPERVISOR_TOOL } from '../runtime/index.ts';
 
 type RecordValue = Record<string, unknown>;
 const record = (raw: unknown): RecordValue => raw !== null && typeof raw === 'object' ? raw as RecordValue : {};
@@ -47,7 +47,7 @@ export function trackHandoffWork(pi: ExtensionAPI) {
       ctx.sessionManager.getEntries().some(e => e.type === 'message' || (e.type === 'custom_message' && e.customType !== 'pi-handoff')));
   });
   const off = [
-    pi.events.on('task:subagent:lifecycle', raw => {
+    pi.events.on(EVENTS.lifecycle, raw => {
       changed();
       const { id, status } = record(raw);
       const key = text(id);
@@ -56,14 +56,14 @@ export function trackHandoffWork(pi: ExtensionAPI) {
       else if (status === 'completed' || status === 'failed' || status === 'aborted') foreground.delete(key);
       else untracked = true;
     }),
-    pi.events.on('subagent:async-started', raw => {
+    pi.events.on(EVENTS.asyncStarted, raw => {
       const { id, runId, sessionId } = record(raw);
       if (!owned(sessionId)) return;
       changed();
       const key = text(runId) ?? text(id);
       if (key) background.add(key); else untracked = true;
     }),
-    pi.events.on('subagent:async-complete', raw => {
+    pi.events.on(EVENTS.asyncComplete, raw => {
       const { id, runId, sessionId, awaitedByWorkflow, intercomDelivered, nestedChildren } = record(raw);
       const key = text(runId) ?? text(id);
       if (!owned(sessionId) && !(key && background.has(key))) return;
@@ -73,7 +73,7 @@ export function trackHandoffWork(pi: ExtensionAPI) {
       checkNested(nestedChildren);
       if (awaitedByWorkflow !== true && intercomDelivered !== true) notices.add(key);
     }),
-    pi.events.on('subagent:foreground-complete', raw => {
+    pi.events.on(EVENTS.foregroundComplete, raw => {
       const { id, runId, sessionId } = record(raw);
       if (!owned(sessionId)) return;
       changed();
@@ -81,9 +81,9 @@ export function trackHandoffWork(pi: ExtensionAPI) {
       if (key) notices.add(key); else untracked = true;
     }),
   ];
-  pi.on('tool_call', e => { if (e.toolName === 'subagent' || e.toolName === 'subagent_supervisor') changed(); });
+  pi.on('tool_call', e => { if (e.toolName === LAUNCH_TOOL || e.toolName === SUPERVISOR_TOOL) changed(); });
   pi.on('session_shutdown', () => { changed(); for (const dispose of off) dispose?.(); current = undefined; });
-  const available = () => pi.getAllTools().some(t => t.name === 'subagent' || t.name === 'subagents_enable');
+  const available = () => pi.getAllTools().some(t => t.name === LAUNCH_TOOL || t.name === LOADER_TOOL);
   const refresh = async (ctx: ExtensionContext) => {
     const generation = ++revision;
     snapshot = undefined;
@@ -98,18 +98,18 @@ export function trackHandoffWork(pi: ExtensionAPI) {
     for (const entry of ctx.sessionManager.getEntries()) {
       if (entry.type === 'custom_message') {
         const details = record(entry.details);
-        if (entry.customType === 'subagent_supervisor_request' && details.expectsReply !== false) {
+        if (entry.customType === QUESTION_MESSAGE && details.expectsReply !== false) {
           const id = text(details.requestId) ?? text(details.id);
           if (!id) return false;
           pending.add(id);
-        } else if (entry.customType === 'subagent-notify') {
+        } else if (entry.customType === RESULT_MESSAGE) {
           if (typeof entry.content === 'string') entered.add(entry.content);
           if (Array.isArray(details.runs)) for (const raw of details.runs) {
             const id = text(record(raw).runId);
             if (id) delivered.add(id);
           }
         }
-      } else if (entry.type === 'custom' && entry.customType === 'subagent_supervisor_reply') {
+      } else if (entry.type === 'custom' && entry.customType === ANSWER_ENTRY) {
         const id = text(record(entry.data).requestId);
         if (id) pending.delete(id);
       }
@@ -118,7 +118,7 @@ export function trackHandoffWork(pi: ExtensionAPI) {
     if (snapshot) return snapshot.clear;
     if ([...notices].some(id => !delivered.has(id))) return false;
     return !ctx.sessionManager.getBranch().some(e => {
-      if (e.type !== 'custom' || e.customType !== 'subagent-notify-pending') return false;
+      if (e.type !== 'custom' || e.customType !== RESULT_PENDING) return false;
       const content = record(record(e.data).message).content;
       return typeof content !== 'string' || !entered.has(content);
     });

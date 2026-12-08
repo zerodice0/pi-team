@@ -187,7 +187,7 @@ interface MemberRuntime {
 ```
 
 - `LaunchInput`은 역할, 지시문, 라벨, background 여부, 제한 시간, 추가 스킬, `output`만 받습니다. 나머지 명세는 preset과 팀 기록에서 런타임이 채웁니다.
-- 1단계에서는 같은 인터페이스를 pi-subagents로 구현한 백엔드(`runtime/backends/pi-subagents.ts`)를 둡니다. 4단계가 끝나면 지웁니다.
+- 1단계에서는 pi-subagents에 닿는 코드를 `runtime/pi-subagents/`로 모으고, `runtime/index.ts`가 그것을 내보냅니다. 이때 내보내는 것은 위 API가 아니라 지금 쓰는 이름, 등록, 이벤트, 상태 읽기입니다. 위 API는 2단계에서 자체 백엔드와 함께 들어오고, pi-subagents 백엔드는 4단계가 끝나면 지웁니다.
 
 ### 5.7 모델이 쓰는 도구
 
@@ -283,7 +283,7 @@ runtime/
   store.ts                  # run 폴더 기록, 잠금, lost 판정
   delivery.ts               # 결과 전달과 전달 확인
   tools.ts                  # member_* 도구
-  backends/pi-subagents.ts  # 1~3단계 동안만 둠
+  pi-subagents/             # 1~3단계 동안만 둠(names, agents, runs, blockers)
   *.test.ts
 ```
 
@@ -316,7 +316,7 @@ runtime/
 | 단계 | 내용 | 완료 조건 |
 |---|---|---|
 | 0. P0 확인 | 아래 9절의 남은 항목을 격리 환경에서 확인합니다. | 모든 항목이 통과하거나 대안이 정해짐 |
-| 1. 경계 정리 | `runtime/index.ts` 인터페이스와 pi-subagents 백엔드를 만들고, 25개 파일의 접점을 그 뒤로 옮깁니다. 동작은 바꾸지 않습니다. | 기존 테스트와 격리 RPC 시나리오가 그대로 통과. `runtime/` 밖에서 pi-subagents 이름을 찾으면 옛 기록 읽기만 남음 |
+| 1. 경계 정리(완료) | `runtime/index.ts` 인터페이스와 pi-subagents 백엔드를 만들고, 25개 파일의 접점을 그 뒤로 옮깁니다. 동작은 바꾸지 않습니다. | 기존 테스트와 격리 RPC 시나리오가 그대로 통과. `runtime/` 밖에서 pi-subagents 이름을 찾으면 옛 기록 읽기만 남음 |
 | 2. 자체 백엔드 | `host.mjs`, `client.ts`, `store.ts`, `delivery.ts`, `member_*` 도구를 만듭니다. `main.json`의 `runtime: "native"`일 때만 씁니다. | 실행, resume(모델 교체 포함), steer, interrupt, stop, wait, 선택 제한 시간, 멈춤 알림, 소유자 부재 정리, lost 판정, `/reload` 뒤 재연결, 결과 전달 확인을 격리 시험으로 통과 |
 | 3. 화면과 기록 | 패널, 보드 구성원 상세, 통계와 회고를 새 기록으로 바꿉니다. | 가짜 팀과 실제 run으로 화면 폭과 동작 확인. 옛 팀 기록도 읽힘 |
 | 4. 비교와 전환 | 같은 과제를 두 백엔드로 돌려 비용, 시간, 실패율을 비교한 뒤 기본값을 바꿉니다. 한 릴리스 뒤 pi-subagents 백엔드를 지웁니다. | 비교 결과를 사용자가 승인. README와 `docs/`의 설치 안내에서 pi-subagents를 언급하지 않음(결정 Q4) |

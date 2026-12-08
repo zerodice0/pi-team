@@ -1,5 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { maskSecrets } from './step.ts';
+import { LAUNCH_TOOL, RESULT_MESSAGE } from './runtime/index.ts';
 
 const isMember = (agent: unknown): agent is string => typeof agent === 'string' && agent.startsWith('pi-team.');
 const HISTORY_LIMIT = 50;
@@ -44,14 +45,14 @@ export function mainHistory(entries: ReturnType<ExtensionContext['sessionManager
     if (entry.type === 'message') {
       const m = entry.message;
       if (m.role === 'assistant') {
-        for (const c of m.content) if (c.type === 'toolCall' && c.name === 'subagent' && c.arguments && briefs(c.arguments as Call).some(b => isMember(b?.agent))) {
+        for (const c of m.content) if (c.type === 'toolCall' && c.name === LAUNCH_TOOL && c.arguments && briefs(c.arguments as Call).some(b => isMember(b?.agent))) {
           calls.set(c.id, { at: Date.parse(entry.timestamp) || m.timestamp, input: c.arguments as Call });
         }
-      } else if (m.role === 'toolResult' && m.toolName === 'subagent') {
+      } else if (m.role === 'toolResult' && m.toolName === LAUNCH_TOOL) {
         const call = calls.get(m.toolCallId);
         if (call) call.result = { details: m.details as Result | undefined, content: m.content, isError: m.isError, at: m.timestamp };
       }
-    } else if (entry.type === 'custom_message' && entry.customType === 'subagent-notify') {
+    } else if (entry.type === 'custom_message' && entry.customType === RESULT_MESSAGE) {
       const runs = (entry.details as { runs?: Notice[] } | undefined)?.runs ?? [];
       const content = textOf(entry.content);
       const lines = content.split(/\r?\n/);

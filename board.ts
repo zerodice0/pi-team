@@ -11,7 +11,7 @@ import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
 import { mainLeadLive } from './main-team.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
-import { subagentFeed } from './subagents.ts';
+import { subagentFeed } from './runtime/index.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 import { pendingDecisionLink } from './decision.ts';
 

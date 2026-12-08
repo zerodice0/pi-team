@@ -8,6 +8,7 @@ import type { TeamRoutes } from './overrides.ts';
 import { mainState, mainStateLabel, optionLetter, type MainState } from './main-state.ts';
 import type { DecisionLink } from './decision.ts';
 import { maskSecrets } from './step.ts';
+import { LAUNCH_TOOL } from './runtime/index.ts';
 
 // Shared drawing for the side panel and the board: one titanium surface, a quiet border, gold for
 // the product's name and the current choice, and color only where a state means something.
@@ -130,7 +131,7 @@ function cardListLine(prefix: string, entries: string[], width: number): Line | 
     if (!kept && more.length <= width) return { left: [[indent.slice(0, width - more.length)], [more, 'dim']] };
   }
 }
-const tools: Record<string, string> = { team_wait: 'waiting for mail', team_send: 'sending mail', team_inbox: 'reading mail', team_peers: 'checking team', subagent: 'delegating', team_report: 'reporting' };
+const tools: Record<string, string> = { team_wait: 'waiting for mail', team_send: 'sending mail', team_inbox: 'reading mail', team_peers: 'checking team', [LAUNCH_TOOL]: 'delegating', team_report: 'reporting' };
 const idleWords: Record<string, string> = { working: 'thinking', waiting: 'waiting for mail', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped', starting: 'starting', stale: 'offline' };
 export function activity(p: { tool?: string; path?: string; step?: string; error?: string; progress?: TestProgress }, state: string, now = Date.now()) {
   const progress = visibleProgress(p.progress, now);

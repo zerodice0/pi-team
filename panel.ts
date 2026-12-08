@@ -11,7 +11,8 @@ export { activity, diffShort, live, oneLine } from './frame.ts';
 import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { visibleProgress } from './progress.ts';
-import { hasParticipantRow, quietAsyncWidget, subagentFeed, subagentLines } from './subagents.ts';
+import { hasParticipantRow, quietAsyncWidget, subagentFeed } from './runtime/index.ts';
+import { subagentLines } from './members-view.ts';
 
 // A non-capturing side panel, so the user can keep typing while teams work.
 // By default it sits below quota-panel.ts (top-right, about ten rows) and shares that

@@ -3,9 +3,8 @@ import { readFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Participant } from './registry.ts';
-import { ago } from './disk.ts';
-import { clip, glyph, modelName, oneLine, spin, type Line } from './frame.ts';
+import type { Participant } from '../../registry.ts';
+import { EVENTS, LAUNCH_TOOL, RUNS_ROOT_ENV } from './names.ts';
 
 export type Launch = {
   agent?: string; action?: string; model?: unknown; output?: unknown; workflow?: unknown; options?: Launch;
@@ -13,7 +12,7 @@ export type Launch = {
 };
 export const hasWorkflow = (input: Launch) => Object.hasOwn(input, 'workflow') || !!input.options && Object.hasOwn(input.options, 'workflow');
 export const directMemberCall = (agent: string) =>
-  `Do not pass workflow to launch a team member directly. Use subagent(${JSON.stringify({ agent, task: '<your brief>' })}).`;
+  `Do not pass workflow to launch a team member directly. Use ${LAUNCH_TOOL}(${JSON.stringify({ agent, task: '<your brief>' })}).`;
 
 // Groups of children that can launch together. Scripted workflows resolve their children inside
 // pi-subagents, after this tool-call boundary; only structured children are visible here.
@@ -56,9 +55,9 @@ export interface SubRow {
 export interface SubData { rows: SubRow[]; tokens: number }
 type FeedData = SubData & { fleet: FleetEntry[] };
 
-const REQUEST = 'subagents:rpc:v1:request';
-const REPLY = 'subagents:rpc:v1:reply:';
-const CHANGES = ['subagents:rpc:v1:ready', 'subagent:jobs-changed', 'subagent:async-started', 'subagent:child-status', 'subagent:async-complete', 'subagent:process-terminal'];
+const REQUEST = EVENTS.rpcRequest;
+const REPLY = EVENTS.rpcReplyPrefix;
+const CHANGES = [EVENTS.rpcReady, EVENTS.jobsChanged, EVENTS.asyncStarted, EVENTS.childStatus, EVENTS.asyncComplete, EVENTS.processTerminal];
 const COALESCE_MS = 250;
 
 function exactRunStatus(pi: ExtensionAPI, id: string) {
@@ -96,7 +95,7 @@ const readRunState = (text: string) => {
 // Let pi-subagents validate ownership and eligibility. Supplement its result, never substitute a
 // guess from a directory name or block a valid foreground action.
 export async function teamRunHint(pi: ExtensionAPI, e: ToolResultEvent) {
-  if (e.toolName !== 'subagent') return;
+  if (e.toolName !== LAUNCH_TOOL) return;
   const { action, id, runId, view, options } = e.input;
   const target = action === 'steer' ? runId ?? id : id ?? runId;
   const index = (options as { index?: unknown } | undefined)?.index ?? e.input.index;
@@ -214,7 +213,7 @@ export function runHasSession(runId: string, sessionFile?: string) {
 // pi-subagents keeps one folder per async run with a status.json naming each step's session file.
 // A revived run gets a new run id but its child goes on writing the session file of the run it
 // was revived from (through a whole chain of revivals), so the run id is not in the file's path.
-const runsRoot = () => join(process.env.PI_SUBAGENTS_TEMP_ROOT?.trim() || join(tmpdir(), `pi-subagents-uid-${userInfo().uid}`), 'async-subagent-runs');
+const runsRoot = () => join(process.env[RUNS_ROOT_ENV]?.trim() || join(tmpdir(), `pi-subagents-uid-${userInfo().uid}`), 'async-subagent-runs');
 const stepSessions = new Map<string, { at: number; files: (string | undefined)[] }>();
 export function runSessionFiles(runId: string, root = runsRoot(), now = Date.now()): (string | undefined)[] {
   const key = `${root}\0${runId}`;
@@ -247,46 +246,6 @@ export function hasParticipantRow(row: SubRow, participants: readonly Pick<Parti
   if (!mine.length) return false;
   const file = sessionsOf(row.runId)[Number(index)];
   return !!file && mine.some(p => p.sessionFile === file);
-}
-
-const short = (agent: string) => agent.replace(/^pi-team\./, '');
-const tokens = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
-const NAME = 10;
-const since = (ms: number) => ms < 60_000 ? `${Math.max(0, Math.floor(ms / 1000))}s` : ago(ms);
-const STATS = 22;
-function doing(r: SubRow, now: number) {
-  if (r.state === 'queued') return 'queued';
-  if (!r.tool) return 'thinking';
-  const secs = r.toolSince ? Math.floor((now - r.toolSince) / 1000) : 0;
-  return secs >= 5 ? `${r.tool} ${since(secs * 1000)}` : r.tool;
-}
-// Two lines per live child (what it is doing and its model; its label, turns and age), then the
-// finished ones folded into a line per outcome. Empty when nothing ran.
-export function subagentLines(d: SubData, inner: number, now = Date.now()): Line[] {
-  if (!d.rows.length) return [];
-  const live = d.rows.filter(r => r.state === 'running' || r.state === 'queued');
-  const running = live.filter(r => r.state === 'running').length;
-  const lines: Line[] = [{
-    left: [[running ? spin(0, now) : '⋮', running ? 'ok' : 'label'], [' '], ['subagents', 'name', true]],
-    right: [[[running && `${running} running`, live.length - running && `${live.length - running} queued`, d.tokens && `${tokens(d.tokens)} tok`].filter(Boolean).join(' · '), 'label']],
-  }];
-  for (const [i, r] of live.entries()) {
-    const [mark, tone] = r.state === 'running' ? [spin(i + 1, now), glyph.working[1]] : glyph.starting;
-    lines.push({
-      left: [['    '], [mark, tone], [' '], [clip(short(r.agent), NAME).padEnd(NAME), 'name'], [' '], [doing(r, now), 'name']],
-      right: [[modelName(r.model, r.level), 'label']],
-    });
-    const stats = [r.turns != null && `${r.turns} turns`, r.startedAt && since(now - r.startedAt)].filter(Boolean).join(' · ');
-    const label = r.label !== r.agent ? oneLine(r.label) : '';
-    if (label || stats) lines.push({ left: [['      '], [clip(label, inner - 6 - STATS - 1), 'label']], right: [[stats, 'label']] });
-  }
-  for (const [state, title] of [['done', 'finished'], ['failed', 'failed'], ['stopped', 'stopped']] as const) {
-    const ended = d.rows.filter(r => r.state === state);
-    if (!ended.length) continue;
-    const [mark, tone] = glyph[state];
-    lines.push({ left: [['    '], [mark, tone], [' '], [`${ended.length} ${title}: ${ended.map(r => r.label !== r.agent ? oneLine(r.label) : short(r.agent)).join(', ')}`, 'label']] });
-  }
-  return lines;
 }
 
 // pi-subagents' under-editor async widget repeats what the panel shows, so it gives way while the

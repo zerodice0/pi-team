@@ -8,6 +8,7 @@ import { mainLeadLive, processIdentity } from './main-team.ts';
 import { childTaskText, isRevivalNotice, maskSecrets, pathPreview, resumedTaskLabel, revivalFollowUp, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
 import type { TestProgress } from './progress.ts';
 import { trackTestProgress } from './test-progress.ts';
+import { LAUNCH_TOOL } from './runtime/index.ts';
 
 // Intercom can replace the display name with a routing ID. Recover an explicit label from the
 // launch call in Pi's linked parent session, but never guess between same-role, same-brief calls.
@@ -38,11 +39,11 @@ function parentTaskLabel(parent: string | undefined, child: string | undefined, 
       if (message.role === 'assistant' && Array.isArray(message.content)) {
         for (const c of message.content) {
           const args = c.arguments;
-          if (c.type !== 'toolCall' || c.name !== 'subagent' || !args || (args.agent !== agent && args.agent !== scopedAgent) || args.task?.trim() !== prompt) continue;
+          if (c.type !== 'toolCall' || c.name !== LAUNCH_TOOL || !args || (args.agent !== agent && args.agent !== scopedAgent) || args.task?.trim() !== prompt) continue;
           const label = args.label ?? args.options?.label;
           candidates.set(c.id, typeof label === 'string' ? label.trim() || undefined : undefined);
         }
-      } else if (message.role === 'toolResult' && message.toolName === 'subagent' && runId &&
+      } else if (message.role === 'toolResult' && message.toolName === LAUNCH_TOOL && runId &&
           (message.details?.runId === runId || message.details?.asyncId === runId)) launchId = message.toolCallId;
     }
     if (launchId && candidates.has(launchId)) return candidates.get(launchId);

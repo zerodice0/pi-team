@@ -8,6 +8,7 @@ import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
 import { reportQualityGuide } from './quality.ts';
 import { appendLedger, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, names, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
+import { LAUNCH_TOOL, MEMBER_CACHE_ENV } from './runtime/index.ts';
 
 export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string }
 interface HerdrCreated { workspace: { workspace_id: string }; root_pane: { pane_id: string }; worktree: { path: string } }
@@ -100,7 +101,7 @@ export function dirtyState(repo: string) {
 // Read once at load, from the shell: main.json's cacheRetention (applied later, for the main session
 // itself) must not leak into the leads and members that session starts.
 const shellLead = process.env.PI_CACHE_RETENTION;
-const shellMember = process.env.PI_SUBAGENT_CACHE_RETENTION;
+const shellMember = process.env[MEMBER_CACHE_ENV];
 export const cacheRetention = () => shellLead || 'long';
 // Members get the 5-minute cache unless the user set PI_SUBAGENT_CACHE_RETENTION. In a sample of 105
 // member sessions (11-27) the 1-hour premium (about 5.2M input-token equivalents) cost more than the
@@ -125,14 +126,14 @@ const balance = [
   reportQualityGuide,
   '- Hand off midway: when work you started yourself has you reading more than 3-4 files, or fixing the same problem a third time, stop and brief a member with what you found so far (paths, findings, what failed).',
   '- Look at an image yourself only when you must judge it for the user, and not the same image twice.',
-  '- For a follow-up on the same files, resume the member that did the previous round instead of starting a fresh one that has to reread everything: find its exact run id with subagent action "status" or "children.list" (a "Mission" id is not a run id), then call action "resume" with that id and a message. Start a fresh member only for a different role, when resume is rejected, or when the previous one has a very large context.',
+  `- For a follow-up on the same files, resume the member that did the previous round instead of starting a fresh one that has to reread everything: find its exact run id with ${LAUNCH_TOOL} action "status" or "children.list" (a "Mission" id is not a run id), then call action "resume" with that id and a message. Start a fresh member only for a different role, when resume is rejected, or when the previous one has a very large context.`,
   scoutGuide,
   '- Call team_peers only when you need addresses, states or current steps.',
   '- Before telling the user what a member is doing, call team_peers and read its step: a long-running bash call may be a wait loop rather than a build or test.',
   attentionGuide,
   '- For decisions with visuals, use team_decide, give the page URL to the user, and end your turn. Submitted answers will resume this session. The user can look up the URL with /team decision show.',
   '- When you finish with team_report status done, it saves a retrospective draft built from the run records. Follow the review instructions briefly if it returns them; if it reports no signals, skip the review.',
-  '- When a task needs knowledge a role does not carry, search installed skills with team_skills and give that one member the extra skills through the subagent skill option. New skills are not installed during a team run; mention the gap in your report instead.',
+  `- When a task needs knowledge a role does not carry, search installed skills with team_skills and give that one member the extra skills through the ${LAUNCH_TOOL} skill option. New skills are not installed during a team run; mention the gap in your report instead.`,
 ].join('\n');
 
 // Members start fresh and cannot ask the user; what the lead leaves out of a brief, they guess.
@@ -251,7 +252,7 @@ export function leadPrompt(team: Team, presets: Presets) {
   return [
     `You lead pi-team ${team.id} ("${teamTitle(team)}") in ${team.worktree}. Talk directly to the user. If the work changes course, the user can update the team goal with /team goal or retitle the team with /team title.`,
     goalSection(team).text,
-    `Delegate with the subagent tool only to these member agents, using the exact names. Pick the member whose description fits the work:\n${roleList(presets, team.preset).map(r => `- ${r}`).join('\n')}\nNever pass model, cwd, worktree, an external runner, or a script workflow. Use async children when members must exchange mail.`,
+    `Delegate with the ${LAUNCH_TOOL} tool only to these member agents, using the exact names. Pick the member whose description fits the work:\n${roleList(presets, team.preset).map(r => `- ${r}`).join('\n')}\nNever pass model, cwd, worktree, an external runner, or a script workflow. Use async children when members must exchange mail.`,
     'To change which model or effort a role runs on, or to route the team through another preset\'s models, use team_route (action show lists the current routes; do not read preset files). When the user asks for a change, pass their words as approval (a message of theirs that names the model, effort or preset; the team goal does not count) and do it in the same turn. On your own you may only lower a role\'s effort or put a model already in its candidates first; propose anything else to the user.',
     routingGuide(presets, team.preset),
     'If a member fails with a recorded fallback and sideEffects=false, run that role again so routing skips the cooled model. If sideEffects=true, do not rerun it; report the failure and side effects to the user.',
@@ -300,7 +301,7 @@ function leadCommand(team: Team, presets: Presets, tail: string[]) {
   const orchestrator = presets[team.preset].orchestrator;
   const extra = orchestrator.extensions?.flatMap(path => ['--extension', path]) ?? [];
   const skillArgs = leadSkillArgs(orchestrator.skills, team.worktree, repositorySkillAssignments(team.worktree, team.preset));
-  const launch = ['env', `PI_TEAM_ID=${team.id}`, 'PI_TEAM_ROLE=lead', `PI_CACHE_RETENTION=${cacheRetention()}`, `PI_SUBAGENT_CACHE_RETENTION=${memberCacheRetention()}`, 'pi',
+  const launch = ['env', `PI_TEAM_ID=${team.id}`, 'PI_TEAM_ROLE=lead', `PI_CACHE_RETENTION=${cacheRetention()}`, `${MEMBER_CACHE_ENV}=${memberCacheRetention()}`, 'pi',
     '--append-system-prompt', leadPromptPath(team.id), ...skillArgs, ...extra, ...tail].map(quote).join(' ');
   const path = join(teamDir(team.id), `launch-${randomBytes(6).toString('hex')}.sh`);
   const command = `/bin/sh ${portableQuote(path)}`;

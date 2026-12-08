@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { EVENTS } from './names.ts';
 
 type Blockers = { noRun: boolean; clear: boolean };
 const object = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -19,7 +20,7 @@ export function querySwitchBlockers(pi: ExtensionAPI, ctx: ExtensionContext, tim
       resolve(result);
     };
     const timer = setTimeout(() => finish(), timeout);
-    const dispose = pi.events.on(`subagents:rpc:v1:reply:${id}`, raw => {
+    const dispose = pi.events.on(`${EVENTS.rpcReplyPrefix}${id}`, raw => {
       const reply = object(raw);
       if (reply.version !== 1 || reply.requestId !== id || reply.success !== true) { finish(); return; }
       const b = object(object(reply.data).sessionSwitchBlockers);
@@ -32,7 +33,7 @@ export function querySwitchBlockers(pi: ExtensionAPI, ctx: ExtensionContext, tim
         finish({ noRun, clear: noRun && !b.hasPendingResults && !b.hasPendingSupervisorRequest });
       } catch { finish(); }
     });
-    try { pi.events.emit('subagents:rpc:v1:request', { version: 1, requestId: id, method: 'status', params: { includeSessionSwitchBlockers: true } }); }
+    try { pi.events.emit(EVENTS.rpcRequest, { version: 1, requestId: id, method: 'status', params: { includeSessionSwitchBlockers: true } }); }
     catch { finish(); }
   });
 }

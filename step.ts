@@ -1,5 +1,6 @@
 import { isAbsolute, relative, sep } from 'node:path';
 import { commandStart, shellStatements, shellWords } from './shell.ts';
+import { LAUNCH_TOOL } from './runtime/index.ts';
 
 const secretWords = 'token|secret|password|passwd|pwd|key|auth|credential|cookie';
 const secretName = new RegExp(secretWords, 'i');
@@ -196,7 +197,7 @@ export function summarizeStep(tool: string, inputs?: unknown, worktree?: string,
     case 'read': case 'edit': case 'write': detail = path('path', 'filePath'); break;
     case 'grep': case 'find': detail = maskSecrets(str('pattern') ?? '') || path('path'); break;
     case 'ls': detail = path('path'); break;
-    case 'subagent': {
+    case LAUNCH_TOOL: {
       const options = args.options as { label?: unknown } | undefined;
       const label = str('label') ?? (typeof options?.label === 'string' ? options.label : undefined);
       const agent = maskSecrets(str('agent') ?? str('action') ?? '').replace(/\.team-[a-z0-9-]+$/u, '');

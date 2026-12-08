@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { canPruneMainTeam, mainLeadLive, mainRecord, mainTeamId, processIdentity } from './main-team.ts';
 import { teamDetails } from './frame.ts';
 import { teamToken } from './herdr-status.ts';
-import { hasParticipantRow } from './subagents.ts';
+import { hasParticipantRow } from './runtime/index.ts';
 import { mainHistory } from './main-board.ts';
 import { occupiedSlots, reservationActive } from './main.ts';
 import { cleanGoal, namePattern, ownTeam, refreshIdentity, teamScope, teamTitle, type Participant, type Team } from './registry.ts';

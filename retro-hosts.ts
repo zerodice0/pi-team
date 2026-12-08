@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { mainConfigPath, readJson } from './registry.ts';
 import { retroSchemaVersion, type RetroExport } from './retro-export.ts';
 import { validateRetroReport } from './retro-schema.ts';
+import { MEMBER_ENV } from './runtime/index.ts';
 
 const maxHosts = 16;
 const maxOutput = 8 * 1024 * 1024;
@@ -55,7 +56,7 @@ function remoteCommand(since: Date, now: Date, all: boolean) {
   // The login shell only parses `exec /bin/sh -c` and one literal string. The script has
   // no single quotes or backslashes, so POSIX shells, fish and csh agree on its quoting.
   // The frame lets us ignore startup output from that shell before the command runs.
-  const script = `unset PI_SUBAGENT_CHILD; echo; echo ${frame.trim()}; cd /tmp && ` +
+  const script = `unset ${MEMBER_ENV}; echo; echo ${frame.trim()}; cd /tmp && ` +
     'PATH="$HOME/.pi/agent/bin:$HOME/.local/bin:$HOME/bin:$PATH" ' +
     `${envStart}=${start} ${envEnd}=${end} exec pi --offline --no-session -p "/team retro --json${all ? ' --all' : ''}" </dev/null`;
   return `exec /bin/sh -c '${script}'`;
