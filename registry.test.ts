@@ -171,6 +171,30 @@ test('concurrent processes never share a lock', async () => {
   lines.forEach((line, i) => assert.equal(line, i % 2 ? 'out' : 'in'));
 });
 
+// Ledger writers outside the mail lock exist (route changes, model fallbacks), so several processes append
+// at once. Each append is one write to a file opened for append, which the OS places whole at the end.
+test('concurrent unlocked appends from several processes never mix lines', async () => {
+  const dir = join(temp, 'ledger-race');
+  mkdirSync(dir, { recursive: true });
+  const script = `
+    import { appendLedger } from ${JSON.stringify(new URL('./registry.ts', import.meta.url).href)};
+    const [dir, who] = process.argv.slice(1);
+    const body = who.repeat(5000);
+    for (let i = 0; i < 150; i++) appendLedger(dir, [{ event: 'route', at: i, id: who + i, body }, { event: 'fallback', at: i, id: who + i + 'b', body }]);`;
+  const run = (who: string) => new Promise<number | null>(done => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir, who], { env: process.env, stdio: 'ignore' });
+    child.on('exit', code => done(code));
+  });
+  assert.deepEqual(await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map(run)), [0, 0, 0, 0, 0, 0]);
+  const lines = readFileSync(join(dir, 'ledger.jsonl'), 'utf8').split('\n');
+  assert.equal(lines.pop(), '');
+  assert.equal(lines.length, 6 * 150 * 2);
+  for (const line of lines) {
+    const entry = JSON.parse(line) as { id: string; body: string };
+    assert.equal(entry.body, entry.id[0].repeat(5000), 'a line holds one writer\'s entry whole');
+  }
+});
+
 test('a lead whose PID was reused by another process is not live, members keep the PID check', { skip: !ownIdentity() }, () => {
   const lead = { key: 'lead', pid: process.pid, state: 'idle' as const };
   assert.equal(isLive(lead), true);

@@ -577,6 +577,9 @@ export function mailLabeler(events: readonly LedgerEntry[], listed: readonly Tea
     return full ? address : key;
   };
 }
+// One write of whole lines to a file opened for append: the OS places it at the end in one piece, so the
+// processes that append without the mail lock (route changes, model fallbacks) cannot mix lines with
+// mail entries. Keep it a single write; ledger() still skips a damaged line if one ever appears.
 export function appendLedger(dir: string, entries: LedgerEntry[]) {
   if (entries.length) appendFileSync(join(dir, 'ledger.jsonl'), entries.map(e => JSON.stringify(e) + '\n').join(''), { mode: 0o600 });
 }
