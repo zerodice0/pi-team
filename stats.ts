@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { commandStart, shellStatements, shellWords } from './shell.ts';
 import { classifyLeadBash, leadTeamPath, memberReportPath, type Coordination, type LeadBash } from './lead-bash.ts';
@@ -13,6 +13,9 @@ import { maxSkillSearches, skillHitLines, skillHitSummary, skillSearchFrom, used
 import { notifyCheckpoint, readCheckpointLimits, type CheckpointLimits, type CheckpointNotice } from './checkpoint.ts';
 import { candidateRework, coordinatorQuality, hasQualityInput, qualityLines, qualityTaskId, reviewerFindings, type QualityInput, type RunQuality } from './quality.ts';
 import { runSessionFile } from './runtime/index.ts';
+import { listedSkills, skillDocs } from './skill-list.ts';
+// They moved to skill-list.ts so skill-gate.ts can read them without loading this module.
+export { listedSkills, skillDocs };
 
 // One record per participant session: which skills it was offered, read, or ran scripts from, and
 // what the run cost. Records outlive their teams (teams are archived), so role and skill choices can be
@@ -28,20 +31,6 @@ export interface SkillDoc { name: string; file: string; turn: number; kind?: 're
 export type SkillSource = 'role' | 'optional' | 'repository' | 'instructions' | 'other';
 // One observation per distinct script named by an execution tool call, not proof of success.
 export interface SkillScript { name: string; file: string; turn: number }
-// Documents of a skill besides SKILL.md, as paths inside its folder.
-export function skillDocs(dir: string, depth = 3): string[] {
-  const walk = (at: string, left: number): string[] => {
-    let names: string[] = [];
-    try { names = readdirSync(at); } catch { return []; }
-    return names.flatMap(n => {
-      const path = join(at, n);
-      let folder = false;
-      try { folder = statSync(path).isDirectory(); } catch { return []; }
-      return folder ? (left > 0 && !n.startsWith('.') ? walk(path, left - 1) : []) : /\.md$/i.test(n) && n !== 'SKILL.md' ? [path] : [];
-    });
-  };
-  return walk(dir, depth).map(p => p.slice(dir.length + 1)).sort();
-}
 export interface RunStat {
   v: 1; team: string; teamKind?: 'main' | 'worktree'; preset: string; repo: string; role: string; key: string; sessionId: string;
   task?: string; startedAt: number; endedAt: number; state: string; resumed: boolean; models: string[];
@@ -202,36 +191,6 @@ const inForm = (b?: RunStat['brief']) => !!b && !b.unchecked && b.missing.length
 const recordedBrief = (r: Pick<RunStat, 'task' | 'brief'>) => isRevivalNotice(r.task) ? undefined : r.brief;
 const silentReport = (r?: { chars: number; missing: string[] }) => !!r && r.chars < 80 && r.missing.length > 0;
 const formalReport = (r?: RunStat['report']) => !!r && !r.unchecked && !silentReport(r) && r.missing.length === 0;
-// pi-subagents and pi both list skills as <skill><name/><description/><location/></skill>.
-export function listedSkills(prompt: string) {
-  const block = /<available_skills>[\s\S]*?<\/available_skills>/.exec(prompt)?.[0] ?? '';
-  const entries = [...block.matchAll(/<skill>[\s\S]*?<name>([^<]+)<\/name>[\s\S]*?<location>([^<]+)<\/location>[\s\S]*?<\/skill>/g)];
-  const skills = new Map(entries.map(m => [m[1].trim(), { name: m[1].trim(), dir: dirname(m[2].trim()) }]));
-  const add = (name: string, dir: string) => {
-    const home = process.env.HOME;
-    const resolved = home ? dir.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/)/, home) : dir;
-    if (!skills.has(name)) skills.set(name, { name, dir: resolved });
-  };
-  const instructed = new Set<string>();
-  for (const instructions of prompt.matchAll(/<project_instructions\s+path="([^"]+)"\s*>([\s\S]*?)<\/project_instructions>/g)) {
-    if (!/^(?:AGENTS(?:\.override)?|CLAUDE)\.md$/i.test(basename(instructions[1]))) continue;
-    // Quoted paths can contain spaces. Unquoted paths end at whitespace or markdown punctuation.
-    const paths = /`([^`\r\n]+\/SKILL\.md)`|"([^"\r\n]+\/SKILL\.md)"|'([^'\r\n]+\/SKILL\.md)'|([^\s"'`()<>]+\/SKILL\.md)\b/g;
-    for (const path of instructions[2].matchAll(paths)) {
-      const dir = dirname(path[1] ?? path[2] ?? path[3] ?? path[4]);
-      const name = [...skills.values()].find(s => basename(s.dir) === basename(dir))?.name ?? basename(dir);
-      const skillDir = isAbsolute(dir) || /^(?:~|\$HOME|\$\{HOME\})(?=\/)/.test(dir) ? dir : resolve(dirname(instructions[1]), dir);
-      instructed.add(name);
-      add(name, skillDir);
-    }
-  }
-  const core: string[] = [];
-  for (const m of prompt.matchAll(/^Core skill (\S+): this is how you work in this role, so follow it\. Its whole text is below; do not read its SKILL\.md again\. Its other files are in (.+); resolve its relative paths there\.$/gm)) {
-    core.push(m[1]);
-    add(m[1], m[2]);
-  }
-  return { chars: block.length, skills: [...skills.values()], core, instructed };
-}
 export function recordListedSkills(stat: RunStat, prompt: string, checkout: string, role?: Pick<Role, 'skills' | 'core' | 'optionalSkills'>) {
   const found = listedSkills(prompt);
   stat.skills.listed = [...new Set([...stat.skills.listed, ...found.skills.map(s => s.name)])];

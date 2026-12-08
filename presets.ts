@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { reaTools } from './rea-mcp/extension.ts';
 import { reviewToolNames } from './repo-tools/names.ts';
-import { ambientScope, effectiveModels, readOverrides } from './overrides.ts';
+import { ambientScope, effectiveModels, readOverrides } from './override-store.ts';
 import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillCatalog, roleSkillsDir, type RepoSkills, type SkillAssignments } from './skills.ts';
 import { gatedTool, skillSkipTool } from './skill-gate.ts';
 import { exists, locked, log, namePattern, names, readJson, readText, remove, root, teamDir, writeJson } from './registry.ts';

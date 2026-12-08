@@ -3,7 +3,7 @@ import { Type } from 'typebox';
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { listedSkills, skillDocs } from './stats.ts';
+import { listedSkills, skillDocs } from './skill-list.ts';
 import { reviewToolNames } from './repo-tools/names.ts';
 
 // A member's listed skills are how its role works, but the list itself only says "read a skill when
