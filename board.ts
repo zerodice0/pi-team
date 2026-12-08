@@ -447,7 +447,9 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       const main = t.kind === 'main';
       const label = main && (mainTitles.get(title) ?? 0) > 1 ? `${clipText(title, 39)} (${t.id.slice(-6)})` : title;
       const preset = main && ownTeam(t, viewer) ? ` · ${oneLine(t.preset)}` : '';
-      const entries = ownTeam(t, viewer) && !d.decision ? memberEntries(d) : [];
+      const entries = ownTeam(t, viewer) ? memberEntries(d) : [];
+      // A decision request stays on the line (it asks the user to act), with the counts beside it once the board is hidden.
+      if (entries.length && d.decision) return `${teamIcon(t)} ${label}${preset} ${summary}${board ? '' : ` · ${memberCounts(entries)}`}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
       if (entries.length) {
         const state = board ? '' : ` ${memberCounts(entries)}`;
         return `${teamIcon(t)} ${label}${preset}${state}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;

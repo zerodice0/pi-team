@@ -1,6 +1,7 @@
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { after, test } from 'node:test';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { Pending } from './decision-store.ts';
 import type { Participant, Team } from './registry.ts';
 
 const temp = mkdtempSync(join(tmpdir(), 'pi-team-member-widget-'));
@@ -19,7 +21,9 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
+const registry = await import('./registry.ts');
+const { setMainDisplaySession, teamDir, writeJson } = registry;
+const { makeSlug, savePage, writeData } = await import('./decision-store.ts');
 const { status, widget } = await import('./board.ts');
 const { teamPanel } = await import('./panel.ts');
 const { memberEntries, memberLines } = await import('./member-widget.ts');
@@ -125,6 +129,33 @@ test('the teams line says the board’s counts in its words while the board is h
   assert.match(hidden[0], / claude 2 working · 1 waiting · 1 idle$/);
   s.state.panel = false;
   assert.doesNotMatch(s.lines()[0], /working|waiting|idle/);
+});
+
+test('a decision request stays on the teams line, with the counts beside it only while the board is hidden', t => {
+  const cwd = checkout('decision');
+  const main = fixture('m-decision', cwd, 'owner-decision');
+  setMainDisplaySession(main.session);
+  const s = session(cwd, 'owner-decision');
+  t.after(() => { setMainDisplaySession(undefined); s.stop(); });
+  member(main, 'scout-1', { startedAt: 1 });
+  member(main, 'scout-2', { startedAt: 2, state: 'waiting' });
+  member(main, 'scout-3', { startedAt: 3 });
+  member(main, 'scout-4', { startedAt: 4 });
+  member(main, 'scout-5', { startedAt: 5 });
+  const slug = makeSlug();
+  const store = join(registry.root, 'decision-pages');
+  const url = `http://127.0.0.1:9/${slug}/`;
+  savePage(store, { slug, owner: 'main:owner-decision', page: { title: 'Pick one' } as Pending['page'], published: Date.now(), url, transport: { builtIn: { bind: '127.0.0.1', port: 9 } } });
+  writeData(join(store, 'owners', `${createHash('sha256').update('main:owner-decision').digest('hex')}.json`), slug);
+  s.refresh();
+  // Board on screen: the teams line, the link line and the board's two rows make four rows at most.
+  const shown = s.lines().map(plain);
+  assert.equal(shown.length, 4);
+  assert.match(shown[0], /^teams: \S+ main team · \S+ · claude \? needs you$/);
+  assert.equal(shown[1], `? needs you: ${url}`);
+  s.state.panel = true;
+  const hidden = s.lines().map(plain);
+  assert.deepEqual(hidden, [`${shown[0]} · 4 working · 1 waiting`, shown[1]]);
 });
 
 test('five live members fill two aligned rows with one symbol per state, and overflow ends in +N', t => {
