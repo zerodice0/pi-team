@@ -1,6 +1,6 @@
 // A stand-in for `pi --mode json` in tests: reports to the run folder like the member extension would,
 // without a model. The brief decides what it does: "SLEEP <ms>" waits, "FAIL" ends failed,
-// "IGNORE_STOP" never reads control files, "IGNORE_TERM" survives SIGTERM (it leaves term-received.txt behind).
+// "HANG_AFTER_STOP" records `stopped` on a stop command and then stays alive, "IGNORE_STOP" never reads control files, "IGNORE_TERM" survives SIGTERM (it leaves term-received.txt behind).
 import { readFileSync, writeFileSync, readdirSync, renameSync } from 'node:fs';
 import { processIdentity } from '../../../registry.ts';
 import { join } from 'node:path';
@@ -28,6 +28,7 @@ const poll = brief.includes('IGNORE_STOP') ? undefined : setInterval(() => {
   for (const name of readdirSync(control).filter(n => n.endsWith('.json'))) {
     renameSync(join(control, name), join(control, `${name}.done`));
     const c = JSON.parse(readFileSync(join(control, `${name}.done`), 'utf8'));
+    if (c.type === 'stop' && brief.includes('HANG_AFTER_STOP')) { writeFileSync(join(dir, 'result.md'), ''); status({ state: 'stopped', startedAt, endedAt: Date.now(), sessionFile: join(dir, 'session.jsonl') }); clearInterval(poll); continue; }
     if (c.type === 'stop') end('stopped', '');
     if (c.type === 'interrupt') end('paused', 'interrupted');
   }

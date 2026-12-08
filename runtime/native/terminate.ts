@@ -40,7 +40,7 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 const running = new Map<string, Promise<void>>();
 
 /**
- * Ends a live run whose member has not ended it: SIGTERM now, SIGKILL after the kill grace if the process
+ * Ends a run whose member process has not exited: SIGTERM now, SIGKILL after the kill grace if the process
  * is still the run's. Once the process is gone and the run has no final record of its own, `how` becomes
  * its final state. A pid that cannot be confirmed gets no signal and the run is left as it is.
  */
@@ -51,7 +51,9 @@ export function endRun(team: string, runId: string, how: Ending): Promise<void> 
   const job = (async () => {
     const signal = async (name: 'SIGTERM' | 'SIGKILL') => {
       const status = readStatus(team, runId);
-      if (!status || !isLiveState(status.state) || await checkProcess(status.pid, status.identity) !== 'same') return false;
+      // The process decides, not the run's state: a member that wrote its final state and then hung while
+      // shutting down is still a process to end.
+      if (!status || await checkProcess(status.pid, status.identity) !== 'same') return false;
       try { process.kill(-status.pid!, name); } catch { return false; }
       return true;
     };

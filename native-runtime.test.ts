@@ -174,6 +174,25 @@ test('stop escalates to SIGTERM and then SIGKILL for a member that ignores both'
   } finally { Object.assign(killTiming, timing); }
 });
 
+test('a member that records stopped and then hangs while exiting still gets SIGTERM and SIGKILL', async () => {
+  const timing = { ...killTiming };
+  Object.assign(killTiming, { termGraceMs: 100, killGraceMs: 300 });
+  try {
+    const id = team();
+    const s = await lead(id);
+    const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 HANG_AFTER_STOP IGNORE_TERM' }));
+    await until(() => readStatus(id, runId)?.state === 'running', 20_000);
+    const pid = readStatus(id, runId)!.pid!;
+    await s.call('member_stop', { run: runId, mode: 'stop' });
+    await until(() => readStatus(id, runId)?.state === 'stopped', 20_000);
+    assert.equal(pidLive(pid), true, 'the member is stopped on record but its process is still there');
+    await until(() => !pidLive(pid), 20_000);
+    assert.ok(existsSync(join(teamDir(id), 'runs', runId, 'term-received.txt')), 'SIGTERM came first');
+    assert.equal(readStatus(id, runId)?.state, 'stopped');
+    await s.emit('session_shutdown');
+  } finally { Object.assign(killTiming, timing); }
+});
+
 test('no signal goes to a pid that cannot be shown to be the run\'s process', async () => {
   const id = team();
   const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });

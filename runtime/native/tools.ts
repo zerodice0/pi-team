@@ -96,9 +96,9 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       const mode = p.mode ?? 'interrupt';
       sendControl(r.team, r.runId, { type: mode });
       // A member that has not ended by itself after the grace gets SIGTERM, then SIGKILL (see terminate.ts).
-      if (mode === 'stop') setTimeout(() => {
-        if (isLiveState(currentStatus(r.team, r.runId)?.state)) void endRun(r.team, r.runId, { state: 'stopped' }).catch(() => {});
-      }, killTiming.termGraceMs).unref();
+      // The check is of the process, not the run's state: a member that recorded `stopped` and then hung
+      // while shutting down still gets the signals, and an exited one gets none.
+      if (mode === 'stop') setTimeout(() => { void endRun(r.team, r.runId, { state: 'stopped' }).catch(() => {}); }, killTiming.termGraceMs).unref();
       return text(`${mode === 'stop' ? 'Stopping' : 'Interrupting'} ${r.runId}.`);
     } });
   pi.registerTool({ name: 'member_status', label: 'Member status', description: 'One line per run of this team, or one run in detail.',
