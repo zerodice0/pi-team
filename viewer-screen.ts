@@ -2,7 +2,7 @@
 // member and back does not redraw the main screen in between.
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { Component, Focusable, TUI } from '@earendil-works/pi-tui';
-import { memberActions, runFolder, teamRun, teamRuns } from './runtime/index.ts';
+import { memberActions, runFolder, teamRun, teamRunsReader } from './runtime/index.ts';
 import { FocusView } from './viewer-focus.ts';
 import { HubView } from './viewer-hub.ts';
 import { loadPiParts, piKit, plainKit, type Kit, type PiParts } from './viewer-render.ts';
@@ -35,7 +35,7 @@ export async function showViewer(ctx: ExtensionContext, team: string, current: (
         focus.focused = focused;
         tui.requestRender();
       };
-      const hub = new HubView({ runs: () => teamRuns(team), actions: memberActions, open: run => openRun(run.runId), close: () => done(), render: () => tui.requestRender(), title: team });
+      const hub = new HubView({ runs: teamRunsReader(team), actions: memberActions, open: run => openRun(run.runId), close: () => done(), render: () => tui.requestRender(), title: team });
       const timer = setInterval(() => { if (!focus) { hub.refresh(); tui.requestRender(); } }, HUB_REFRESH_MS);
       timer.unref();
       const view: Component & Focusable & { dispose(): void } = {

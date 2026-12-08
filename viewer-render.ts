@@ -69,20 +69,24 @@ class PlainTool implements ToolPiece {
 }
 
 /** The pair: calls go to the plain piece (it keeps the state) and to the pi component while that works; render asks pi first. */
-function dual<P extends Piece>(plain: P, make: () => P): P {
+function dual<P extends Piece>(plain: P, make: () => P, dispose?: (piece: P) => void): P {
   let real: P | undefined;
   try { real = make(); } catch { real = undefined; }
+  const discard = (piece: P) => {
+    real = undefined;
+    try { dispose?.(piece); } catch { /* keep the plain fallback even if cleanup fails */ }
+  };
   return new Proxy(plain, {
     get(target, prop) {
       const own = (target as any)[prop];
       if (typeof own !== 'function') return own;
       return (...args: unknown[]) => {
         if (prop === 'render') {
-          if (real) { try { return real.render(args[0] as number); } catch { real = undefined; } }
+          if (real) { try { return real.render(args[0] as number); } catch { discard(real); } }
           return own.apply(target, args);
         }
         const out = own.apply(target, args);
-        if (real) { try { (real as any)[prop](...args); } catch { real = undefined; } }
+        if (real) { try { (real as any)[prop](...args); } catch { discard(real); } }
         return out;
       };
     },
@@ -123,11 +127,12 @@ export function piKit(mod: PiParts, ui: TUI, cwd: string): Kit {
       const c = new AssistantMessageComponent(message, hide, theme(), undefined, OUTPUT_PAD);
       return { render: w => c.render(w), update: (m, streaming) => c.updateContent(m, streaming), setHideThinking: h => c.setHideThinkingBlock(h) };
     }),
+    // A final result lets pi stop its redraw timer before we fall back to the plain tool.
     tool: (name, id, args) => dual(plainKit.tool(name, id, args), () => {
       const c = new ToolExecutionComponent(name, id, args, { outputPad: OUTPUT_PAD }, definitions[name] as any, ui, cwd);
       return { render: w => c.render(w), updateArgs: a => c.updateArgs(a), started: () => c.markExecutionStarted(), argsDone: () => c.setArgsComplete(),
         result: (r, partial) => c.updateResult(r as any, partial), setExpanded: e => c.setExpanded(e) };
-    }),
+    }, piece => piece.result({ content: [], isError: false }, false)),
   };
 }
 
@@ -247,13 +252,15 @@ export class Transcript {
    * must not leave one running.
    */
   finish() {
+    let changed = false;
     for (const entry of this.tools.values()) {
       if (!entry.open) continue;
       entry.open = false; entry.done = true;
       entry.piece.result(entry.last ?? { content: [], isError: false }, false);
       entry.block.touch();
+      changed = true;
     }
-    this.version++;
+    if (changed) this.version++;
   }
   /** `ctrl+o`: tool output and thinking open or closed together. */
   toggle() {

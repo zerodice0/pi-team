@@ -13,7 +13,7 @@ export const LIVE_TEXT_MAX = 48_000;
 export const LIVE_TOOL_MAX = 16_000;
 /** A string argument of a streaming tool call (the content of a write, say) keeps this many last characters. */
 const LIVE_ARG_MAX = 8_000;
-export const LIVE_THROTTLE_MS = 150;
+const LIVE_THROTTLE_MS = 150;
 
 export interface LiveTool { name: string; args: unknown; text: string; startedAt: number; truncated?: boolean }
 export interface LiveSnapshot {
@@ -25,11 +25,11 @@ export interface LiveSnapshot {
 const tail = (text: string, max: number) => text.length > max ? `…${text.slice(text.length - max + 1)}` : text;
 
 /** The arguments of a tool call with long string values cut to their last characters. */
-export const liveArgs = (args: unknown) => args && typeof args === 'object' && !Array.isArray(args)
+const liveArgs = (args: unknown) => args && typeof args === 'object' && !Array.isArray(args)
   ? Object.fromEntries(Object.entries(args as object).map(([key, value]) => [key, typeof value === 'string' ? tail(value, LIVE_ARG_MAX) : value])) : args;
 
 /** The message without what a viewer never draws (signatures, raw partial JSON) and with long parts cut. */
-export function liveMessage(message: Record<string, any>) {
+function liveMessage(message: Record<string, any>) {
   const content = Array.isArray(message.content) ? message.content.map((part: any) => {
     if (part?.type === 'text') return { type: 'text', text: tail(String(part.text ?? ''), LIVE_TEXT_MAX) };
     if (part?.type === 'thinking') return { type: 'thinking', thinking: tail(String(part.thinking ?? ''), LIVE_TEXT_MAX) };

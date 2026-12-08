@@ -177,8 +177,8 @@ pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 
 
 | 명령 | 구성원 확장이 하는 일 |
 |---|---|
-| `steer {message}` | `pi.sendUserMessage(message, { deliverAs: 'steer' })` |
-| `follow_up {message}` | `pi.sendUserMessage('[Team lead instruction]\n' + message, { deliverAs: 'followUp' })` (`steer`도 같은 머리말) |
+| `steer {message}` | `pi.sendUserMessage(머리말 + '\n' + message, { deliverAs: 'steer' })`. 팀장이 보낸 지시에는 `[Team lead instruction]`, 구성원 보기 화면에서 사용자가 보낸 지시에는 `[User instruction]`을 붙입니다. |
+| `follow_up {message}` | `pi.sendUserMessage('[Team lead instruction]\n' + message, { deliverAs: 'followUp' })` |
 | `interrupt` | `ctx.abort()`. 지금 턴을 멈추고 자식이 종료하며, 상태는 `paused`입니다. `member_resume`이 세션 파일로 새 자식을 띄워 이어 갑니다. pi-subagents도 interrupt하면 자식 세션을 끝내고 run을 `paused`로 두며, `resume`이 저장된 세션 파일로 새 자식을 띄우므로 팀장이 보는 동작은 같습니다. |
 | `stop` | `ctx.abort()` 뒤 `ctx.shutdown()`. 정해진 시간 안에 끝나지 않으면 소유 세션의 런타임이 프로세스 그룹에 SIGTERM을 보냅니다. 실제 구현(`tools.ts` `member_stop`, `terminate.ts`): 제어 파일을 넣고 10초 뒤 프로세스 그룹에 SIGTERM, 다시 5초 뒤에도 남아 있으면 SIGKILL을 보냅니다. 신호를 보내기 직전마다 pid의 시작 시각과 부팅 ID가 기록과 같은지 확인하고, 확인할 수 없으면 보내지 않습니다. 기준은 run 상태가 아니라 프로세스이므로, 최종 상태를 쓴 뒤 멈춘 프로세스도 신호를 받습니다. 프로세스가 사라졌는데 최종 기록이 없으면 소유 세션이 `stopped`를 씁니다. |
 

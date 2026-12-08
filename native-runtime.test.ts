@@ -11,7 +11,7 @@ import { loadNativeRuntime } from './runtime/index.ts';
 import { openRuns } from './runtime/runs-view.ts';
 import { resultNotice } from './fence.ts';
 import { launchDefinition } from './native-lead.ts';
-import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
+import { isDeliveryChange, resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { readLive } from './runtime/viewer-data.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
@@ -524,6 +524,18 @@ test('a process that dies without a final record is lost and still delivered', a
   assert.equal(readStatus(id, runId)?.state, 'lost');
   assert.match(s.sent.at(-1)!.message.content, /Member coder lost: gone/);
   await s.emit('session_shutdown');
+});
+
+test('delivery watcher ignores live snapshots, their atomic temp files and stderr', () => {
+  const run = 'r-abcdefgh-000001';
+  for (const file of ['stderr.log', 'live.json', 'live.json.123.abcdef123456.tmp']) {
+    assert.equal(isDeliveryChange(file), false, file);
+    assert.equal(isDeliveryChange(join(run, file)), false, file);
+  }
+  for (const file of ['status.json', 'status.json.123.abcdef123456.tmp', 'delivery.json', 'result.md']) {
+    assert.equal(isDeliveryChange(join(run, file)), true, file);
+  }
+  assert.equal(isDeliveryChange(null), true, 'a watcher can omit the path');
 });
 
 test('the label in a result message is cut without splitting an emoji', () => {

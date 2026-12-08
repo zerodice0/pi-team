@@ -44,7 +44,7 @@ export function hubLine(run: RunView, summary: Summary | undefined, selected: bo
 }
 
 /** Usage per run, read from the session files as they grow: a live run is followed, a finished one is read once. */
-export class SummaryCache {
+class SummaryCache {
   private live = new Map<string, { tail: SessionTail; file: string; summary: Summary }>();
   private done = new Map<string, Summary>();
   get(run: RunView): Summary | undefined {
@@ -133,7 +133,7 @@ export class HubView {
       : [{ left: [['  '], ['No members yet: runs started with member_run show here.', 'label']] }];
     const hint = this.note ? [this.note.text, this.note.tone] as Segment : ['↑↓ select · enter open · x stop · esc close', 'dim'] as Segment;
     const lines = [
-      edge(width, ['╭', '╮'], ` ${fg('title', 'Members', true)} ${fg('label', this.deps.title)} `, ` ${fg('label', `${live} live · ${this.runs.length - live} finished${this.older ? ` (+${this.older} older)` : ''}${total ? ` · ${money(total)}` : ''}`)} `),
+      edge(width, ['╭', '╮'], ` ${fg('title', 'Members', true)} ${fg('label', this.deps.title)} `, ` ${fg('label', `${live} live · ${this.runs.length - live} finished${this.older ? ` (+${this.older} older)` : ''}${total ? ` · listed cost ${money(total)}` : ''}`)} `),
       row(BLANK, width),
       ...body.map(line => row(line, width)),
     ];

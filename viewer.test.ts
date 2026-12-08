@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { join } from 'node:path';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { FocusView, submitText } from './viewer-focus.ts';
 import { FINISHED_SHOWN, hubLine, hubOrder, HubView } from './viewer-hub.ts';
 import { piKit, plainKit, Transcript, type Kit, type PiParts, type Piece } from './viewer-render.ts';
 import { isKeyRelease, isKeyRepeat } from '@earendil-works/pi-tui';
 import { LeftTwice, memberViewer, TAP_MAX_MS, TAP_MIN_MS } from './viewer.ts';
-import type { MemberActions, RunView } from './runtime/index.ts';
+import { teamDir, writeJson } from './registry.ts';
+import { openRuns, teamRun, teamRunsReader, type MemberActions, type RunView } from './runtime/index.ts';
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const run = (over: Partial<RunView> = {}): RunView => ({ runId: 'r-1', role: 'scout', label: 'look', state: 'running', live: true, startedAt: 1000, ...over });
@@ -168,6 +170,23 @@ test('when pi components cannot be built or draw, the viewer draws plain text in
   }
 });
 
+test('falling back from a live pi tool finishes it before discarding it', () => {
+  const log: string[] = [];
+  const parts = { ToolExecutionComponent: class {
+    render() { throw new Error('cannot draw'); }
+    setExpanded() {}
+    markExecutionStarted() { log.push('started'); }
+    updateResult(_result: unknown, partial: boolean) { log.push(partial ? 'partial' : 'final'); }
+  } } as unknown as PiParts;
+  const t = new Transcript(piKit(parts, {} as any, '/'));
+  t.applyLive({ v: 1, at: 1, message: { role: 'assistant', timestamp: 1, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] },
+    tools: { c1: { name: 'bash', args: {}, text: 'output', startedAt: 1 } } }, true);
+  assert.match(strip(t.render(60).join('\n')), /output/);
+  assert.deepEqual(log, ['started', 'partial', 'final']);
+  t.finish();
+  assert.equal(log.length, 3, 'the failed pi component has already been discarded');
+});
+
 test('pi components that draw are used', () => {
   const ok: PiParts = { AssistantMessageComponent: class { render() { return ['PI-ASSISTANT']; } updateContent() {} setHideThinkingBlock() {} }, ToolExecutionComponent: class { render() { return ['PI-TOOL']; } updateArgs() {} markExecutionStarted() {} setArgsComplete() {} updateResult() {} setExpanded() {} },
     UserMessageComponent: class { render() { return ['PI-USER']; } }, getMarkdownTheme: () => ({}) } as any;
@@ -255,6 +274,30 @@ test('a run that is no longer live finishes its running tools and drops the stre
   t.applyLive({ v: 1, at: 1, tools: { c1: { name: 'bash', args: {}, text: 'x', startedAt: 1 } } }, true);
   t.applyLive(undefined, false);
   assert.deepEqual(log, ['partial', 'final']);
+  const drawn = t.render(60);
+  t.applyLive(undefined, false);
+  assert.equal(t.render(60), drawn, 'polling an ended run does not rebuild unchanged lines');
+});
+
+test('the hub reuses finished run rows but refreshes live and corrected states', () => {
+  const team = 'viewer-cached-runs';
+  const ended = 'r-abcdefgh-000001', active = 'r-abcdefgh-000002';
+  const path = (runId: string, file: string) => join(teamDir(team), 'runs', runId, file);
+  for (const runId of [ended, active]) writeJson(path(runId, 'spec.json'), { role: 'scout', createdAt: runId === ended ? 1 : 2 });
+  writeJson(path(ended, 'status.json'), { state: 'lost', endedAt: 5 });
+  writeJson(path(ended, 'delivery.json'), { state: 'delivered' });
+  writeJson(path(active, 'status.json'), { state: 'starting', at: 1 });
+  const read = teamRunsReader(team);
+  const first = read(10);
+  assert.deepEqual(first.map(r => r.state), ['lost', 'starting']);
+  const later = read(30_002);
+  assert.equal(later[0], first[0]);
+  assert.equal(later[1].state, 'lost', 'past the starting grace period');
+  assert.equal(read(10)[1].live, true, 'inferred lost states are never cached');
+  writeJson(path(ended, 'status.json'), { state: 'timed_out', endedAt: 6 });
+  assert.equal(read(10)[0].state, 'timed_out', 'a replaced status invalidates the cached row');
+  assert.equal(teamRun(team, ended, 10)?.state, 'timed_out');
+  assert.deepEqual(openRuns(team, 10).map(r => r.runId), [active], 'the panel still hides delivered runs');
 });
 
 test('a finished run shows its settled usage, and only the latest finished runs are listed', () => {
@@ -263,11 +306,14 @@ test('a finished run shows its settled usage, and only the latest finished runs 
   const text = strip([...hubLine(done, summary, false, 10_000).left, ...(hubLine(done, summary, false, 10_000).right ?? [])].map(([t]) => t).join(''));
   assert.ok(text.includes('$0.25') && text.includes('150') && text.includes('haiku-5-5'), text);
   assert.equal(text.includes('$9.0'), false);
-  const many = Array.from({ length: 25 }, (_, i) => run({ runId: `d${i}`, live: false, state: 'done', endedAt: i }));
-  const listed = hubOrder([...many, run({ runId: 'live' })]);
+  const many = Array.from({ length: 25 }, (_, i) => run({ runId: `d${i}`, live: false, state: 'done', endedAt: i, usage: { input: 1, output: 1, cost: 1 } }));
+  const all = [...many, run({ runId: 'live' })];
+  const listed = hubOrder(all);
   assert.equal(listed.length, 1 + FINISHED_SHOWN);
   assert.equal(listed[0].runId, 'live');
   assert.equal(listed[1].runId, 'd24');
+  const hub = new HubView({ runs: () => all, actions: () => undefined, open: () => {}, close: () => {}, render: () => {}, title: 't' });
+  assert.match(strip(hub.render(100, 12)[0]), /20 finished \(\+5 older\) · listed cost \$20\.0/);
 });
 
 test('text from run files is cleaned of control characters before it is drawn', () => {
