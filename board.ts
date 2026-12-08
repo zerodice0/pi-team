@@ -5,7 +5,7 @@ import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
 import { activity, BG, BG_OFF, clip, decisionLines, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, teamDetails, teamHeadingRight, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
-import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
+import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, takeLedgerWarnings, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
@@ -467,7 +467,10 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
     if (polling && !timer) timer = setInterval(safeRefresh, 2000).unref();
     if (!polling && timer) { clearInterval(timer); timer = undefined; }
   };
-  const safeRefresh = () => { try { refresh(); } catch (e) { ctx?.ui.notify(String(e), 'warning'); } };
+  const safeRefresh = () => {
+    try { refresh(); } catch (e) { ctx?.ui.notify(String(e), 'warning'); }
+    for (const warning of takeLedgerWarnings()) ctx?.ui.notify(warning, 'warning');
+  };
   const feed = subagentFeed(pi, a => !a.startsWith('pi-team.'), safeRefresh);
   pi.on('session_start', (_e, c) => { ctx = c; safeRefresh(); });
   pi.on('agent_settled', safeRefresh);

@@ -188,7 +188,7 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
         .find(text => text.trim() && !isRevivalNotice(text)) : undefined;
       const task = taskResolved ? previous?.task : previous ? resumedTaskLabel(partRole, previous.task, oldSessionName, oldBrief) : undefined;
       row = { key, role: partRole, sessionId, sessionFile, pid: process.pid, at: now, startedAt: now,
-        processIdentity: lead && next.kind === 'main' ? processIdentity(process.pid) : undefined, state: 'idle', tokens: previous?.tokens ?? 0,
+        processIdentity: lead ? processIdentity(process.pid) : undefined, state: 'idle', tokens: previous?.tokens ?? 0,
         model: lastModel ?? (ctx.model && `${ctx.model.provider}/${ctx.model.id}`), level: lastLevel ?? pi.getThinkingLevel(), fallback,
         task, progress: progress(), sideEffects: previous?.sideEffects ?? false, changedPaths: previous?.changedPaths };
       diff(); persist(true);

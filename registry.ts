@@ -1,8 +1,8 @@
-import { appendFileSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { visibleWidth } from '@earendil-works/pi-tui';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import { visibleProgress, type TestProgress } from './progress.ts';
 import type { MainQuestion, MainState } from './main-state.ts';
@@ -230,23 +230,108 @@ export function pidLive(pid: number) {
   try { process.kill(pid, 0); return true; }
   catch (e) { if (errorCode(e) === 'ESRCH') return false; throw e; }
 }
+// A fingerprint of the process that holds `pid`, so a recycled PID is told apart from the original
+// process. Linux uses the boot id and start time, other systems the `lstart` that `ps` prints.
+export function processIdentity(pid: number) {
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (fields[0] === 'Z') return undefined;
+      const start = fields[19];
+      const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      if (start && boot) return `${boot}:${start}`;
+    } catch { /* Use ps if procfs is unavailable. */ }
+  }
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 150, killSignal: 'SIGKILL',
+    }).trim() || undefined;
+  } catch { return undefined; }
+}
+// The identity of a live process changes only when its PID is reused, so a short-lived cache keeps
+// hot liveness checks from spawning `ps` again and again.
+const identityCache = new Map<number, { at: number; identity: string | undefined }>();
+function recentIdentity(pid: number) {
+  const hit = identityCache.get(pid);
+  if (hit && Date.now() - hit.at < 5_000) return hit.identity;
+  const identity = processIdentity(pid);
+  if (identityCache.size > 256) identityCache.clear();
+  identityCache.set(pid, { at: Date.now(), identity });
+  return identity;
+}
+// True only when the process that recorded `identity` is certainly gone although its PID is in use again.
+// An unreadable identity (zombie, `ps` failure) is not proof, so it counts as still the same process.
+function pidReused(pid: number, identity: string | undefined) {
+  if (!identity) return false;
+  const current = recentIdentity(pid);
+  return !!current && current !== identity;
+}
 export class RegistryLockBusy extends Error {}
 const lockDelay = new Int32Array(new SharedArrayBuffer(4));
-// Synchronous, short critical sections only. The owner is written before publishing the lock.
+let ownIdentity: { pid: number; identity: string | undefined } | undefined;
+// What a lock file says about its holder. Locks written by older versions hold only the PID.
+function lockOwnerText() {
+  if (ownIdentity?.pid !== process.pid) ownIdentity = { pid: process.pid, identity: processIdentity(process.pid) };
+  return JSON.stringify({ pid: process.pid, identity: ownIdentity.identity });
+}
+function parseLockOwner(text: string | undefined): { pid: number; identity?: string } | undefined {
+  const value = text?.trim();
+  if (!value) return undefined;
+  try {
+    const parsed: unknown = value.startsWith('{') ? JSON.parse(value) : Number(value);
+    if (typeof parsed === 'number') return Number.isSafeInteger(parsed) && parsed > 0 ? { pid: parsed } : undefined;
+    const { pid, identity } = parsed as { pid?: unknown; identity?: unknown };
+    return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0
+      ? { pid, identity: typeof identity === 'string' ? identity : undefined } : undefined;
+  } catch { return undefined; }
+}
+function lockOwnerGone(text: string | undefined) {
+  const owner = parseLockOwner(text);
+  return !!owner && (!pidLive(owner.pid) || pidReused(owner.pid, owner.identity));
+}
+// Remove a lock whose holder is certainly dead. Only one process at a time may judge a lock (the
+// `.reclaim` guard), and the verdict is checked again under that guard. A live holder never deletes
+// someone else's lock and a new holder can only link while the path is absent, so the lock removed
+// is the very one that was judged stale.
+function reclaimStaleLock(path: string) {
+  const seen = readText(path);
+  if (!lockOwnerGone(seen)) return false;
+  const guard = `${path}.reclaim`;
+  const mine = `${guard}.${process.pid}.${randomBytes(6).toString('hex')}`;
+  writeFileSync(mine, lockOwnerText(), { flag: 'wx', mode: 0o600 });
+  try {
+    for (let tries = 0; ; tries++) {
+      try { linkSync(mine, guard); break; }
+      catch (e) {
+        if (errorCode(e) !== 'EEXIST') throw e;
+        // A reclaimer that died before releasing its guard must not block recovery forever.
+        if (tries > 0 || !lockOwnerGone(readText(guard))) return false;
+        remove(guard);
+      }
+    }
+    try {
+      if (readText(path) !== seen) return false;
+      remove(path);
+      return true;
+    } finally { remove(guard); }
+  } finally { remove(mine); }
+}
+// Synchronous, short critical sections only. The owner is written before publishing the lock, and a lock
+// whose owner process is gone (or whose PID now belongs to another process) is reclaimed.
 export function locked<T>(path: string, fn: () => T, retries = 50): T {
   mkdir(dirname(path));
   const owner = `${path}.${process.pid}.${randomBytes(6).toString('hex')}`;
-  writeFileSync(owner, String(process.pid), { flag: 'wx', mode: 0o600 });
+  writeFileSync(owner, lockOwnerText(), { flag: 'wx', mode: 0o600 });
   try {
-    for (let attempt = 0; ; attempt++) {
+    let reclaims = 0;
+    for (let attempt = 0; ; ) {
       try { linkSync(owner, path); break; }
       catch (e) {
         if (errorCode(e) !== 'EEXIST') throw e;
-        if (attempt === retries) {
-          const pid = retries ? Number(readText(path)) : 0;
-          const remedy = pid && !pidLive(pid) ? ' The owner is gone; remove this stale lock after checking that no related Pi session is active.' : '';
-          throw new RegistryLockBusy(`Registry lock busy: ${path}.${remedy}`);
-        }
+        if (reclaims < 3 && attempt % 10 === 0) { reclaims++; if (reclaimStaleLock(path)) continue; }
+        if (attempt >= retries) throw new RegistryLockBusy(`Registry lock busy: ${path}.`);
+        attempt++;
         Atomics.wait(lockDelay, 0, 0, 10);
       }
     }
@@ -341,8 +426,9 @@ export function members(team: string) {
   const dir = join(teamDir(team), 'members');
   return names(dir).filter(n => n.endsWith('.json')).map(n => readJson<Participant>(join(dir, n))).filter((m): m is Participant => !!m);
 }
-export function isLive(p?: Pick<Participant, 'state' | 'key' | 'pid'>) {
-  return !!p && p.state !== 'stopped' && (p.key === 'lead' || (p.state !== 'done' && p.state !== 'failed')) && pidLive(p.pid);
+export function isLive(p?: Pick<Participant, 'state' | 'key' | 'pid' | 'processIdentity'>) {
+  return !!p && p.state !== 'stopped' && (p.key === 'lead' || (p.state !== 'done' && p.state !== 'failed')) && pidLive(p.pid) &&
+    !(p.key === 'lead' && pidReused(p.pid, p.processIdentity));
 }
 export function participantProgress(p: Participant | undefined, now = Date.now()) {
   const progress = visibleProgress(p?.progress, now);
@@ -353,12 +439,50 @@ export function leadState(p?: Participant, createdAt = 0) {
   if (p.state !== 'stopped' && !(p.state === 'done' && !p.pid) && Date.now() - p.at >= 10_000) return 'stale';
   return p.state;
 }
-export function ledger(team: string) {
-  const source = readText(join(teamDir(team), 'ledger.jsonl'));
-  if (!source) return [];
+// Parsed ledgers keyed by file, valid while the file's size and modification time stay the same, so
+// the 1-2 second refresh loops do not parse a growing ledger again on every tick.
+const ledgerCache = new Map<string, { size: number; mtimeMs: number; entries: LedgerEntry[] }>();
+const reportedDamage = new Set<string>();
+const damageNotices: string[] = [];
+// Damage notices not yet shown, each reported once per damaged line however often the ledger is read.
+export function takeLedgerWarnings() { return damageNotices.splice(0); }
+function parseLedger(path: string, source: string) {
   const lines = source.split('\n');
   lines.pop(); // Ignore an in-progress append until its terminating newline exists.
-  return lines.map(line => JSON.parse(line) as LedgerEntry);
+  const entries: LedgerEntry[] = [];
+  for (const line of lines) {
+    if (!line) continue;
+    try {
+      const entry: unknown = JSON.parse(line);
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SyntaxError('not an object');
+      entries.push(entry as LedgerEntry);
+    } catch {
+      // A line that was only half written stays in the middle once later entries follow it. Skip it so
+      // mail, the board and closing a team keep working on the entries that are intact.
+      const key = `${path}\0${createHash('sha256').update(line).digest('hex')}`;
+      if (!reportedDamage.has(key)) {
+        if (reportedDamage.size > 1024) reportedDamage.clear();
+        reportedDamage.add(key);
+        damageNotices.push(`Skipped a damaged line in ${path}.`);
+      }
+    }
+  }
+  return entries;
+}
+export function ledger(team: string): LedgerEntry[] {
+  const path = join(teamDir(team), 'ledger.jsonl');
+  let stat;
+  try { stat = statSync(path); }
+  catch (e) { if (errorCode(e) === 'ENOENT') { ledgerCache.delete(path); return []; } throw e; }
+  const hit = ledgerCache.get(path);
+  if (hit && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.entries.slice();
+  const source = readText(path);
+  if (!source) return [];
+  const entries = parseLedger(path, source);
+  // The text read may be newer than `stat`; keying on the older stat only costs one extra parse.
+  if (ledgerCache.size >= 64) ledgerCache.delete(ledgerCache.keys().next().value!);
+  ledgerCache.set(path, { size: stat.size, mtimeMs: stat.mtimeMs, entries });
+  return entries.slice();
 }
 export function mailLabeler(events: readonly LedgerEntry[], listed: readonly Team[] = [], full = false) {
   const titles = new Map(listed.filter(t => t.kind === 'main').map(t => [t.id, teamTitle(t)]));
@@ -392,6 +516,17 @@ export function log(team: string, ...entries: LedgerEntry[]) {
 export function diffStat(worktree: string, baseCommit: string) {
   const tracked = git(worktree, ['diff', '--shortstat', baseCommit]);
   const untracked = git(worktree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean).length;
+  return [tracked, untracked ? `${untracked} untracked` : ''].filter(Boolean).join('; ') || 'clean';
+}
+// The same summary as diffStat without blocking the caller's event loop (a heartbeat in a TUI process).
+export async function diffStatAsync(worktree: string, baseCommit: string) {
+  const run = (args: string[]) => new Promise<string>((done, fail) => {
+    execFile('git', args, { cwd: worktree, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) fail(new Error(stderr?.trim() || stdout?.trim() || error.message)); else done(stdout.trim());
+    });
+  });
+  const [tracked, others] = await Promise.all([run(['diff', '--shortstat', baseCommit]), run(['ls-files', '--others', '--exclude-standard', '-z'])]);
+  const untracked = others.split('\0').filter(Boolean).length;
   return [tracked, untracked ? `${untracked} untracked` : ''].filter(Boolean).join('; ') || 'clean';
 }
 export function exec(file: string, args: string[], cwd: string) {
