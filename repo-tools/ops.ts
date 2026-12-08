@@ -7,7 +7,9 @@ import { opsToolName } from './names.ts';
 
 // One tool for the lead and the main session that runs the Rust CLI's operations commands: usage statistics
 // from the run records, installed pi and pi-team versions across SSH hosts, and the isolated test run.
-// All three only read (the tests write inside a scratch directory that is removed afterwards).
+// stats and hosts only read. test runs the test code of the checkout it is pointed at (the current directory
+// when it is a pi-team checkout, or the `repo` argument), in an isolated HOME and agent directory, with scratch
+// files that are removed afterwards. That is not a read-only action: it executes that checkout's code.
 const list = (description: string, max: number) => Type.Array(Type.String({ minLength: 1, maxLength: 300 }), { description, maxItems: max });
 
 const testRepo = (cwd: string) => existsSync(join(cwd, 'test-preload.ts')) ? cwd : extensionRoot;
@@ -28,7 +30,7 @@ export async function runOps(input: string, cwd: string) {
 
 export function registerTeamOps(pi: ExtensionAPI) {
   pi.registerTool({ name: opsToolName, label: 'Team operations',
-    description: 'Local, read-only summaries with no model cost. stats: usage from recorded team runs (per role: delegations, stopped ratio, duration, cost, tokens, quality). hosts: pi and pi-team versions on this machine and SSH hosts (default: retroHosts). test: pi-team Node tests in an isolated HOME (slow; only when asked).',
+    description: 'Local operations with no model cost. stats and hosts only read: stats summarises usage from recorded team runs (per role: delegations, stopped ratio, duration, cost, tokens, quality); hosts lists pi and pi-team versions on this machine and SSH hosts (default: retroHosts). test is NOT read-only: it executes the test code of a pi-team checkout (the current directory if it has test-preload.ts, else this extension, or the repo argument; the cli argument names a pi cli.js it also runs) with an isolated HOME and agent directory. It is slow; run it only when asked and only on a checkout you trust.',
     parameters: Type.Object({
       command: Type.Union([Type.Literal('stats'), Type.Literal('hosts'), Type.Literal('test')]),
       since: Type.Optional(Type.String({ description: 'stats: only runs started on or after this UTC date, YYYY-MM-DD.' })),
@@ -39,7 +41,7 @@ export function registerTeamOps(pi: ExtensionAPI) {
       name: Type.Optional(Type.String({ description: 'test: node --test-name-pattern.', maxLength: 200 })),
       cases: Type.Optional(list('test: RPC case names.', 20)),
       cli: Type.Optional(Type.String({ description: 'test: path to a pi cli.js for the RPC script.', maxLength: 500 })),
-      repo: Type.Optional(Type.String({ description: 'test: pi-team checkout to test (default: the current directory if it is one, else this extension).', maxLength: 500 })),
+      repo: Type.Optional(Type.String({ description: 'test: pi-team checkout whose test code is executed (default: the current directory if it is one, else this extension).', maxLength: 500 })),
     }),
     async execute(_id, p, signal, _update, ctx) {
       const ready = await ensureTools();
@@ -48,7 +50,8 @@ export function registerTeamOps(pi: ExtensionAPI) {
       const one = (name: string, value?: string) => value ? [`--${name}=${value}`] : [];
       let args: string[];
       if (p.command === 'stats') args = ['stats', ...one('since', p.since), ...one('role', p.role)];
-      else if (p.command === 'hosts') args = ['hosts', ...(p.hosts ?? [])];
+      // `--host=<value>` keeps a value that starts with a dash from being read as an option.
+      else if (p.command === 'hosts') args = ['hosts', ...many('host', p.hosts)];
       else {
         const repo = p.repo ?? testRepo(ctx.cwd);
         args = ['test', `--repo=${repo}`, ...one('suite', p.suite), ...many('file', p.files), ...one('name', p.name), ...many('case', p.cases), ...one('cli', p.cli), '--timeout=2400', '--max-bytes=40000'];
