@@ -45,7 +45,7 @@ presets는 자동으로 바꾸지 않습니다. 결과를 보고 사용자가 �
 
 ## 역할 라우팅 변경
 
-팀장은 `team_route` 도구로 `/team routes`와 같은 일을 합니다. `show`로 역할별 다음 모델·예비 후보·실행 중인 구성원을 보고(preset 파일을 읽지 않습니다), `model`·`effort`로 역할 하나나 전체를, `preset`으로 다른 preset의 모델 배치를 구성원 역할에 적용합니다(팀장은 자기 모델을 유지합니다). `orchestrator`의 `model`·`effort`는 팀장 세션의 모델과 사고 수준을 직접 바꿉니다. 사용자가 요청한 변경은 사용자 원문을 `approval`로 넘겨야 하며, pi-team은 그 문구가 팀장 세션의 사용자 메시지나 메인 세션이 보낸 우편에 실제로 있는지 확인합니다. 승인 없이 팀장 판단만으로는 역할의 effort를 낮추거나, 그 역할의 후보 안에 있는 모델을 같거나 낮은 effort로 앞에 두는 것만 할 수 있습니다. preset 적용과 되돌리기는 항상 승인이 필요합니다. 변경은 사용자에게 한 줄 알림으로 보이고, 누가 어떤 근거로 바꿨는지 팀 ledger에 남아 `summary.md`의 「Routing changes」에 실립니다. 사용자가 `/team routes`·`/team model`·`/team effort`·`/team preset`으로 바꾼 것도 같이 기록됩니다.
+팀장은 `team_route` 도구로 `/team routes`와 같은 일을 합니다. `show`로 역할별 다음 모델·예비 후보·실행 중인 구성원을 보고(preset 파일을 읽지 않습니다), `model`·`effort`로 역할 하나나 전체를, `preset`으로 다른 preset의 모델 배치를 구성원 역할에 적용합니다(팀장은 자기 모델을 유지합니다). `orchestrator`의 `model`·`effort`는 팀장 세션의 모델과 사고 수준을 직접 바꿉니다. 사용자가 요청한 변경은 사용자 원문을 `approval`로 넘겨야 하며, pi-team은 그 문구가 팀장 세션의 사용자 메시지나 메인 세션이 보낸 우편에 실제로 있는지 확인합니다. 첫 사용자 메시지인 팀 목표는 근거로 인정하지 않습니다. 같은 메시지에 요청한 모델 별칭, effort 값, preset 이름이 한 단어로 들어 있어야 하며(`high`는 `xhigh` 안에서 찾지 않습니다), 되돌리기(`reset`)는 이 이름 확인을 하지 않습니다. 승인 없이 팀장 판단만으로는 역할의 effort를 낮추거나, 그 역할의 후보 안에 있는 모델을 같거나 낮은 effort로 앞에 두는 것만 할 수 있습니다. preset 적용과 되돌리기는 항상 승인이 필요합니다. 변경은 사용자에게 한 줄 알림으로 보이고, 누가 어떤 근거로 바꿨는지 팀 ledger에 남아 `summary.md`의 「Routing changes」에 실립니다. 사용자가 `/team routes`·`/team model`·`/team effort`·`/team preset`으로 바꾼 것도 같이 기록됩니다.
 
 ## 스킬 검색과 역할 스킬 불러오기
 

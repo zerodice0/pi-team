@@ -9,8 +9,9 @@ import { applyEffort, applyModel, applyPreset, cacheNote, routeRows, teamTarget,
 
 // The lead's side of /team routes: it shows where each role's requests go and changes a role's model
 // or effort, or routes the team through another preset's models. A change the user asked for needs
-// their words quoted in approval; those words must appear in a user message of this session or in
-// mail from the main session. On its own judgement the lead may only lower a role's effort or move a
+// their words quoted in approval; those words must appear in a user message of this session after the
+// team goal, or in mail from the main session, and that message must name the requested model alias,
+// effort or preset as a whole word. On its own judgement the lead may only lower a role's effort or move a
 // model that is already in the role's candidate chain to the front, at no higher effort. For the
 // orchestrator role the change is the lead's own session model and thinking level.
 
@@ -20,19 +21,39 @@ const squash = (s: string) => s.toLowerCase().replace(/[\s"'`「」『』“”�
 type Content = string | { type: string; text?: string }[] | undefined;
 const textOf = (content: Content) => typeof content === 'string' ? content : (content ?? []).map(c => c.type === 'text' ? c.text ?? '' : '').join('\n');
 
-// What the user said to this lead: its user messages and the main session's mail.
+// What the user said to this lead: its user messages and the main session's mail. The first user
+// message is the team goal, which the main session's model wrote (or copied from a file or a web
+// page), so it is not the user asking for a route change.
 function userWords(ctx: ExtensionContext) {
   const entries = ctx.sessionManager.getBranch() as { type: string; customType?: string; content?: Content; details?: { from?: string; body?: string; mainLeads?: string[] }; message?: { role?: string; content?: Content } }[];
+  let first = true;
   return entries.flatMap(e => {
-    if (e.type === 'message' && e.message?.role === 'user') return [textOf(e.message.content)];
+    if (e.type === 'message' && e.message?.role === 'user') {
+      if (first) { first = false; return []; }
+      return [textOf(e.message.content)];
+    }
     if (e.type === 'custom_message' && e.customType === 'pi-team-mail' && e.details && fromMainSession(e.details)) return [e.details.body ?? textOf(e.content)];
     return [];
   });
 }
-export function approvedBy(ctx: ExtensionContext, approval: string) {
+// A whole word, so "high" does not match inside "xhigh" or "highlight". Letters next to it in other
+// scripts are fine: Korean particles attach directly, as in "opus로".
+const hasWord = (text: string, word: string) => new RegExp(`(?<![A-Za-z0-9_-])${word.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`).test(text.toLowerCase());
+// `requested` lists the spellings of what the change names (a model alias, an effort level, a preset):
+// the message holding the quoted words must also name one of them.
+export function approvedBy(ctx: ExtensionContext, approval: string, requested?: readonly string[]) {
   const quote = squash(approval);
   if (quote.length < 4) return false;
-  return userWords(ctx).some(text => squash(text).includes(quote));
+  return userWords(ctx).some(text => squash(text).includes(quote) && (!requested?.length || requested.some(word => hasWord(text, word))));
+}
+// What a change asks for, in the words a user would use: the effort level, the preset, or the model
+// without its effort suffix (and without the provider for provider/model).
+export function requestedWords(action: string, value: string | undefined): string[] | undefined {
+  const v = value?.trim();
+  if (!v || v === 'reset') return undefined;
+  if (action === 'effort' || action === 'preset') return [v];
+  const model = key(v);
+  return [...new Set([model, model.split('/').pop()!])];
 }
 
 export function registerLeadRoute(pi: ExtensionAPI, team: Team, leadLevel: () => ThinkingLevel | undefined) {
@@ -58,8 +79,8 @@ export function registerLeadRoute(pi: ExtensionAPI, team: Team, leadLevel: () =>
           .map(r => `${r.role}: ${r.running.join(', ')}`);
         return text([table(), ...(running.length ? ['', 'Running members:', ...running] : [])].join('\n'));
       }
-      if (p.approval && !approvedBy(ctx, p.approval)) {
-        throw new Error('approval must quote words the user wrote to you or that the main session mailed you; none of them contain it. Quote the user exactly, or ask the user first.');
+      if (p.approval && !approvedBy(ctx, p.approval, requestedWords(p.action, p.value))) {
+        throw new Error('approval must quote words the user wrote to you after the team goal, or that the main session mailed you, in a message that also names what you are changing to (the model, effort or preset). Quote the user exactly, or ask the user first.');
       }
       const actor: RouteActor = p.approval ? { by: 'lead', basis: `user: ${p.approval}` } : { by: 'lead', basis: 'lead decision' };
       const value = p.value?.trim();
