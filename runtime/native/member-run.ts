@@ -18,6 +18,8 @@ export const FAST_TOOLS: ReadonlySet<string> = new Set(['read', 'grep', 'find', 
 const WAIT_TOOLS: ReadonlySet<string> = new Set(['team_wait']);
 export const CHECKPOINT = 'Your time limit is close. Finish the current step, save your changes and notes, and report what is done and what is left.';
 const TICK_MS = 15_000;
+/** Heads steer and follow-up text, which arrives as a user message: it is the lead's instruction, not the user's words. */
+export const LEAD_INSTRUCTION = '[Team lead instruction]';
 
 interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number }
 type Entry = { type: string; timestamp?: string; message?: { role?: string; content?: unknown; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string } };
@@ -69,8 +71,7 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
   };
   const applyControls = () => {
     for (const control of takeControls(join(dir, 'control'))) {
-      if (control.type === 'steer') pi.sendUserMessage(control.message, { deliverAs: 'steer' });
-      else if (control.type === 'follow_up') pi.sendUserMessage(control.message, { deliverAs: 'followUp' });
+      if (control.type === 'steer' || control.type === 'follow_up') pi.sendUserMessage(`${LEAD_INSTRUCTION}\n${control.message}`, { deliverAs: control.type === 'steer' ? 'steer' : 'followUp' });
       else if (control.type === 'interrupt') end('paused');
       else { end('stopped'); ctxRef?.shutdown(); }
     }

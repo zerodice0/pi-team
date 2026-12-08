@@ -450,7 +450,7 @@ test('the member applies control files and records how the run ended', async () 
   writeFileSync(join(m.dir, 'control', '000000001-a.json'), JSON.stringify({ type: 'steer', message: 'look at b' }));
   writeFileSync(join(m.dir, 'control', '000000002-b.json'), JSON.stringify({ type: 'interrupt' }));
   m.handle.applyControls();
-  assert.deepEqual(m.s.user, [{ text: 'look at b', options: { deliverAs: 'steer' } }]);
+  assert.deepEqual(m.s.user, [{ text: '[Team lead instruction]\nlook at b', options: { deliverAs: 'steer' } }]);
   assert.equal(m.s.counts().aborted, 1);
   m.s.entries.push({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'partial work' }], usage: { input: 10, output: 5, cost: { total: 0.01 } } } });
   await m.s.emit('agent_settled', { aborted: true });

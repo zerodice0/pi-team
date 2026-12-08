@@ -131,15 +131,12 @@ test('a ref cannot start a line outside the fence', () => {
   assert.equal(lines.at(-2), `----- end message ${id} -----`);
 });
 
-test('route approval accepts the quoted main-mode delegation but not the same words from a member', () => {
+test('route approval does not accept mail, from the main session or from a member', () => {
   const body = 'Set the task effort to medium for the smoke check.';
   const withMailFrom = (from: string) => ({ sessionManager: { getBranch: () => [
     { type: 'custom_message', customType: 'pi-team-mail', details: { from, body, mainLeads: [a] } },
   ] } }) as unknown as ExtensionContext;
-  assert.ok(approvedBy(withMailFrom(`lead@${a}`), body));
-  assert.ok(approvedBy(withMailFrom('main'), body));
-  assert.ok(!approvedBy(withMailFrom(`task-1@${a}`), body));
-  assert.ok(!approvedBy(withMailFrom('lead@work-a'), body));
+  for (const from of [`lead@${a}`, 'main', `task-1@${a}`, 'lead@work-a']) assert.ok(!approvedBy(withMailFrom(from), body), from);
 });
 
 test('main team cap counts only sends in the last day; worktree cap still counts all sends', () => {
