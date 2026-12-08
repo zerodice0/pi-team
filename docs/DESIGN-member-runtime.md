@@ -295,7 +295,7 @@ interface MemberRuntime {
 ### 5.12 통계와 회고
 
 - 구성원 확장은 `agent_settled`와 종료 때 세션 항목의 사용량과 `ctx.getContextUsage()`로 토큰, 비용, 문맥 사용량을 `status.json`에 남깁니다. `stats.ts`는 이 값을 먼저 쓰고, 없을 때만 지금처럼 세션 파일을 읽습니다.
-  - 실제 구현: `status.json`의 `usage`는 `agent_settled` 때 토큰, 비용, 턴 수만 남기며 `member_status`가 씁니다. `stats.ts`는 이 값을 읽지 않고, `status.json`의 `sessionFile`로 구성원 세션 파일을 찾아 읽습니다(`runtime/config.ts` `runSessionFile`).
+  - 실제 구현: `status.json`의 `usage`는 `agent_settled` 때 토큰, 비용, 턴 수만 남기고, 이 값은 `member_status`가 보여 줍니다. `stats.ts`는 이 값을 읽지 않고, `status.json`의 `sessionFile`로 구성원 세션 파일을 찾아 읽습니다(`runtime/config.ts` `runSessionFile`).
 - 지시문은 `spec.json`의 `brief`, `label` 원문을 읽습니다. 실제 구현에서 지시문은 `brief.md`에 있고, 화면은 `spec.json`의 `label`을 읽습니다(`participant.ts`). `Task: ` 접두어와 재개 문구를 걸러 내는 코드(`stats.ts`, `step.ts`)는 옛 기록을 읽을 때만 씁니다.
 
 ### 5.13 handoff
