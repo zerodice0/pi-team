@@ -1,0 +1,120 @@
+// The tools a lead or main session uses with the native runtime. Their descriptions and parameters
+// together stay under 2,500 characters (the pi-subagents tools they replace take about 4,900), and every
+// result is a few short lines: what the model reads here is paid on every later turn.
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
+import { readText } from '../../registry.ts';
+import { sendControl } from './control.ts';
+import { resultMessage, type RunDelivery } from './delivery.ts';
+import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
+import { currentStatus, findRun, isLiveState, listRuns, runFile, type RunRecord } from './store.ts';
+
+export interface MemberToolDeps {
+  team(): string;
+  /** Everything but the task for a role; throws a model-readable error for a role it cannot run. */
+  prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]): Omit<LaunchRequest, 'task' | 'label' | 'background' | 'timeoutMs' | 'ownerSession' | 'resume'>;
+  delivery: RunDelivery;
+}
+const text = (value: string) => ({ content: [{ type: 'text' as const, text: value }], details: {} });
+const minutes = (value?: number) => value && value > 0 ? Math.round(value * 60_000) : undefined;
+const ago = (at: number, now = Date.now()) => { const s = Math.max(0, Math.round((now - at) / 1000)); return s < 120 ? `${s}s` : s < 7200 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`; };
+export function statusLine(r: RunRecord, now = Date.now()) {
+  const s = r.status;
+  const since = isLiveState(s.state) ? s.startedAt ?? r.spec.createdAt : s.endedAt ?? s.at;
+  const label = r.spec.label.length > 60 ? `${r.spec.label.slice(0, 59)}…` : r.spec.label;
+  return `${r.runId} ${r.spec.role} ${s.state}${s.step && isLiveState(s.state) ? ` (${s.step})` : ''} ${ago(since, now)} · ${label}`;
+}
+const STOP_GRACE_MS = 10_000;
+
+export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
+  const own = (run: string) => {
+    const found = findRun(run.trim(), deps.team());
+    if (!found) throw new Error(`No run ${run} in this team. member_status lists them.`);
+    return found;
+  };
+  const start = async (request: LaunchRequest, background: boolean, signal: AbortSignal | undefined) => {
+    let spec;
+    try { spec = launch(request); }
+    catch (e) { if (e instanceof LaunchRefused) throw new Error(e.message); throw e; }
+    if (background) { deps.delivery.kick(); return text(`Started ${spec.role} run ${spec.runId}. Its result arrives as a message; do not poll for it.`); }
+    deps.delivery.hold(spec.runId);
+    const how = await deps.delivery.wait([spec.runId], 7 * 24 * 3_600_000, signal);
+    if (how !== 'ended') {
+      sendControl(spec.team, spec.runId, { type: 'stop' });
+      deps.delivery.release(spec.runId);
+      return text(`Cancelled; run ${spec.runId} was asked to stop.`);
+    }
+    const status = currentStatus(spec.team, spec.runId)!;
+    deps.delivery.inline(spec);
+    return text(resultMessage(spec, status, readText(runFile(spec.team, spec.runId, 'result.md')) ?? ''));
+  };
+
+  pi.registerTool({ name: 'member_run', label: 'Run member',
+    description: 'Start a team member on a task. Returns the run id at once and delivers the result as a message later; background=false waits and returns the result. Call it several times in one turn to run members in parallel.',
+    parameters: Type.Object({
+      role: Type.String(), task: Type.String({ description: 'The full brief' }), label: Type.Optional(Type.String({ description: 'Short name for lists' })),
+      background: Type.Optional(Type.Boolean()), timeoutMinutes: Type.Optional(Type.Number({ description: 'Only to cap a run on purpose' })),
+      skills: Type.Optional(Type.Array(Type.String(), { description: 'Extra skills, added to the role defaults' })),
+    }),
+    async execute(_id, p, signal, _update, ctx) {
+      const request = { ...deps.prepare(p.role, ctx, p.skills), task: p.task, label: p.label, background: p.background !== false,
+        timeoutMs: minutes(p.timeoutMinutes), ownerSession: ctx.sessionManager.getSessionId() };
+      return start(request, request.background, signal);
+    } });
+  pi.registerTool({ name: 'member_resume', label: 'Resume member',
+    description: 'Continue an ended or paused run in its own session with a new message; it keeps what it read.',
+    parameters: Type.Object({ run: Type.String(), message: Type.String(), background: Type.Optional(Type.Boolean()), timeoutMinutes: Type.Optional(Type.Number()) }),
+    async execute(_id, p, signal, _update, ctx) {
+      const old = own(p.run);
+      if (isLiveState(old.status.state)) throw new Error(`Run ${old.runId} is still ${old.status.state}; use member_steer.`);
+      const sessionFile = old.status.sessionFile ?? old.spec.sessionFile;
+      if (!sessionFile) throw new Error(`Run ${old.runId} has no session to resume.`);
+      const background = p.background !== false;
+      const request = { ...deps.prepare(old.spec.role, ctx), task: p.message, label: old.spec.label, background, timeoutMs: minutes(p.timeoutMinutes),
+        ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
+      return start(request, background, signal);
+    } });
+  pi.registerTool({ name: 'member_steer', label: 'Steer member', description: 'Add guidance to a running member.',
+    parameters: Type.Object({ run: Type.String(), message: Type.String(), afterTurn: Type.Optional(Type.Boolean()) }),
+    async execute(_id, p) {
+      const r = own(p.run);
+      if (!isLiveState(r.status.state)) throw new Error(`Run ${r.runId} is ${r.status.state}; use member_resume.`);
+      sendControl(r.team, r.runId, { type: p.afterTurn ? 'follow_up' : 'steer', message: p.message });
+      return text(`Sent to ${r.runId}.`);
+    } });
+  pi.registerTool({ name: 'member_stop', label: 'Stop member',
+    description: 'interrupt (default) ends the current turn and leaves the run resumable; stop ends the run and its processes.',
+    parameters: Type.Object({ run: Type.String(), mode: Type.Optional(Type.Union([Type.Literal('interrupt'), Type.Literal('stop')])) }),
+    async execute(_id, p) {
+      const r = own(p.run);
+      if (!isLiveState(r.status.state)) return text(`Run ${r.runId} is already ${r.status.state}.`);
+      const mode = p.mode ?? 'interrupt';
+      sendControl(r.team, r.runId, { type: mode });
+      const pid = r.status.pid;
+      if (mode === 'stop' && pid) setTimeout(() => {
+        if (isLiveState(currentStatus(r.team, r.runId)?.state)) { try { process.kill(-pid, 'SIGTERM'); } catch { /* already gone */ } }
+      }, STOP_GRACE_MS).unref();
+      return text(`${mode === 'stop' ? 'Stopping' : 'Interrupting'} ${r.runId}.`);
+    } });
+  pi.registerTool({ name: 'member_status', label: 'Member status', description: 'One line per run of this team, or one run in detail.',
+    parameters: Type.Object({ run: Type.Optional(Type.String()) }),
+    async execute(_id, p) {
+      if (!p.run) {
+        const rows = listRuns(deps.team(), { limit: 10 });
+        return text(rows.length ? rows.map(r => statusLine(r)).join('\n') : 'No runs.');
+      }
+      const r = own(p.run);
+      const u = r.status.usage;
+      return text([statusLine(r), r.status.error && `Error: ${r.status.error}`, `Result: ${runFile(r.team, r.runId, 'result.md')}`,
+        u && `Usage: ${u.turns} turns, $${u.cost.toFixed(2)}`, r.spec.resumedFrom && `Resumed from ${r.spec.resumedFrom}`].filter(Boolean).join('\n'));
+    } });
+  pi.registerTool({ name: 'member_wait', label: 'Wait for members', description: 'Wait up to 120 s for the given runs, or all live runs, to end.',
+    parameters: Type.Object({ runs: Type.Optional(Type.Array(Type.String())), seconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })) }),
+    async execute(_id, p, signal) {
+      const ids = p.runs?.map(id => own(id).runId);
+      const how = await deps.delivery.wait(ids, (p.seconds ?? 120) * 1000, signal);
+      const rows = listRuns(deps.team(), { limit: 0 }).filter(r => !ids || ids.includes(r.runId));
+      const ended = ids ? ids.map(id => findRun(id, deps.team())).filter((r): r is RunRecord => !!r) : rows;
+      return text(`${how === 'ended' ? 'Ended.' : how === 'timeout' ? 'Still running.' : 'Cancelled.'}\n${ended.map(r => statusLine(r)).join('\n') || 'No live runs.'}`);
+    } });
+}

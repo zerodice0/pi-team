@@ -12,6 +12,8 @@ export type Address = { team: string; key: string };
 interface Message {
   v: 1; id: string; team: string; from: string; to: string; replyTo?: string; subject?: string;
   body: string; refs?: string[]; hops: number; sentAt: number; mainLeads?: string[]; listener?: string; passive?: true; checkpoint?: CheckpointMail;
+  /** The sender waits for a reply (team_send kind "question"). */
+  question?: true;
 }
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 function ulid(at: number) {
@@ -60,8 +62,9 @@ export function recipients(sender: Address | undefined, to: string, registry = {
   return [{ key: to, team: sender.team }];
 }
 export const sendParams = Type.Object({ to: Type.String(), body: Type.String(), subject: Type.Optional(Type.String({ maxLength: 256 })),
-  replyTo: Type.Optional(Type.String()), refs: Type.Optional(Type.Array(Type.String({ maxLength: 1024 }), { maxItems: 16 })) });
-interface Send { to: string; body: string; subject?: string; replyTo?: string; refs?: string[]; checkpoint?: CheckpointMail }
+  replyTo: Type.Optional(Type.String()), refs: Type.Optional(Type.Array(Type.String({ maxLength: 1024 }), { maxItems: 16 })),
+  kind: Type.Optional(Type.Union([Type.Literal('progress'), Type.Literal('question')], { description: 'progress: no turn for the reader' })) });
+interface Send { to: string; body: string; subject?: string; replyTo?: string; refs?: string[]; checkpoint?: CheckpointMail; kind?: 'progress' | 'question' }
 interface SendResult { id?: string; to: string; state: string; reason?: string; existingCheckpoint?: { at: number; progress: CheckpointMail } }
 function storedMessages(owner: Address) {
   const dir = mailbox(owner.team, owner.key);
@@ -109,7 +112,7 @@ function listenerFor(team: string, session?: string) {
 export function sendProgressUpdate(sender: Address, body: string) {
   return send(sender, { to: 'lead', subject: 'Progress update', body: maskSecrets(body) }, true);
 }
-export function send(sender: Address | undefined, p: Send, passive?: true): SendResult[] {
+export function send(sender: Address | undefined, p: Send, passive: true | undefined = p.kind === 'progress' ? true : undefined): SendResult[] {
   const bytes = Buffer.byteLength(p.body, 'utf8');
   if (bytes > 4096) throw new Error(`Message body is ${bytes} UTF-8 bytes; the limit is 4096. Put the long content in a file and send its path in the body or refs.`);
   if (!p.body.trim()) throw new Error(`Message body is blank (${bytes} UTF-8 bytes); provide 1–4096 UTF-8 bytes of text.`);
@@ -172,7 +175,7 @@ export function send(sender: Address | undefined, p: Send, passive?: true): Send
       if (offline(d)) return { to: address(d), state: 'undelivered', reason: unavailable(d) };
       const mainLeads = [sender, d].flatMap(a => a?.key === 'lead' && getTeam(a.team)?.kind === 'main' ? [a.team] : []);
       const message: Message = { v: 1, id: ulid(now), team: d.team, from, to: address(d), replyTo: p.replyTo, subject: p.subject, body: p.body,
-        refs: p.refs, hops, sentAt: now, checkpoint: p.checkpoint, listener: listeners.get(d)?.token, passive, ...(mainLeads.length ? { mainLeads } : {}) };
+        refs: p.refs, hops, sentAt: now, checkpoint: p.checkpoint, listener: listeners.get(d)?.token, passive, ...(p.kind === 'question' ? { question: true as const } : {}), ...(mainLeads.length ? { mainLeads } : {}) };
       transition(message, 'sent');
       if (d.key !== 'lead' && !members(d.team).some(m => m.key === d.key && isLive(m))) {
         transition(message, 'undelivered', 'Member is not live.');

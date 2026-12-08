@@ -31,3 +31,18 @@ test('pi-team code outside runtime/ reaches the member backend only through runt
   }
   assert.deepEqual(found, []);
 });
+
+test('plain sessions never load the native backend: it is reached only through dynamic imports', () => {
+  const read = (path: string) => readFileSync(join(root, path), 'utf8');
+  const staticImport = /^(?:import|export)\s+(?!type\b)[^;]*?from\s+'([^']+)'/gm;
+  const statics = (path: string) => [...read(path).matchAll(staticImport)].map(m => m[1]);
+  // Everything every session loads: runtime/index.ts, its config and the pi-subagents backend.
+  for (const path of ['runtime/index.ts', 'runtime/config.ts', ...readdirSync(join(root, 'runtime', 'pi-subagents')).map(n => `runtime/pi-subagents/${n}`)]) {
+    assert.deepEqual(statics(path).filter(spec => spec.includes('native')), [], path);
+  }
+  for (const file of sources(root)) {
+    const rel = relative(root, file);
+    assert.ok(!/from '\.\/native-lead\.ts'/.test(read(rel)), `${rel} imports native-lead.ts statically`);
+  }
+});
+

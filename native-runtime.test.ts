@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { teamDir, writeJson, writeTeam } from './registry.ts';
+import { loadNativeRuntime } from './runtime/index.ts';
+import { attentionMessage, resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
+import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
+import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
+import { readDelivery, readStatus, runFile, type RunSpec } from './runtime/native/store.ts';
+
+const fakePi = fileURLToPath(new URL('./runtime/native/fixtures/fake-pi.mjs', import.meta.url));
+process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, fakePi]);
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+async function until(check: () => boolean, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!check()) { if (Date.now() > end) throw new Error('timed out'); await sleep(20); }
+}
+
+type Handler = (event: any, ctx?: any) => any;
+function fakeSession() {
+  const handlers = new Map<string, Handler[]>();
+  const tools = new Map<string, { description: string; parameters: unknown; execute: (...args: any[]) => any }>();
+  const sent: { message: any; options: any }[] = [];
+  const entries: any[] = [];
+  const user: { text: string; options: any }[] = [];
+  let aborted = 0, shutdown = 0;
+  const pi = {
+    on(name: string, handler: Handler) { handlers.set(name, [...handlers.get(name) ?? [], handler]); },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    sendMessage(message: any, options: any) { sent.push({ message, options }); },
+    sendUserMessage(text: string, options: any) { user.push({ text, options }); },
+  } as unknown as ExtensionAPI;
+  const ctx = {
+    cwd: '/repo', hasUI: false, isIdle: () => true, isProjectTrusted: () => true,
+    abort() { aborted++; }, shutdown() { shutdown++; },
+    sessionManager: { getSessionId: () => 'lead-session', getSessionFile: () => '/tmp/s.jsonl', getEntries: () => entries, getBranch: () => entries },
+  } as unknown as ExtensionContext;
+  const emit = (name: string, event: object = {}) => Promise.all((handlers.get(name) ?? []).map(h => h(event, ctx)));
+  return { pi, ctx, tools, sent, entries, user, emit, counts: () => ({ aborted, shutdown }) };
+}
+let teamCount = 0;
+function team() {
+  const id = `native-${++teamCount}`;
+  writeTeam({ id, preset: 'example', repo: '/repo', worktree: '/repo', branch: '', base: '', baseCommit: '', goal: '', createdAt: 0 });
+  return id;
+}
+const definition = { model: 'team/example.coder', systemPrompt: 'You are a coder.', tools: ['read', 'bash', 'team_send'], excludeTools: [], extensions: ['/x/child.ts'], skillDirs: ['/s/one'] };
+async function lead(id: string, max?: number) {
+  const native = await loadNativeRuntime();
+  const s = fakeSession();
+  const delivery = native.runDelivery(s.pi, { team: id, isOwner: () => true, ownerSession: () => 'lead-session' });
+  native.registerMemberTools(s.pi, {
+    team: () => id, delivery,
+    prepare: role => ({ team: id, role, preset: 'example', cwd: process.cwd(), definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
+  });
+  await s.emit('session_start');
+  const call = (name: string, params: object, signal?: AbortSignal) => s.tools.get(name)!.execute('call', params, signal, undefined, s.ctx);
+  return { ...s, delivery, call };
+}
+const runIdOf = (result: { content: { text: string }[] }) => /run (r-[0-9a-z]+-[0-9a-f]+)/.exec(result.content[0].text)![1];
+
+test('member tool schemas stay within the token budget the design sets', async () => {
+  const s = await lead(team());
+  const size = [...s.tools.values()].reduce((sum, t) => sum + t.description.length + JSON.stringify(t.parameters).length, 0);
+  assert.equal(s.tools.size, 6);
+  assert.ok(size <= 2500, `member_* tools take ${size} characters`);
+});
+
+test('a background run starts detached, reports to its folder and delivers its result once', async () => {
+  const id = team();
+  const s = await lead(id);
+  const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 100 hello' }));
+  const spec = JSON.parse(readFileSync(runFile(id, runId, 'spec.json'), 'utf8')) as RunSpec;
+  assert.equal(spec.background, true);
+  assert.equal(readFileSync(runFile(id, runId, 'brief.md'), 'utf8'), 'SLEEP 100 hello');
+  await until(() => s.sent.length === 1);
+  assert.equal(s.sent[0].message.customType, 'pi-team-run-result');
+  assert.match(s.sent[0].message.content, /echo: SLEEP 100 hello/);
+  assert.equal(s.sent[0].options.triggerTurn, true);
+  assert.equal(readDelivery(id, runId)?.state, 'queued');
+  // Delivered once the entry is in the session; later scans send nothing more.
+  s.entries.push({ type: 'custom_message', customType: 'pi-team-run-result', details: { runId } });
+  s.delivery.kick();
+  assert.equal(readDelivery(id, runId)?.state, 'delivered');
+  s.delivery.kick();
+  assert.equal(s.sent.length, 1);
+  assert.deepEqual(s.delivery.blockers(), { activeRuns: 0, undeliveredResults: 0 });
+  await s.emit('session_shutdown');
+});
+
+test('the child gets member identity, no Herdr or lead variables, and the run arguments', async () => {
+  const id = team();
+  process.env.HERDR_PANE_ID = 'p1'; process.env.PI_TEAM_ROLE = 'lead';
+  try {
+    const s = await lead(id);
+    const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'hi', label: 'say hi' }));
+    await until(() => existsSync(join(teamDir(id), 'runs', runId, 'args.json')));
+    const { argv, env } = JSON.parse(readFileSync(join(teamDir(id), 'runs', runId, 'args.json'), 'utf8'));
+    assert.deepEqual(env, { PI_TEAM_ID: id, PI_SUBAGENT_CHILD: '1' });
+    for (const flag of ['--mode', 'json', '-ne', '-ns', '--no-approve', '--session-id', runId]) assert.ok(argv.includes(flag), flag);
+    assert.deepEqual(argv.slice(argv.indexOf('--tools'), argv.indexOf('--tools') + 2), ['--tools', 'read,bash,team_send']);
+    assert.equal(argv[argv.indexOf('--name') + 1], 'coder: say hi');
+    await s.emit('session_shutdown');
+  } finally { delete process.env.HERDR_PANE_ID; delete process.env.PI_TEAM_ROLE; }
+});
+
+test('a foreground run returns its result in the tool call and sends no message', async () => {
+  const id = team();
+  const s = await lead(id);
+  const result = await s.call('member_run', { role: 'coder', task: 'SLEEP 50 inline', background: false });
+  assert.match(result.content[0].text, /echo: SLEEP 50 inline/);
+  s.delivery.kick();
+  assert.equal(s.sent.length, 0);
+  await s.emit('session_shutdown');
+});
+
+test('role and host caps refuse a launch with a short reason', async () => {
+  const id = team();
+  const s = await lead(id, 1);
+  await s.call('member_run', { role: 'coder', task: 'SLEEP 400 one' });
+  await assert.rejects(s.call('member_run', { role: 'coder', task: 'two' }), /coder: maximum 1 concurrent members/);
+  writeJson(join(process.env.PI_CODING_AGENT_DIR!, 'teams', 'main.json'), { maxMembersPerHost: 1 });
+  try {
+    const other = await lead(team());
+    await assert.rejects(other.call('member_run', { role: 'coder', task: 'three' }), /1 members are running on this host \(limit 1\)/);
+    await other.emit('session_shutdown');
+  } finally { writeJson(join(process.env.PI_CODING_AGENT_DIR!, 'teams', 'main.json'), {}); }
+  await s.call('member_wait', { seconds: 5 });
+  await s.emit('session_shutdown');
+});
+
+test('steer goes to a live run, stop ends it, and resume reuses its session', async () => {
+  const id = team();
+  const s = await lead(id);
+  const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 3000 long' }));
+  await until(() => readStatus(id, runId)?.state === 'running');
+  assert.match((await s.call('member_steer', { run: runId, message: 'also this' })).content[0].text, /Sent/);
+  await s.call('member_stop', { run: runId, mode: 'stop' });
+  await until(() => readStatus(id, runId)?.state === 'stopped');
+  await assert.rejects(s.call('member_steer', { run: runId, message: 'late' }), /use member_resume/);
+  const resumed = runIdOf(await s.call('member_resume', { run: runId, message: 'SLEEP 10 again' }));
+  const spec = JSON.parse(readFileSync(runFile(id, resumed, 'spec.json'), 'utf8')) as RunSpec;
+  assert.equal(spec.resumedFrom, runId);
+  await until(() => existsSync(join(teamDir(id), 'runs', resumed, 'args.json')));
+  const { argv } = JSON.parse(readFileSync(join(teamDir(id), 'runs', resumed, 'args.json'), 'utf8'));
+  assert.equal(argv[argv.indexOf('--session') + 1], join(teamDir(id), 'runs', runId, 'session.jsonl'));
+  const status = await s.call('member_status', {});
+  assert.equal(status.content[0].text.split('\n').length, 2);
+  await s.call('member_wait', { runs: [resumed], seconds: 5 });
+  await s.emit('session_shutdown');
+});
+
+test('a process that dies without a final record is lost and still delivered', async () => {
+  const id = team();
+  const s = await lead(id);
+  const runId = 'r-abcdefgh-000001';
+  mkdirSync(join(teamDir(id), 'runs', runId, 'control'), { recursive: true });
+  writeJson(runFile(id, runId, 'spec.json'), { v: 1, runId, team: id, role: 'coder', preset: 'example', label: 'gone', cwd: '/', ownerSession: 'x', background: true, createdAt: 0 });
+  writeJson(runFile(id, runId, 'status.json'), { v: 1, state: 'running', pid: 2 ** 22 + 12345, at: 0 });
+  s.delivery.kick();
+  assert.equal(readStatus(id, runId)?.state, 'lost');
+  assert.match(s.sent.at(-1)!.message.content, /Member coder lost: gone/);
+  await s.emit('session_shutdown');
+});
+
+test('messages stay within their size limits', () => {
+  const spec = { team: 't', runId: 'r-abcdefgh-000001', role: 'coder', label: 'x'.repeat(200) };
+  const long = resultMessage(spec, { state: 'done' }, 'y'.repeat(10_000));
+  assert.ok(long.length <= 2700 + 200, String(long.length));
+  assert.ok(long.includes('[cut]'));
+  assert.ok(RESULT_TEXT_MAX <= 2500);
+  assert.ok(attentionMessage(spec, { tool: 'bash', since: Date.now() - 11 * 60_000, callId: 'c' }).length <= 300);
+});
+
+test('lead compaction names results the lead never answered, without a new turn', async () => {
+  const id = team();
+  const s = await lead(id);
+  s.entries.push(
+    { type: 'custom_message', id: 'a', customType: 'pi-team-run-result', details: { runId: 'r-abcdefgh-00000a', role: 'coder', state: 'done' } },
+    { type: 'message', id: 'b', message: { role: 'assistant' } },
+    { type: 'custom_message', id: 'c', customType: 'pi-team-run-result', details: { runId: 'r-abcdefgh-00000c', role: 'qa', state: 'failed' } },
+    { type: 'message', id: 'd', message: { role: 'user' } },
+  );
+  await s.emit('session_compact', { compactionEntry: { firstKeptEntryId: 'd' } });
+  assert.equal(s.sent.length, 1);
+  assert.match(s.sent[0].message.content, /qa r-abcdefgh-00000c \(failed\)/);
+  assert.doesNotMatch(s.sent[0].message.content, /00000a/);
+  assert.equal(s.sent[0].options.triggerTurn, false);
+  await s.emit('session_shutdown');
+});
+
+function memberSetup(spec: Partial<RunSpec> = {}) {
+  const id = team();
+  const runId = `r-abcdefgh-${String(++teamCount).padStart(6, '0')}`;
+  const dir = join(teamDir(id), 'runs', runId);
+  mkdirSync(join(dir, 'control'), { recursive: true });
+  writeJson(join(dir, 'spec.json'), { v: 1, runId, team: id, role: 'coder', preset: 'example', label: 'l', cwd: '/', ownerSession: 'x', background: true, createdAt: 0, ...spec });
+  let now = 1_000_000;
+  const s = fakeSession();
+  const handle = memberRun(s.pi, dir, { now: () => now })!;
+  return { id, runId, dir, s, handle, advance(ms: number) { now += ms; } };
+}
+
+test('the member applies control files and records how the run ended', async () => {
+  const m = memberSetup();
+  await m.s.emit('session_start');
+  assert.equal(readStatus(m.id, m.runId)?.state, 'running');
+  writeFileSync(join(m.dir, 'control', '000000001-a.json'), JSON.stringify({ type: 'steer', message: 'look at b' }));
+  writeFileSync(join(m.dir, 'control', '000000002-b.json'), JSON.stringify({ type: 'interrupt' }));
+  m.handle.applyControls();
+  assert.deepEqual(m.s.user, [{ text: 'look at b', options: { deliverAs: 'steer' } }]);
+  assert.equal(m.s.counts().aborted, 1);
+  m.s.entries.push({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'partial work' }], usage: { input: 10, output: 5, cost: { total: 0.01 } } } });
+  await m.s.emit('agent_settled', { aborted: true });
+  const status = readStatus(m.id, m.runId)!;
+  assert.equal(status.state, 'paused');
+  assert.equal(status.usage?.turns, 1);
+  assert.equal(readFileSync(join(m.dir, 'result.md'), 'utf8'), 'partial work\n');
+  await m.s.emit('session_shutdown');
+});
+
+test('a silent tool is flagged once, a fast tool past five minutes ends the run', async () => {
+  const m = memberSetup();
+  await m.s.emit('session_start');
+  await m.s.emit('tool_execution_start', { toolCallId: 'c1', toolName: 'bash' });
+  m.advance(11 * 60_000);
+  m.handle.tick();
+  assert.equal(readStatus(m.id, m.runId)?.attention?.callId, 'c1');
+  await m.s.emit('tool_execution_end', { toolCallId: 'c1', toolName: 'bash' });
+  assert.equal(readStatus(m.id, m.runId)?.attention, undefined);
+  await m.s.emit('tool_execution_start', { toolCallId: 'c2', toolName: 'read' });
+  m.advance(5 * 60_000);
+  m.handle.tick();
+  assert.equal(m.s.counts().aborted, 1);
+  await m.s.emit('agent_settled', { aborted: true });
+  assert.equal(readStatus(m.id, m.runId)?.state, 'timed_out');
+  assert.match(readStatus(m.id, m.runId)?.error ?? '', /read ran for more than 5 minutes/);
+  await m.s.emit('session_shutdown');
+});
+
+test('a deadline steers once before it ends the run, and waiting for mail does not count', async () => {
+  const m = memberSetup({ timeoutMs: 20 * 60_000 });
+  await m.s.emit('session_start');
+  await m.s.emit('tool_execution_start', { toolCallId: 'w', toolName: 'team_wait' });
+  m.advance(30 * 60_000);
+  m.handle.tick();
+  assert.equal(m.s.user.length, 0);
+  await m.s.emit('tool_execution_end', { toolCallId: 'w', toolName: 'team_wait' });
+  m.advance(15 * 60_000);
+  m.handle.tick();
+  assert.deepEqual(m.s.user.map(u => u.text), [CHECKPOINT]);
+  m.handle.tick();
+  assert.equal(m.s.user.length, 1);
+  m.advance(5 * 60_000);
+  m.handle.tick();
+  assert.equal(m.s.counts().aborted, 1);
+  await m.s.emit('session_shutdown');
+});
+
+test('child arguments use an absolute session file on resume', () => {
+  const spec = { v: 1, runId: 'r-abcdefgh-000009', team: 't', role: 'qa', preset: 'p', label: 'l', cwd: '/', ownerSession: 'x', background: true, createdAt: 0 } as RunSpec;
+  const request = { definition, projectTrusted: true, resume: { from: 'r-1', sessionFile: '/abs/s.jsonl' }, env: {} } as unknown as LaunchRequest;
+  const argv = childArgs(spec, request);
+  assert.equal(argv[argv.indexOf('--session') + 1], '/abs/s.jsonl');
+  assert.ok(argv.includes('--approve') && !argv.includes('--session-dir'));
+  const env = childEnv(spec, request, { HERDR_SOCKET: 's', PI_TEAM_MAIN_KEY: 'k', PATH: '/bin' });
+  assert.equal(env.PATH, '/bin');
+  assert.equal(env.HERDR_SOCKET, undefined);
+  assert.equal(env.PI_TEAM_MAIN_KEY, undefined);
+});

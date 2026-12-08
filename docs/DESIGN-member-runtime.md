@@ -394,6 +394,19 @@ pi-team 자체는 지금 세션마다 약 45MB를 더합니다(113MB → 158MB).
 - 같은 과제의 구성원 RSS(최고, 작업 중)가 pi-subagents runner보다 크지 않습니다.
 - 팀장 쪽 런타임을 로드한 세션의 유휴 RSS 증가는 10MB 이하로 둡니다.
 
+**2단계 구현의 측정 결과(2026-12-08, 관리자 기기 한 대, pi 1.8.0, pi-subagents 0.90.0)**
+
+같은 격리 팀(preset `claude`, 역할 `scout`, haiku)에 같은 과제(파일 하나를 읽고 한 단어로 답하기)를 주고, 0.5초 간격으로 RSS를 쟀습니다. 양쪽 모두 구성원 확장 `child.ts`와 역할 확장을 싣습니다.
+
+| 측정 | pi-subagents | 새 런타임 | 결과 |
+|---|---|---|---|
+| 구성원 최고 RSS(세 번) | runner 205~208MB | `pi --mode json` 179~187MB | 약 20MB 적음 |
+| 평범한 세션 유휴 RSS | 기준 브랜치 약 159MB | 이 브랜치 약 159MB(`runtime: "native"`여도 같음) | 같음 |
+| 평범한 세션 로드 시간(열 번 평균) | 기준 브랜치 0.658초 | 이 브랜치 0.659초 | 같음 |
+| 팀장 쪽 백엔드를 로드할 때 늘어나는 RSS | — | 0.1~0.16MB | 한도 10MB 안 |
+
+평범한 세션이 백엔드를 싣지 않는다는 점은 `runtime-boundary.test.ts`가 지킵니다. `runtime/index.ts`, `runtime/config.ts`, pi-subagents 백엔드는 native 모듈을 정적으로 import하지 않고, 어떤 소스도 `native-lead.ts`를 정적으로 import하지 않습니다.
+
 ## 6. 하위 프로젝트 구성
 
 ```text

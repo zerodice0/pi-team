@@ -10,13 +10,18 @@ import { trackRun } from './stats.ts';
 import { memberCompaction } from './compact.ts';
 import { skillGate } from './skill-gate.ts';
 import { setupHostOnly } from './main-setup.ts';
-import { ASK_TOOL } from './runtime/index.ts';
+import { ASK_TOOL, loadNativeRuntime, RUN_DIR_ENV } from './runtime/index.ts';
 
-export default function child(pi: ExtensionAPI) {
+export default async function child(pi: ExtensionAPI) {
   const id = process.env.PI_TEAM_ID;
   const team = id && getTeam(id);
   if (!team || team.kind === 'main') throw new Error('The required pi-team child extension has no registered worktree team.');
   teamMember(pi, team, readPresets(team.worktree, team.id));
+  await nativeRun(pi);
+}
+// A member the native runtime started reports to its run folder; pi-subagents members never load this.
+export async function nativeRun(pi: ExtensionAPI) {
+  if (process.env[RUN_DIR_ENV]) (await loadNativeRuntime()).memberRun(pi);
 }
 
 export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {

@@ -1,0 +1,165 @@
+// The owner side of native runs: one watcher per lead or main session, active only while that team has
+// live runs. When a run ends, its result goes into the session that leads the team at that moment and
+// counts as delivered only once the entry is in the session. Size limits keep the messages under what
+// pi-subagents sent (design 5.17): result ≤ 2,700 characters, attention notice ≤ 300.
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { watch } from 'node:fs';
+import { exists, mkdir, readText, writeJson } from '../../registry.ts';
+import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunStatus } from './store.ts';
+
+export const RESULT_TYPE = 'pi-team-run-result';
+export const ATTENTION_TYPE = 'pi-team-run-attention';
+export const REANNOUNCE_TYPE = 'pi-team-run-reannounce';
+export const RESULT_TEXT_MAX = 2500;
+const POLL_MS = 3000;
+
+const oneLine = (text: string, max: number) => { const t = text.replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+export function resultMessage(spec: Pick<RunSpec, 'team' | 'runId' | 'role' | 'label'>, status: Pick<RunStatus, 'state' | 'error'>, text: string) {
+  const path = runFile(spec.team, spec.runId, 'result.md');
+  const body = text.trim() || '(The member gave no final answer.)';
+  const cut = body.length > RESULT_TEXT_MAX;
+  const head = `Member ${spec.role} ${status.state}: ${oneLine(spec.label, 80)}`;
+  const meta = `Run ${spec.runId} · ${status.state}${status.error ? ` · ${oneLine(status.error, 60)}` : ''} · ${cut ? 'full result' : 'result'}: ${path}`;
+  return `${head}\n\n${cut ? `${body.slice(0, RESULT_TEXT_MAX)}\n[cut]` : body}\n\n${meta}`;
+}
+export function attentionMessage(spec: Pick<RunSpec, 'runId' | 'role'>, attention: NonNullable<RunStatus['attention']>, now = Date.now()) {
+  const minutes = Math.max(1, Math.round((now - attention.since) / 60_000));
+  return oneLine(`Member ${spec.role} (${spec.runId}): ${attention.tool} has shown no output for ${minutes} min. It may be a server or watch command that never returns. Check it, then member_steer or member_stop.`, 300);
+}
+
+export interface Owner {
+  team: string;
+  /** True while this session is the team's registered lead (or main session); only it delivers. */
+  isOwner(): boolean;
+  /** The session the team's registration names now; a result queued to another session is sent again. */
+  ownerSession(): string | undefined;
+}
+type Waiter = { runIds?: Set<string>; resolve: () => void };
+type Entry = { type: string; id?: string; customType?: string; details?: unknown; message?: { role?: string } };
+
+export function runDelivery(pi: ExtensionAPI, owner: Owner) {
+  let ctxRef: ExtensionContext | undefined;
+  let watcher: ReturnType<typeof watch> | undefined;
+  let poll: NodeJS.Timeout | undefined;
+  const waiters = new Set<Waiter>();
+  // Foreground runs this session is waiting on: their tool call returns the result, so no message is sent.
+  const foreground = new Set<string>();
+  const sessionId = () => ctxRef?.sessionManager.getSessionId();
+  const entered = () => new Set((ctxRef?.sessionManager.getEntries() as Entry[] | undefined ?? []).flatMap(e =>
+    e.type === 'custom_message' && e.customType === RESULT_TYPE ? [(e.details as { runId?: string } | undefined)?.runId] : []));
+  const writeDelivery = (spec: RunSpec, change: Partial<Delivery>) => {
+    const old = readDelivery(spec.team, spec.runId);
+    writeJson(runFile(spec.team, spec.runId, 'delivery.json'), { v: 1, at: Date.now(), ...old, ...change }, false);
+  };
+  const watching = () => !!poll;
+  const startWatching = () => {
+    if (watching() || !ctxRef) return;
+    mkdir(runsDir(owner.team));
+    try { watcher = watch(runsDir(owner.team), { persistent: false, recursive: true }, () => scan()); watcher.on('error', () => watcher?.close()); }
+    catch { /* the poll still finds every change */ }
+    poll = setInterval(() => scan(), POLL_MS); poll.unref();
+  };
+  const stopWatching = () => { watcher?.close(); watcher = undefined; clearInterval(poll); poll = undefined; };
+
+  /** Delivers what is due and reports whether anything still needs watching. */
+  const scan = () => {
+    if (!ctxRef) return;
+    const mine = owner.isOwner();
+    const inSession = entered();
+    let pending = false;
+    for (const runId of runIds(owner.team)) {
+      // Most runs of a long team are long delivered; read one small file for them.
+      const delivery = readDelivery(owner.team, runId);
+      if (delivery?.state === 'delivered' || delivery?.state === 'inline') continue;
+      const spec = readSpec(owner.team, runId);
+      const status = spec && currentStatus(owner.team, runId);
+      if (!spec || !status) continue;
+      if (isLiveState(status.state)) {
+        pending = true;
+        const attention = status.attention;
+        if (mine && attention && !delivery?.attentionCallIds?.includes(attention.callId)) {
+          pi.sendMessage({ customType: ATTENTION_TYPE, content: attentionMessage(spec, attention), display: true, details: { runId, callId: attention.callId } },
+            { deliverAs: 'followUp', triggerTurn: true });
+          writeDelivery(spec, { attentionCallIds: [...delivery?.attentionCallIds ?? [], attention.callId] });
+        }
+        continue;
+      }
+      if (!finalStates.has(status.state) || foreground.has(runId)) continue;
+      if (delivery?.state === 'queued' && delivery.sessionId === sessionId()) {
+        if (inSession.has(runId)) writeDelivery(spec, { state: 'delivered' });
+        else pending = true;
+        continue;
+      }
+      // Queued to a session that no longer leads the team, or not queued yet.
+      if (delivery?.state === 'queued' && delivery.sessionId === owner.ownerSession()) { pending = true; continue; }
+      if (!mine) { pending = true; continue; }
+      const text = readText(runFile(owner.team, runId, 'result.md')) ?? '';
+      pi.sendMessage({ customType: RESULT_TYPE, content: resultMessage(spec, status, text), display: true, details: { runId, state: status.state, role: spec.role } },
+        { deliverAs: 'followUp', triggerTurn: true });
+      writeDelivery(spec, { state: 'queued', sessionId: sessionId() });
+      pending = true;
+    }
+    for (const waiter of waiters) {
+      const done = waiter.runIds
+        ? [...waiter.runIds].every(id => !isLiveState(currentStatus(owner.team, id)?.state))
+        : !runIds(owner.team).some(id => isLiveState(currentStatus(owner.team, id)?.state));
+      if (done) { waiters.delete(waiter); waiter.resolve(); }
+    }
+    if (pending || waiters.size) startWatching(); else stopWatching();
+  };
+
+  pi.on('session_start', (_e, ctx) => { ctxRef = ctx; if (exists(runsDir(owner.team))) scan(); });
+  pi.on('session_shutdown', () => { stopWatching(); for (const w of waiters) w.resolve(); waiters.clear(); ctxRef = undefined; });
+  pi.on('turn_end', () => { if (watching()) scan(); });
+  // A result compacted away before the lead answered after it is named again, one line each, without a new turn.
+  pi.on('session_compact', (event, ctx) => {
+    const branch = ctx.sessionManager.getBranch() as Entry[];
+    const kept = branch.findIndex(e => e.id === event.compactionEntry.firstKeptEntryId);
+    const cut = kept < 0 ? branch.length : kept;
+    const lines: string[] = [];
+    branch.slice(0, cut).forEach((e, i) => {
+      if (e.type !== 'custom_message' || e.customType !== RESULT_TYPE) return;
+      const answered = branch.slice(i + 1).some(x => x.type === 'message' && x.message?.role === 'assistant');
+      if (answered) return;
+      const d = e.details as { runId?: string; role?: string; state?: string } | undefined;
+      if (d?.runId) lines.push(`- ${d.role ?? 'member'} ${d.runId} (${d.state ?? 'ended'}): ${runFile(owner.team, d.runId, 'result.md')}`);
+    });
+    if (lines.length) pi.sendMessage({ customType: REANNOUNCE_TYPE, content: `Results compacted before you acted on them:\n${lines.join('\n')}`, display: true },
+      { deliverAs: 'steer', triggerTurn: false });
+  });
+
+  return {
+    /** Called after a launch so the watcher runs even when nothing else is pending. */
+    kick() { scan(); },
+    /** Resolves when the given runs (or every live run of the team) end, or after `ms`. */
+    wait(ids: string[] | undefined, ms: number, signal?: AbortSignal) {
+      return new Promise<'ended' | 'timeout' | 'cancelled'>(resolve => {
+        let settled = false;
+        const finish = (how: 'ended' | 'timeout' | 'cancelled') => { if (settled) return; settled = true; clearTimeout(timer); waiters.delete(waiter); signal?.removeEventListener('abort', abort); resolve(how); };
+        const waiter: Waiter = { runIds: ids && new Set(ids), resolve: () => finish('ended') };
+        const abort = () => finish('cancelled');
+        const timer = setTimeout(() => finish('timeout'), ms);
+        signal?.addEventListener('abort', abort, { once: true });
+        waiters.add(waiter);
+        scan();
+      });
+    },
+    /** A foreground run: its tool call returns the result, unless the call ends first (then `release`). */
+    hold(runId: string) { foreground.add(runId); },
+    release(runId: string) { foreground.delete(runId); scan(); },
+    /** Marks a foreground run's result as returned by its tool call. */
+    inline(spec: RunSpec) { foreground.delete(spec.runId); writeDelivery(spec, { state: 'inline', sessionId: sessionId() }); },
+    blockers() {
+      let activeRuns = 0, undeliveredResults = 0;
+      for (const runId of runIds(owner.team)) {
+        const d = readDelivery(owner.team, runId)?.state;
+        if (d === 'delivered' || d === 'inline') continue;
+        const status = currentStatus(owner.team, runId);
+        if (isLiveState(status?.state)) activeRuns++;
+        else if (status && finalStates.has(status.state)) undeliveredResults++;
+      }
+      return { activeRuns, undeliveredResults };
+    },
+  };
+}
+export type RunDelivery = ReturnType<typeof runDelivery>;

@@ -35,7 +35,7 @@ import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { listedRoleSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { directMemberCall, EVENTS, hasWorkflow, isMemberProcess, LAUNCH_TOOL, LOADER_TOOL, MEMBER_CACHE_ENV, memberExtensionRequirer, registerMemberAgent, requestFleet, resolveLaunchOutput, teamRunHint, type Launch, type Registration } from './runtime/index.ts';
+import { directMemberCall, EVENTS, hasWorkflow, isMemberProcess, LAUNCH_TOOL, LOADER_TOOL, MEMBER_CACHE_ENV, MEMBER_TOOLS, memberExtensionRequirer, nativeRuntime, registerMemberAgent, requestFleet, resolveLaunchOutput, teamRunHint, type Launch, type Registration } from './runtime/index.ts';
 import { retroOptions, retroUsage, weeklyRetro } from './weekly-retro.ts';
 import { opsUsage, registerTeamOps, runOps } from './repo-tools/ops.ts';
 import { retroExport } from './retro-export.ts';
@@ -98,7 +98,9 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
         ...(defaults ? [`${p.role} default skills: ${defaults.length ? defaults.join(', ') : 'none'}${core.length ? `; core skills already in its prompt (do not list them): ${core.join(', ')}` : ''}`] : []),
         ...(found ? [`Search method: ${found.method}.`] : []),
         `${matches.length} installed skills ${found && found.method.startsWith('semantic') ? 'ranked' : 'match'}${matches.length > lines.length ? ` (showing ${lines.length})` : ''}.`, ...lines,
-        'To add skills for one member, pass subagent skill: [default skills..., extra skills...]; the list replaces the role defaults. Every listed skill costs its description on each turn and its body once read, so add only what this task needs.',
+        nativeRuntime()
+          ? 'To add skills for one member, pass member_run skills: [extra skills...]; they are added to the role defaults. Every listed skill costs its description on each turn and its body once read, so add only what this task needs.'
+          : 'To add skills for one member, pass subagent skill: [default skills..., extra skills...]; the list replaces the role defaults. Every listed skill costs its description on each turn and its body once read, so add only what this task needs.',
       ].join('\n'));
       // The order is kept in the lead's run record so the retro can compare it with what members then use.
       const skillSearch: Omit<SkillSearchRecord, 'at'> = { method: !found ? 'no-query' : found.semantic ? 'semantic' : 'fallback', limit, shown: shown.map(s => s.name),
@@ -223,7 +225,7 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
       return text(`Enabled ${toolNames.join(', ')}.`);
     } });
 }
-function snapshots(pi: ExtensionAPI, team: Team) {
+function snapshots(pi: ExtensionAPI, team: Team, fleetRpc = true) {
   let timer: NodeJS.Timeout | undefined;
   let cancelReply: (() => void) | undefined;
   let fleet: FleetEntry[] = [];
@@ -236,7 +238,7 @@ function snapshots(pi: ExtensionAPI, team: Team) {
   const tick = () => {
     const seq = ++lastTick;
     cancelReply?.();
-    cancelReply = requestFleet<FleetEntry>(pi, entries => {
+    if (fleetRpc) cancelReply = requestFleet<FleetEntry>(pi, entries => {
       cancelReply = undefined;
       if (seq !== lastTick) return;
       fleet = entries; publish();
@@ -539,11 +541,13 @@ export default async function piTeam(pi: ExtensionAPI) {
       } catch { /* measurement only */ }
     };
     pi.on('session_start', (_e, ctx) => probeGoal?.(team, ctx));
-    const requireMemberExtension = await memberExtensionRequirer();
+    // The native runtime starts members itself; pi-subagents is neither required nor asked for status.
+    const native = nativeRuntime();
+    const requireMemberExtension = native ? undefined : await memberExtensionRequirer();
     let registration: Registration | undefined;
     const orchestrator = presets[team.preset].orchestrator;
     pi.on('session_start', (_e, ctx) => {
-      registration = requireMemberExtension(ctx.sessionManager.getSessionId(), 'pi-team-member', childEntry);
+      registration = requireMemberExtension?.(ctx.sessionManager.getSessionId(), 'pi-team-member', childEntry);
     });
     pi.on('session_shutdown', () => { registration?.dispose(); registration = undefined; });
     state = participant(pi, team, () => 'orchestrator', true, undefined, refresh);
@@ -586,7 +590,8 @@ export default async function piTeam(pi: ExtensionAPI) {
     leadCompaction(pi, Number(process.env.PI_TEAM_LEAD_COMPACT_TOKENS ?? 400_000), ctx => handoffClaimed(pi, ctx));
     watchDirectWork(pi);
     const handoffMail = registerMailbox(pi, lead.owner, lead.update);
-    snapshots(pi, team);
+    snapshots(pi, team, !native);
+    const nativeRuns = native ? await (await import('./native-lead.ts')).attachNativeLead(pi, team, presets, lead) : undefined;
     herdrStatus(pi, team);
     const decisionHerdr = mainHerdrState(pi);
     const leadDecision = registerDecisionSession(pi, {
@@ -607,15 +612,16 @@ export default async function piTeam(pi: ExtensionAPI) {
       const registered = !!claim && row?.pid === claim.pid && row?.startedAt === claim.startedAt &&
         row?.sessionId === ctx.sessionManager.getSessionId() && row?.sessionFile === ctx.sessionManager.getSessionFile();
       if (!registered) return undefined;
-      const noRun = !members(team.id).some(isLive) && handoffWork.noRun();
-      const clear = noRun && handoffWork.clear(ctx) && leadDecision.handoffClear(ctx) && handoffMail(action);
+      const runs = nativeRuns?.blockers();
+      const noRun = !members(team.id).some(isLive) && handoffWork.noRun() && !runs?.activeRuns;
+      const clear = noRun && !runs?.undeliveredResults && handoffWork.clear(ctx) && leadDecision.handoffClear(ctx) && handoffMail(action);
       const model = ctx.model && leadLevel ? { model: `${ctx.model.provider}/${ctx.model.id}`, level: ctx.thinkingLevel ?? leadLevel } : undefined;
       return { kind: 'lead', clear, noRun, leadModel: model };
     });
     pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
-    guardDelegation(pi, team, presets, registerRoleAgents(pi, team, presets), lead.reopened);
+    if (!native) guardDelegation(pi, team, presets, registerRoleAgents(pi, team, presets), lead.reopened);
     if (orchestrator.tools || orchestrator.readOnly) pi.on('session_start', () => {
-      const allowed = orchestrator.tools && new Set([...orchestrator.tools, LOADER_TOOL, LAUNCH_TOOL, 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', roleSkillsTool, 'team_route', decideTool]);
+      const allowed = orchestrator.tools && new Set([...orchestrator.tools, ...(native ? MEMBER_TOOLS : [LOADER_TOOL, LAUNCH_TOOL]), 'team_peers', 'team_send', 'team_inbox', 'team_wait', 'team_report', 'team_skills', roleSkillsTool, 'team_route', decideTool]);
       const available = allowed ? pi.getAllTools().map(t => t.name).filter(t => allowed.has(t)) : pi.getActiveTools();
       pi.setActiveTools(available.filter(t => !orchestrator.readOnly || (t !== 'write' && t !== 'edit')));
     });
