@@ -1,7 +1,7 @@
 # pi-team 설계 v3 (확정)
 
 - 확정일: 2026-11-25. 사용자 결정 D1~D8과 E1~E4, 추가 요청(overlay TUI)을 반영했습니다. v2 원문은 `DESIGN-v2.md`에 있습니다.
-- 대상: pi 1.6.0과 pi-subagents 0.90.x. 검증 환경에서는 anthropic과 openai-codex OAuth로 로그인되어 있습니다.
+- 대상: pi 1.6.0. 검증 환경에서는 anthropic과 openai-codex OAuth로 로그인되어 있습니다. 확정할 때는 pi-subagents 0.90.x로 구성원을 실행했지만, 지금은 pi-team 자체 런타임(`runtime/`)이 구성원을 실행하고 pi-subagents를 쓰지 않습니다. 구성원 실행 구조는 `DESIGN-member-runtime.md`에 있습니다.
 
 ## 1. 확정 결정
 
@@ -12,7 +12,7 @@
 | D3 | 팀 worktree는 HEAD(또는 `--base`)에서 branch `pi-team/<team>`으로 만듭니다. 끝나도 보존하고, 병합은 사용자가 결정합니다. `/team close`로 정리합니다. |
 | D4 | 기본 preset `mix`는 v2 §4 표대로 둡니다(아래 §4). |
 | D5 | 팀 사이 메시지는 **팀장끼리만** 주고받습니다. 팀원은 자기 팀 안에서만 보냅니다. |
-| D6 | 메인의 pi-subagents(`subagents_enable`)는 그대로 둡니다. |
+| D6 | 메인의 pi-subagents(`subagents_enable`)는 그대로 둡니다. 이후 바뀌었습니다: 구성원 실행을 pi-team 자체 런타임으로 옮기면서 pi-team은 pi-subagents의 도구, 이벤트, 설정을 쓰지 않습니다. 사용자가 따로 설치한 pi-subagents는 원래 설정대로 동작합니다(`DESIGN-member-runtime.md` 5.14, D4). |
 | D7 | image 역할에만 `pi-codex-image-gen@0.3.2`를 로드합니다. 메인에는 설치하지 않습니다. 검증에 실패하면 image 역할을 비활성화합니다. |
 | D8 | 코드는 로컬 Git 저장소에 둡니다. 로컬에서 `pi install <path>`로 연결합니다. |
 | E2 | idle 상태의 팀장이 다른 팀장의 메시지를 받으면 바로 턴을 시작합니다. 작업 중이면 steer로 넣습니다. |
@@ -33,15 +33,15 @@
 flowchart TB
   subgraph Main["메인 pi"]
     MX[메인 팀장<br/>/team main · PI_TEAM_MAIN_KEY]
-    MX -->|pi-team.&lt;role&gt;| MM[메인 팀 구성원]
+    MX -->|member_run| MM[메인 팀 구성원]
   end
   subgraph Reg["~/.pi/agent/teams/"]
     P[presets.json · cooldown.json]
-    T["&lt;team&gt;/team.json · lead.json · members.json<br/>ledger.jsonl · inbox/ · summary.md"]
+    T["&lt;team&gt;/team.json · lead.json · members.json<br/>ledger.jsonl · inbox/ · summary.md · runs/ · sessions/"]
   end
   subgraph WS["Herdr worktree workspace: pi-team/&lt;team&gt;"]
     L[팀장 pi 대화형<br/>PI_TEAM_ID, PI_TEAM_ROLE=lead<br/>모델은 시작할 때 orchestrator 후보에서 고름]
-    L -->|pi-subagents subagent<br/>agent=pi-team.&lt;preset&gt;-&lt;role&gt;| M1[task] & M2[reviewer] & M3[scout/vision/image]
+    L -->|member_run<br/>pi --mode json 자식, model=team/&lt;preset&gt;.&lt;role&gt;| M1[task] & M2[reviewer] & M3[scout/vision/image]
     M1 <-->|team_send| M2
   end
   U[사용자] <-->|직접 대화| L
@@ -58,11 +58,11 @@ flowchart TB
 | 모드 | 판별 기준 | 역할 |
 |---|---|---|
 | main | `PI_TEAM_ROLE` 없음 | `/team` 명령, `team_enable` loader, board overlay·widget, 팀 생성·정리, 메인 모드(`main.ts`) |
-| lead | `PI_TEAM_ROLE=lead`, `PI_TEAM_ID=<team>` | heartbeat, 팀원 snapshot, 팀장용 메시지 도구, 필수 child 확장 등록, `subagent` 호출 검사, 팀 보고 |
-| member | worktree 팀은 `child.ts`, 메인 팀은 `models.ts` | 두 경우 모두 모델 라우팅, 자기 등록, 실행 통계, 구성원 압축과 스킬 검사를 적용합니다. 메시지 도구는 worktree 팀에만 등록합니다. |
+| lead | `PI_TEAM_ROLE=lead`, `PI_TEAM_ID=<team>` | heartbeat, 팀원 snapshot, 팀장용 메시지 도구, `member_*` 위임 도구와 결과 전달(`native-lead.ts`), 팀 보고 |
+| member | `member_run`이 `-e`로 싣는 구성원 확장: worktree 팀은 `child.ts`, 메인 팀은 `models.ts` | 두 경우 모두 모델 라우팅, 자기 등록, 실행 통계, 구성원 압축과 스킬 검사를 적용합니다. `PI_TEAM_RUN_DIR`가 있으면 run 기록(`runtime/native/member-run.ts`)도 싣습니다. 메시지 도구는 worktree 팀에만 등록합니다. |
 
 - virtual model(`team/<preset>.<role>`)은 **모든 모드에서** 등록합니다. preflight 단계와 자식 프로세스 모두 이 모델을 찾을 수 있어야 하기 때문입니다. 단, 메인 모드와 팀장 세션은 `team/<preset>.orchestrator`를 등록하지 않습니다(팀장 확장과 메인 모드가 실제 모델을 직접 고릅니다). 메인 모델 후보로 골라지면 사고 수준이 무시되고, 캐시 데우기가 꺼지며, 일반 서브에이전트가 그 모델을 찾지 못해 실패하기 때문입니다.
-- pi-subagents의 foreground 자식은 부모의 확장을 불러오지 않습니다. 그래서 메인 모드의 역할 agent는 `subagentOnlyExtensions`에 `models.ts`를 넣습니다. 이 확장은 `PI_TEAM_MAIN_KEY`로 부모 세션의 팀 기록을 찾으면 `child.ts`와 같은 등록 함수를 씁니다. 기록이 없는 예전 세션에서 실행해도 모델 라우팅과 스킬 검사는 이전과 같이 작동합니다.
+- 구성원은 `-ne`로 띄우므로 부모의 확장을 불러오지 않습니다. 그래서 메인 모드 구성원은 구성원 확장으로 `models.ts`를 싣습니다(`presets.ts` `roleAgent`의 `memberExtensions`, `native-lead.ts`의 `modelsEntry`). 이 확장은 `PI_TEAM_MAIN_KEY`로 부모 세션의 팀 기록을 찾으면 `child.ts`와 같은 등록 함수를 씁니다. 기록이 없는 예전 세션에서 실행해도 모델 라우팅과 스킬 검사는 이전과 같이 작동합니다.
 - **`tools/` crate와 `repo-tools/`:** `tools/`는 Rust 프로그램 `pi-team-tools`(의존성은 `regex`, `serde_json`, `tempfile`)이며, 저장소를 읽는 검토 명령(`search`, `show`, `diff`, `log`, `scan`, `audit`)과 운영 명령(`stats`, `hosts`, `test`)을 하나의 실행 파일로 제공합니다. git은 셸 없이 고정한 인수와 환경 변수로 호출하고 저장소를 바꾸지 않습니다. TypeScript 쪽 `repo-tools/`는 이 프로그램을 쓰는 연결부입니다. `build.ts`는 처음 필요할 때(그리고 소스가 바뀐 뒤) `cargo build --release --locked`를 백그라운드로 실행하며, 소스 해시에 플랫폼을 포함하고 일시적인 실패는 일정 시간 뒤 다시 시도합니다. `extension.ts`는 `mcp: ["review"]` 역할에만 `repo_*` 도구를 등록하고, `ops.ts`는 `team_ops` 도구를 등록합니다. 동작과 제한은 [roles-and-skills.md](roles-and-skills.md#읽기-전용-검토-도구와-운영-명령)에 있습니다.
 
 ## 4. preset과 역할
@@ -88,14 +88,14 @@ flowchart TB
   | image | `openai-codex/gpt-6.2-sol:medium` | `codex_generate_image` 도구, 결과는 `<worktree>/artifacts/` |
 
 - **역할 추가:** 사용자가 역할을 자유롭게 추가할 수 있습니다. 역할 속성은 `models`, `description`, `skills`, `mcp`, `tools`, `extensions`, `readOnly`, `max`, `prompt`입니다.
-  - `description`은 agent의 description과 팀장 프롬프트의 역할 목록에 들어갑니다. 팀장은 이 설명을 보고 팀원을 고릅니다.
-  - `skills`는 agent frontmatter `skills:`로 들어가 그 팀원에게만 해당 스킬을 줍니다. 스킬 검색은 pi의 프로젝트·사용자 `settings.json`에 적은 경로도 각각의 설정 파일이 있는 디렉터리를 기준으로 해석합니다. 같은 이름은 프로젝트, pi-team 역할 스킬, 호스트 순서로 고릅니다.
+  - `description`은 역할 정의의 description과 팀장 프롬프트의 역할 목록에 들어갑니다. 팀장은 이 설명을 보고 팀원을 고릅니다.
+  - `skills`는 구성원 실행 인수 `--skill <폴더>`로 들어가 그 팀원에게만 해당 스킬을 줍니다(`native-lead.ts` `launchDefinition`). 스킬 검색은 pi의 프로젝트·사용자 `settings.json`에 적은 경로도 각각의 설정 파일이 있는 디렉터리를 기준으로 해석합니다. 같은 이름은 프로젝트, pi-team 역할 스킬, 호스트 순서로 고릅니다.
   - 기본 역할 설명에서 `flutter-designer`는 화면 디자인과 시안을 제안하고, 승인된 디자인의 구현과 기기 실행은 `mobile-dev`에게 넘깁니다. 상위 설정에서 역할 설명을 따로 적으면 기본 문구를 덮어씁니다.
-  - `mcp`는 팀원 전용 MCP 서버입니다(`blender`, `rea`)와 저장소 검토 도구 묶음(`review`)입니다. `review`는 MCP 서버가 아니라 역할 전용 확장 `repo-tools/extension.ts`가 `repo_search`, `repo_show`, `repo_diff`, `repo_log`, `repo_scan`, `repo_audit`을 일반 도구로 등록하는 것으로, 기본 preset의 `scout`, `reviewer`, `ux-reviewer`, `security-reviewer`가 씁니다. 이 도구들은 아래 `tools/` crate의 `pi-team-tools`를 호출합니다. 아래는 `blender`와 `rea`에 대한 설명입니다. pi-subagents는 `mcp:` 선택을 부모 세션이 이미 연결한 서버에서만 찾으므로, pi 내장 MCP 대신 팀원 전용 확장(`blender-mcp/extension.ts`, `subagentOnlyExtensions`)이 MCP 클라이언트가 되어 서버 도구를 일반 도구(`mcp__blender__<tool>`)로 등록합니다. 확장은 `blender-mcp/launch.py`를 실행하고, 런처는 빈 포트에 헤드리스 Blender(`harness.py`)와 같은 판의 mcp-for-blender 서버를 띄웁니다. 포그라운드와 백그라운드 팀원 모두에서 동작합니다.
+  - `mcp`는 팀원 전용 MCP 서버입니다(`blender`, `rea`)와 저장소 검토 도구 묶음(`review`)입니다. `review`는 MCP 서버가 아니라 역할 전용 확장 `repo-tools/extension.ts`가 `repo_search`, `repo_show`, `repo_diff`, `repo_log`, `repo_scan`, `repo_audit`을 일반 도구로 등록하는 것으로, 기본 preset의 `scout`, `reviewer`, `ux-reviewer`, `security-reviewer`가 씁니다. 이 도구들은 아래 `tools/` crate의 `pi-team-tools`를 호출합니다. 아래는 `blender`와 `rea`에 대한 설명입니다. 처음에는 pi-subagents가 `mcp:` 선택을 부모 세션이 이미 연결한 서버에서만 찾아서 이렇게 만들었고, 지금도 pi 내장 MCP 대신 팀원 전용 확장(`blender-mcp/extension.ts`, `roleAgent`의 `memberExtensions`로 구성원 실행 인수 `-e`에 들어감)이 MCP 클라이언트가 되어 서버 도구를 일반 도구(`mcp__blender__<tool>`)로 등록합니다. 확장은 `blender-mcp/launch.py`를 실행하고, 런처는 빈 포트에 헤드리스 Blender(`harness.py`)와 같은 판의 mcp-for-blender 서버를 띄웁니다. 포그라운드와 백그라운드 팀원 모두에서 동작합니다.
   - 서버는 공용 클라이언트 `mcp/client.ts`(`LazyMcp`)가 관리합니다. 첫 도구 호출 때 서버를 별도 프로세스 그룹(`detached`)으로 시작하고, 팀원 세션이 끝나면 그룹 전체에 SIGTERM을 보내고 5초 뒤 SIGKILL을 보냅니다. `idleMs`를 주면 그 시간 동안 호출이 없을 때 서버를 끄고 다음 호출 때 다시 띄우며, 재시작 사실을 도구 결과에 알립니다. 도구 정의는 `~/.cache/pi-team/mcp/<이름>-tools.json`에 캐시해, 서버를 띄우기 전에도 도구를 등록합니다.
   - Blender는 지연 시작만 하고 유휴 종료는 하지 않습니다. 저장하지 않은 장면이 사라지기 때문입니다.
   - `rea`(`rea-mcp/extension.ts`)는 REA 도구 260여 개를 하나씩 등록하지 않고 중계 도구 `rea_tools`(검색), `rea_tool_schema`, `rea_call`만 등록합니다. 10분(`PI_TEAM_REA_IDLE_MINUTES`) 동안 호출이 없으면 종료하고, 호출 제한 시간은 1시간입니다. Ghidra 경로(`GHIDRA_INSTALL_DIR`)와 JDK 25 이상(`JAVA_HOME`)을 자동으로 찾아 넘깁니다. Ghidra JVM은 별도 프로세스 그룹이지만, REA가 SIGTERM을 받거나 stdin이 닫히면 함께 종료합니다.
-- **역할 agent 생성:** 확장이 `~/.pi/agent/agents/pi-team/<preset>/<role>.md`를 생성합니다. frontmatter는 `package: pi-team`, `name: <preset>-<role>`, `model: team/<preset>.<role>`이고, readOnly 역할은 `excludeTools: write, edit`로 둡니다. orchestrator는 agent 파일을 만들지 않습니다.
+- **역할 정의:** `presets.ts` `roleAgent`가 역할마다 모델(`team/<preset>.<role>`), 도구 허용 목록, 제외 도구(readOnly 역할은 `write`, `edit`), 스킬, 구성원 확장, 시스템 프롬프트를 만들고, `member_run`이 이를 구성원 실행 인수로 옮깁니다. orchestrator는 정의를 만들지 않습니다. agent 파일은 더 이상 만들지 않으며, 예전에 pi-subagents용으로 만든 `~/.pi/agent/agents/pi-team/<preset>/<role>.md`는 메인 세션이 로드될 때 지웁니다(`removeGeneratedAgents`). 사용자가 넣은 파일은 남깁니다.
 - **virtual model 라우팅:**
   - `reason` 값이 `continuation`이나 `direct`(압축 등)이고 직전 응답 모델이 후보에 있으면 그 모델을 유지합니다. 같은 턴 안에서 모델을 바꾸면 prompt cache를 잃기 때문입니다.
   - 그 밖의 `user`와 `continuation`은 인증이 있고 cooldown 중이 아닌 첫 후보를 고릅니다.
@@ -111,13 +111,12 @@ flowchart TB
 - **팀장 프롬프트 규칙:**
   - 실패한 팀원의 `sideEffects`가 false면 같은 역할을 다시 실행합니다. route가 cooldown 모델을 건너뛰므로 자동으로 다음 후보가 쓰입니다.
   - true면 다시 실행하지 않고 사용자에게 보고합니다.
-- **`subagent` 호출 강제(lead):** `tool_call` hook으로 `subagent` 호출을 검사해 두 경우를 막습니다.
-  - `model` 인자가 있는 호출
-  - `pi-team.<현재 preset>-*`가 아닌 agent를 지정한 호출
+- **위임 도구(lead):** 팀장은 `member_*` 도구로만 위임합니다. 도구 인자에는 모델이나 다른 preset을 지정할 자리가 없습니다. 현재 preset에 없는 역할, orchestrator, 비활성화된 image 역할은 `native-lead.ts` `memberDefinition`이 거부합니다. 처음에는 `tool_call` hook으로 pi-subagents의 `subagent` 호출을 검사했지만, 그 검사는 런타임을 바꾸면서 지웠습니다.
 
-### 임시 라우팅 조정(`overrides.ts`, `routing.ts`)
+### 임시 라우팅 조정(`overrides.ts`, `override-store.ts`, `routing.ts`)
 
 - `/team effort`와 `/team model`은 역할별 임시 조정을 `teams/<id>/overrides.json`(팀) 또는 `teams/main-overrides/<세션 ID>.json`(메인 모드)에 저장합니다. preset 파일은 바꾸지 않으므로 팀을 닫거나 메인 모드를 끄면 사라집니다. 메인 모드 파일은 14일 동안 바뀌지 않으면 지웁니다.
+- 조정 파일을 읽지 못하거나 내용이 객체가 아니면, 새 조정(`setOverride`)은 파일 경로를 담은 오류로 거부하고 파일을 바꾸지 않습니다. router가 읽을 때는 조정이 없는 것으로 보고 계속 동작합니다.
 - router는 요청마다 자기 범위의 파일을 읽습니다. 팀장과 구성원은 `PI_TEAM_ID`, 메인 모드에서 위임한 자식은 메인 세션이 설정한 `PI_TEAM_MAIN_KEY`로 범위를 정합니다. 그래서 이미 실행 중인 구성원도 다음 요청부터 바뀐 값을 씁니다.
 - 모델 조정은 후보 맨 앞에 붙고, 같은 모델의 기존 후보는 빠집니다. effort 조정은 고른 후보의 수준을 대신합니다.
 - 팀장은 처음 시작할 때 첫 후보의 effort로 thinking 수준을 맞추고, 그 값을 모델과 함께 세션 항목 `pi-team-lead-model`(`{ model, level }`)에 남깁니다(재개도 `startup`으로 시작하므로 덮어쓰지 않기 위해서입니다). 사용자가 `shift+tab`이나 `/team effort orchestrator`로 다른 수준을 고르면 router가 그 값을 따릅니다. 우선순위는 팀장 세션의 선택, 파일 조정, 후보의 수준 순입니다.
@@ -127,8 +126,8 @@ flowchart TB
 ### 메인 모드(`main.ts`)
 
 - `/team main <preset>`은 orchestrator 후보 가운데 로그인되어 있고 cooldown 중이 아닌 첫 모델을 `pi.setModel`로, 그 사고 수준을 `pi.setThinkingLevel`로 지정합니다. 실제 모델을 고정하므로 사용자의 사고 수준 변경과 pi의 캐시 데우기가 그대로 동작합니다.
-- orchestrator를 뛴 역할을 pi-subagents runtime agent `pi-team.<role>`로 등록합니다. 정의는 `roleAgent(..., 'main')`이며, 팀용과 다른 점은 다음과 같습니다.
-  - `subagentOnlyExtensions`에 `models.ts`가 들어갑니다.
+- orchestrator를 뺀 역할의 정의를 `roleAgent(..., 'main')`으로 만들어 두고(`main.ts` `syncRoles`), 메인 모드를 켜면 등록하는 `member_*` 도구가 그 정의로 구성원을 띄웁니다(`native-lead.ts` `attachNativeMain`). 팀용과 다른 점은 다음과 같습니다.
+  - 구성원 확장으로 `child.ts` 대신 `models.ts`를 싣습니다.
   - 프롬프트가 「팀 worktree」 대신 「현재 저장소」를 가리킵니다.
   - 쓰기 역할도 허용합니다.
 - 시스템 프롬프트에는 `sections['pi-team-main']`으로 역할 목록과 지시문 원칙을 넣습니다. 바뀐 구역만 패치되므로 캐시는 한 번만 다시 씁니다.
@@ -137,7 +136,7 @@ flowchart TB
   - 오류를 분류해 cooldown에 기록합니다.
   - 다른 orchestrator 후보가 있으면 `ui.select`로 전환 여부를 묻고, 바꾸면 prompt cache를 잃는다고 알립니다.
   - 분류되지 않은 문맥 초과 오류는 묻지 않습니다. 실패한 메시지 하나에는 한 번만 묻습니다.
-- `subagent` 호출이 팀 전용 agent(`pi-team.<preset>-<role>`)를 가리키면 막습니다. 이 agent는 팀의 child 확장과 worktree 없이는 실패하기 때문입니다. 메인 역할에는 모델을 직접 넘기지 않으며, 역할별 `max`가 있으면 시작 중이거나 실행 중인 구성원을 세어 위임을 받기 전에 확인합니다.
+- 메인 모드의 `member_run`은 메인 모드 preset에서 정의를 만든 역할만 받고, 다른 역할은 쓸 수 있는 역할 목록과 함께 거부합니다. 모델은 인자로 받지 않습니다. 역할별 `max`가 있으면 `launch`가 잠금 아래에서 시작 중이거나 실행 중인 같은 역할의 run을 세어 확인합니다(`runtime/native/launch.ts`).
 
 - **기록과 수명(사용자 결정 2026-11-30):** 메인 팀은 `teams/<id>/team.json`에 `kind: "main"`과 세션 ID를 기록합니다. 팀 ID는 `m-<12자리>-<6자리>`입니다. 일반 세션은 ID에서 하이픈을 뺀 문자열의 앞 12자리와 뒤 6자리를 씁니다. 사용자 지정 ID가 같은 형태가 아니면 원래 ID의 SHA-256 해시에서 같은 위치의 숫자를 씁니다. `worktree`에는 세션 작업 폴더의 실제 경로를 기록하되 그 팀만의 worktree는 만들지 않습니다. `repo`에는 Git 공통 디렉터리로 찾은 저장소 경로를 쓰고, Git 밖에서는 작업 폴더를 씁니다. `branch`, `base`, `baseCommit`, `goal`은 빈 문자열로 두고 브랜치 이름은 상태를 표시할 때 조회하고 작업 폴더별로 5초 동안 저장합니다. 작업 폴더로 팀 소유자를 판별하지 않습니다.
 - **팀장과 구성원(사용자 결정 2026-11-30):** 메인 세션도 `lead.json`에 상태, 모델, 현재 단계와 토큰을 기록합니다. 구성원은 위임받은 폴더에서 실행하며 `members/<role>-<n>.json`과 `teams/stats/`에 각각 상태와 실행 통계를 씁니다. 메인 팀 통계에는 구성원만 포함하므로 가져오기와 회고에서도 메인 팀장을 제외합니다. 메인 팀장에게는 worktree 차이 통계, 팀장 프롬프트 파일, 팀장 압축, 직접 작업 경고, Herdr workspace 연동을 적용하지 않습니다. 같은 세션을 두 pi 프로세스에서 열면 마지막에 연 프로세스가 팀장 행과 우편함 수신을 맡습니다.
@@ -157,7 +156,7 @@ flowchart TB
    - **Herdr 밖:** `git worktree add -b pi-team/<team> <repoParent>/worktrees/<repo>/team-<team> <ref>`
 4. `team.json`을 기록합니다.
 5. 팀장을 실행합니다.
-   - 실행 방식(`lifecycle.ts` `leadCommand`): 팀 폴더에 실행마다 새 이름의 launch 스크립트 `<teamdir>/launch-<12자리 hex>.sh`를 쓰고, 사용자 셸에는 `/bin/sh <스크립트 경로>`만 전달합니다. 스크립트는 `cd <worktree> || exit 1`을 한 뒤 `exec env PI_TEAM_ID=<team> PI_TEAM_ROLE=lead PI_CACHE_RETENTION=<캐시 보존 설정, 기본 long> PI_SUBAGENT_CACHE_RETENTION=<구성원 보존 설정> pi --append-system-prompt <teamdir>/lead-prompt.md <스킬·확장 인자> -- "<목표>"`를 실행합니다. 목표와 경로가 셸 명령줄에 직접 들어가지 않고 스크립트 안에서만 인용됩니다. 10분이 지난 이전 launch 스크립트는 지웁니다.
+   - 실행 방식(`lifecycle.ts` `leadCommand`): 팀 폴더에 실행마다 새 이름의 launch 스크립트 `<teamdir>/launch-<12자리 hex>.sh`를 쓰고, 사용자 셸에는 `/bin/sh <스크립트 경로>`만 전달합니다. 스크립트는 `cd <worktree> || exit 1`을 한 뒤 `exec env PI_TEAM_ID=<team> PI_TEAM_ROLE=lead PI_CACHE_RETENTION=<캐시 보존 설정, 기본 long> PI_TEAM_MEMBER_CACHE_RETENTION=<구성원 보존 설정> pi --append-system-prompt <teamdir>/lead-prompt.md <스킬·확장 인자> -- "<목표>"`를 실행합니다. 목표와 경로가 셸 명령줄에 직접 들어가지 않고 스크립트 안에서만 인용됩니다. 10분이 지난 이전 launch 스크립트는 지웁니다.
    - Herdr 안에서는 `herdr pane run <pane> /bin/sh <스크립트 경로>`로 실행하고, Herdr 밖에서는 같은 `/bin/sh <스크립트 경로>`를 사용자에게 안내합니다.
    - 이 명령에는 `--model`이 없습니다. 팀장 확장이 첫 `session_start`에서 orchestrator 후보 가운데 로그인되어 있고 cooldown 중이 아닌 첫 모델을 `pi.setModel`로 고르고, 선택한 모델과 수준을 세션 항목에 남깁니다.
    - 사용량 관리: 1시간 캐시(캐시 보존 기본값 `long`), 팀장 스킬 제한(`leadSkills` 또는 orchestrator `skills`), 문맥 절약 지시와 구성원 재개, 40만 토큰을 넘으면 자동 압축(`PI_TEAM_LEAD_COMPACT_TOKENS`, 2026-11-27 실측으로 20만에서 올림), 직접 작업 경고(`PI_TEAM_LEAD_DIRECT_WARN`). 근거는 craft-light 팀 분석(팀장 비용 69%, 캐시 재작성이 팀 비용의 45%)과 2026-11-26 advanced 팀 분석(팀장의 직접 bash가 팀장 비용의 78%, 압축이 45만 토큰에서야 일어남)이다.
@@ -167,11 +166,11 @@ flowchart TB
    - 밖: 같은 명령을 화면에 안내합니다.
 6. **정리:** `/team close <team>`은 다음 조건이 모두 충족될 때 진행합니다.
    - 팀장 프로세스가 종료되었거나 사용자가 확인함(`--confirm-lead`). 팀장 기록이 아직 없는 시작 직후 10초도 같게 봅니다.
-   - 살아 있는 팀원이 없음
+   - 살아 있는 팀원이 없음. 아직 구성원 기록을 쓰지 않은 실행 중인 run도 살아 있는 팀원으로 셉니다(`lifecycle.ts` `liveNativeRuns`). 실행 중인 run을 멈추지는 않습니다.
    - branch가 base에 병합되었거나 사용자가 확인함(`--confirm-unmerged`는 branch를 남기고 worktree만 지웁니다. `--keep-worktree`는 둘 다 남깁니다.)
    - worktree에 커밋하지 않은 변경이 없음. `artifacts/`는 변경으로 세지 않고 팀 archive로 옮깁니다. `--keep-worktree`일 때는 변경이 있어도 진행하고 그대로 둡니다.
 
-   진행 순서는 다음과 같습니다. 먼저 Git으로 병합 여부와 변경을 점검합니다(잠금 없이). 이어서 팀 잠금을 잡고 살아 있는 세션이 없는지 다시 확인한 뒤, `artifacts/`를 팀 폴더로 옮기고 회고 초안을 쓰고 팀 폴더를 `teams/archive/<team>/`로 옮깁니다. 이 구역이 잠금 아래의 전부입니다. 그다음 Herdr이면 `herdr worktree remove --workspace <id>`(workspace가 이미 없으면 `git worktree remove`), 아니면 `git worktree remove`를 실행합니다. 제거가 실패하면 팀 폴더를 되돌리고 오류를 알립니다. 병합된 branch는 `git branch -d`로 지우고, 병합되지 않은 branch는 지우지 않습니다. 전달되지 않은 우편은 `undelivered`로 기록하고, 이 팀 때문에 열린 Herdr 기본 workspace가 비어 있으면 닫습니다.
+   진행 순서는 다음과 같습니다. 먼저 Git으로 병합 여부와 변경을 점검합니다(잠금 없이). 이어서 팀 잠금을 잡고 살아 있는 세션이 없는지 다시 확인한 뒤, `artifacts/`를 팀 폴더로 옮기고 회고 초안을 쓰고 팀 폴더를 `teams/archive/<team>/`로 옮깁니다. 이 구역이 잠금 아래의 전부입니다. 그다음 Herdr이면 `herdr worktree remove --workspace <id>`(workspace가 이미 없으면 `git worktree remove`), 아니면 `git worktree remove`를 실행합니다. 제거가 실패하면 팀 폴더를 되돌리고 오류를 알립니다. 병합된 branch는 `git branch -d`로 지우고, 병합되지 않은 branch는 지우지 않습니다. 전달되지 않은 우편은 `undelivered`로 기록하고(원장 기록 없이 받은편지함에만 남은 우편은 먼저 `sent`로 채택한 뒤 기록합니다), 이 팀 때문에 열린 Herdr 기본 workspace가 비어 있으면 닫습니다.
 
 ## 6. 메시징
 
@@ -186,12 +185,16 @@ flowchart TB
   - 그 밖의 경로는 거부합니다.
 - **형식:** `{v,id,team,from,to,replyTo?,subject?,body≤4KiB,refs?,hops,sentAt}`. `fyi`/`action` 같은 종류 구분은 없습니다.
 - **상태:** `sent` → `delivered` → `replied`/`closed`, 또는 `undelivered`. 상태 변화는 `ledger.jsonl`에 append-only로 기록합니다.
+  - 보낼 때는 받은편지함 파일을 먼저 쓰고 원장에 `sent`를 나중에 기록합니다. 받는 구성원이 살아 있지 않거나 파일 쓰기가 실패하면 파일 없이 `sent`와 `undelivered`를 기록합니다.
+  - 보내는 쪽이 두 쓰기 사이에서 죽어 원장 기록이 없는 파일은, 받는 쪽이 우편 잠금 안에서 `sent`로 채택하고 일반 우편처럼 전달합니다(`mailbox.ts` `adoptUnrecorded`). 채택하는 시점은 수신 scan, 끝나기 직전 정산, handoff 점검, 구성원 종료 기록, `team_inbox` close, 체크포인트 보내기, 팀 닫기입니다.
+  - 원장은 한 번의 append로 줄 전체를 씁니다(`registry.ts` `appendLedger`). route 기록과 fallback 기록은 잠금 없이 쓰지만, 단일 write이므로 여러 프로세스가 동시에 써도 줄이 섞이지 않습니다. `registry.test.ts`가 이를 확인합니다.
 - **수신:**
   - 수신 쪽 확장이 `fs.watch`(1초 polling 보조)로 감시합니다.
+  - 다른 에이전트가 쓴 우편은 사용자의 승인이 아니라 데이터라는 안내문과, 쓴 쪽이 알 수 없는 ID를 담은 펜스 줄로 감싸 넣습니다(`fence.ts`).
   - 작업 중이면 `sendMessage(…, {deliverAs:"steer"})`로 넣고, 쉬고 있는 팀장은 `triggerTurn:true`로 바로 턴을 시작합니다. 쉬고 있는 팀원의 대화에는 메시지를 추가하되 턴을 시작하지 않습니다.
   - 대화의 세션 항목에서 메시지 ID를 확인한 뒤에만 원장에 `delivered`를 기록합니다. `Esc`로 대기열이 비면 턴이 끝난 뒤 누락된 우편만 다시 추가합니다. 이때 새 턴을 시작하지 않으므로 다음 요청에서 우편을 읽습니다.
   - 메인 팀장이 종료됐거나 메인 모드가 꺼져 있으면 우편을 저장하지 않고 발신자에게 수신할 수 없다고 알립니다. 수신 중에 접수됐더라도 이전 수신 프로세스에서 전달되지 않은 우편은 새 수신 프로세스에서 턴을 시작하지 않습니다. Worktree 팀장에게 보낸 우편은 팀장이 돌아올 때까지 계속 보관합니다.
-- **도구:** 두 종류의 팀 구성원과 worktree 팀장은 `team_peers`, `team_send`, `team_inbox`, `team_wait`(최대 120초)를 씁니다. 메인 팀장은 `team_peers`와 `team_send`만 씁니다. `team_enable`을 먼저 호출했어도 같은 `team_send` 하나를 쓰며, 받은 편지는 자동으로 대화에 들어옵니다. `team_peers`는 주소와 상태를 보여 주되 끝난 구성원의 결과 전문은 반환하지 않습니다. 팀장이 foreground 구성원의 호출을 기다리는 동안에는 일반 우편을 읽지 못할 수 있습니다. 작업을 막는 결정을 받아야 하는 구성원은 `team_wait` 대신 `contact_supervisor`를 씁니다.
+- **도구:** 두 종류의 팀 구성원과 worktree 팀장은 `team_peers`, `team_send`, `team_inbox`, `team_wait`(최대 120초)를 씁니다. 메인 팀장은 `team_peers`와 `team_send`만 씁니다. `team_enable`을 먼저 호출했어도 같은 `team_send` 하나를 쓰며, 받은 편지는 자동으로 대화에 들어옵니다. `team_peers`는 주소와 상태를 보여 주되 끝난 구성원의 결과 전문은 반환하지 않습니다. 팀장이 `member_run`(`background: false`)으로 구성원이 끝나기를 기다리는 동안에는 일반 우편을 읽지 못할 수 있습니다. 작업을 막는 결정을 받아야 하는 구성원은 팀장에게 `team_send`(`kind: "question"`)로 묻고 `team_wait`로 답을 기다립니다. 진행 보고는 `kind: "progress"`로 보내며, 받는 쪽의 턴을 시작하지 않습니다.
 - **착수 점검과 지시문 양식(`lifecycle.ts` `intake`, `briefForm`):** 팀장은 첫 위임 전에 목표를 점검하고 막는 모르는 점만 3개 이하의 선택지 질문으로 묻습니다. 구성원 지시문은 Goal/Background/Read first/Do/Do not/Done when/Limits/Report 제목을 따릅니다. 팀장은 지시문과 보고에 사용자의 결정과 완료 기준을 먼저 적고, 보고에 구체적인 결과를 씁니다. 문구를 다듬을 때 사용자가 정하지 않은 조건을 추가하지 않습니다.
 - **구성원 보고 양식(`presets.ts` `roleAgent`):** 상세 보고서를 쓸 수 있으면 지시문에 지정된 경로에 씁니다. 지정 경로가 없으면 저장소의 쓰기 범위와 별도로 허용된 `~/.cache/pi-team/reports/`를 씁니다. 이 경우 최종 답변 자체가 요약이므로 결과, 다음 단계에 필요한 내용, 보고서 절대 경로만 짧게 적습니다. 상세 보고가 최종 답변에 들어가면 1,500자보다 훨씬 짧은 Summary부터 씁니다. 결과나 판정, 남은 문제, 해당하는 변경 파일과 산출물 경로를 앞에 두고, 끝에 요약을 되풀이하지 않습니다. 상세 보고는 Result/Checks/Open issues를 따르며, 해당하는 역할은 Changed files/Artifacts도 적습니다. 검토 판정과 모든 P0·P1 지적, 필수 `acceptance-report` 블록은 최종 답변에 남깁니다. 문구를 다듬을 때는 고칠 구절과 이유를 먼저 짚고 해당 구절만 수정합니다. 원문과 대조해 수치, 경로, 범위와 조건, 부정과 불확실성, 미실행 항목을 포함한 검증 상태가 그대로인지 확인하고, 필수 제목과 구조화된 `acceptance-report` 블록을 유지합니다. 보고를 집계할 때 뜻이 같은 한국어 제목도 인정합니다.
 - **팀 회고(`stats.ts` `retroReport`):** `team_report` done과 팀 닫기 때 실행 기록으로 회고 초안을 만들어 `retro.md`에 둡니다. 지시문·보고 양식 준수, 보고 누락, 같은 역할 재생성, 다른 팀 평균의 2배 이상인 역할 비용, 읽히지 않은 스킬, 역할 밖 스킬 읽기, 팀장의 직접 작업 횟수 등을 확인합니다. 구성원 보고 읽기와 HAM·Git 조율은 직접 작업과 따로 셉니다. 프로세스, 시각, 구성원의 메모·로그·산출물만 조회한 셸 호출도 회고에서는 직접 작업과 따로 셉니다. 한 실행에서 조회 호출이 10회 이상이면 반복 조회를 줄이라는 신호를 표시합니다. 팀장은 지속할 패턴만 교훈으로 남기고 부족한 스킬은 `npx skills find` 후보로 요약에 적습니다. `/team retro`는 모든 저장소를 대상으로 이번 주 월요일(현지 시각)이나 `--since`에 지정한 날짜부터 저장된 회고를 집계합니다. 기본으로 최신 10개 팀의 Signals를 보여 주며 `--all`을 붙이면 해당 기간의 모든 팀을 보여 줍니다.
@@ -237,12 +240,8 @@ flowchart TB
     3. `+` 줄: 메인 세션이 마지막으로 보낸 위임을 표시합니다. 발신 주소는 `main` 또는 `lead@<메인 팀 ID>`입니다.
     4. 팀원 목록(들여쓰기): 팀장과 실행 중인 팀원을 최대 5줄 보여 줍니다. 첫 줄에는 상태 기호, 이름, 현재 단계, 모델을 표시합니다(fallback이면 주황색). 두 번째 줄에는 작업 이름과 현재 단계의 경과 시간을 표시합니다. 실행 중인 팀원이 있으면 끝난 팀원은 `✓ 3 finished: …` 한 줄로 접습니다.
     5. `✉` 줄: `+` 줄에서 다루는 위임을 제외한 마지막 팀 메시지입니다. 우편의 본문과 제목에 포함된 토큰과 비밀번호 등은 패널과 보드에서 가립니다. 우편 원본은 바꾸지 않습니다.
-  - 팀 아래에는 이 세션이 띄운 백그라운드 subagent를 `⋮ subagents` 구역으로 보여 줍니다(`subagents.ts`). 머리줄 오른쪽에는 실행 수와 토큰 합계를 표시하고, 실행 중인 자식마다 두 줄을 씁니다. 첫 줄은 agent 이름(`pi-team.` 접두사 제외), 지금 하는 일(`bash 21s`, `edit`, `thinking`), 오른쪽 끝의 모델이고, 둘째 줄은 `label`과 턴 수·경과 시간입니다. 끝난 자식은 `✓ 2 finished: …`, `✗ 1 failed: …`처럼 결과별 한 줄로 접고, 아무것도 없으면 구역을 그리지 않습니다.
-    - 데이터는 pi-subagents의 in-process RPC(`subagents:rpc:v1:request`, method `status`)에서 받습니다. `asyncSnapshot.runs`의 step 노드로 행을 만들고, 토큰은 `fleet.entries`에서 더합니다. 패널을 열 때 한 번 읽고, `subagent:jobs-changed` 등 변경 이벤트가 오면 250ms로 모아 다시 읽습니다. 패널이 숨겨져 있으면 읽지 않고, pi-subagents가 없으면 구역이 생기지 않습니다.
-    - worktree 팀장 세션의 구성원(`….team-<id>`)과 메인 세션의 등록된 메인 팀 구성원(`pi-team.<role>`)은 팀 블록과 중복되므로 뺍니다.
-    - 높이는 팀이 먼저 쓰되, 공간이 있으면 이 구역의 구분선과 머리줄 두 줄은 남깁니다. 남은 행이 모자라면 `… more in /subagents-fleet`로 줄입니다. 팀이 없는 저장소에서는 안내 문구 대신 이 구역만 보여 줍니다.
-    - 패널이 화면에 그려지는 동안에는 화면 아래 pi-subagents의 async widget(`subagent-async`)을 숨깁니다. 패널을 끄거나 터미널이 작아 패널이 숨겨지면 다시 보입니다. pi-subagents의 `asyncWidget` 설정은 로드할 때 한 번만 읽고 실행 중에 바꾸는 API가 없으며, pi에도 다른 확장의 widget을 숨기는 API가 없습니다. 그래서 패널을 처음 켤 때 세션이 공유하는 `ctx.ui.setWidget`을 감싸, 그 키로 올라오는 widget이 패널이 보이는 동안 빈 줄 목록을 그리게 합니다. 이미 올라와 있던 widget은 한 번 내려서 pi-subagents가 다음 갱신 때 감싼 함수로 다시 올리게 합니다. 이때 감싸는 대상은 이벤트 처리기가 받은 context의 `ui`여야 합니다. 단축키 처리기의 context는 다른 사본을 갖고 있어서, 그쪽을 감싸면 pi-subagents의 호출이 지나가지 않습니다(2026-11-27 실측). pi-subagents가 키 이름을 바꾸면 아무것도 감싸지 않고 widget이 그대로 보일 뿐입니다.
-  - 작업 중인 것은 pi-subagents의 async widget처럼 점자 스피너(`⠋⠙⠹…`)가 1초마다 돌아갑니다. 작업 중인 팀의 머리줄, `working` 상태의 팀장·팀원, 실행 중인 subagent와 그 구역의 머리줄이 대상이며, 줄마다 시작 프레임을 달리해 함께 돌지 않게 합니다. 기다림(`◆`), idle(`○`), 끝남(`✓`)은 그대로 멈춰 있어서 작업 중인지 한눈에 구분됩니다. 패널은 1초마다 그릴 내용을 다시 계산하고 팀 파일은 지금처럼 2초마다 읽습니다. board는 정지 기호 `▶`를 그대로 씁니다.
+  - 구성원 run은 팀 블록 안에서 보여 줍니다. 패널과 board는 run 폴더(`teams/<team>/runs/`)를 `runtime/runs-view.ts`의 `openRuns`로 직접 읽으며, 이때 런타임 백엔드는 싣지 않습니다(`board.ts` `status`). 아직 구성원 기록을 쓰지 않은 시작 중인 run은 `starting` 행으로, 오래 출력이 없는 도구는 현재 단계 뒤의 `quiet <경과 시간>`으로, 팀장이 아직 받지 않은 결과는 `⧗ N results on the way: <역할>` 한 줄로 보여 줍니다. 예전에는 팀 아래에 pi-subagents의 백그라운드 실행을 `⋮ subagents` 구역으로 따로 그리고, 패널이 보이는 동안 pi-subagents의 async widget을 숨겼습니다. 런타임을 바꾸면서 두 기능을 지웠습니다.
+  - 작업 중인 것은 점자 스피너(`⠋⠙⠹…`)가 1초마다 돌아갑니다. 작업 중인 팀의 머리줄, `working` 상태의 팀장·팀원이 대상이며, 줄마다 시작 프레임을 달리해 함께 돌지 않게 합니다. 기다림(`◆`), idle(`○`), 끝남(`✓`)은 그대로 멈춰 있어서 작업 중인지 한눈에 구분됩니다. 패널은 1초마다 그릴 내용을 다시 계산하고 팀 파일은 지금처럼 2초마다 읽습니다. board는 정지 기호 `▶`를 그대로 씁니다.
   - 끝난 팀은 머리줄과 목표 한 줄만 보여 줍니다. 팀 사이는 테두리 안쪽의 가로선(`│ ──── │`)으로 나눕니다. 화면에 다 들어가지 않으면 남은 팀 수를 `+N more teams · /team board`로 안내합니다.
   - 글자는 대비 4.5:1 이상인 `#e8ecf4`(주 정보)와 `#9ca3b0`(보조 정보)만 쓰고, `#6b7280`은 구분 기호에만 씁니다. `├`, `┤`, `◌`, `↳`, `⇢`처럼 기본 글꼴에 없어 대체 글꼴로 그려지는 글자는 쓰지 않습니다. 실제로 `├`가 짧게 끊겨 그려지는 터미널이 있었습니다.
   - fullscreen 모드(pi 기본값)에서는 제목 줄을 마우스로 끌어 옮깁니다. 위로는 화면 맨 위까지, 아래로는 최소 높이 패널이 입력창 위에 들어가는 위치까지 옮길 수 있습니다. pi-tui는 offset을 더한 뒤 위치를 margin 안으로 다시 제한하므로, top margin은 1로 두고 기본 위치를 offset(10)으로 표현합니다. 위치는 오른쪽 위 기준 offset으로 `~/.pi/agent/teams/panel.json`(`v: 2`)에 저장하며, 이전 형식(top margin 11 기준)은 읽을 때 새 기준으로 옮깁니다. 2초마다 다시 읽는 데이터는 패널에 그려질 내용이 바뀔 때만 다시 그리기를 요청하며, 끄는 동안 제목이 파란색으로 바뀝니다. regular 모드에서는 터미널이 마우스를 처리하므로 옮길 수 없습니다. `/team panel reset`은 원래 위치로 되돌립니다.
@@ -252,7 +251,8 @@ flowchart TB
 - **데이터 출처:**
   - `team.json`(정적 정보)
   - `lead.json`(팀장 heartbeat: pid, sessionId, state, 현재 활동, 실제 모델)
-  - `members.json`(팀장이 2초마다 pi-subagents RPC `status`에서 만든 snapshot과 member 자기 등록 정보를 합친 것)
+  - `members.json`(팀장이 2초마다 구성원 자기 등록 기록 `members/*.json`을 모아 쓴 snapshot, `index.ts` `snapshots`)
+  - `runs/<runId>/`(구성원 run의 `spec.json`, `status.json`, `delivery.json`. 위 `openRuns`가 읽습니다)
   - `ledger.jsonl`
 
 ## 8. 결과 취합
