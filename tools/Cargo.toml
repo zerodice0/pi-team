@@ -1,0 +1,21 @@
+[package]
+name = "pi-team-tools"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only repository review commands and pi-team operations commands used by the pi-team extension"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "pi-team-tools"
+path = "src/main.rs"
+
+[dependencies]
+regex = "1"
+serde_json = "1"
+tempfile = "3"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
