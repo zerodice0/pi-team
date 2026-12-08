@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,12 +15,13 @@ import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
 import { endRun, killTiming, overdue, workedMs } from './runtime/native/terminate.ts';
-import { readDelivery, readStatus, runFile, runIds, type RunSpec } from './runtime/native/store.ts';
+import { isLiveState, readDelivery, readStatus, runFile, runIds, type RunSpec } from './runtime/native/store.ts';
 
 const fakePi = fileURLToPath(new URL('./runtime/native/fixtures/fake-pi.mjs', import.meta.url));
 process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, fakePi]);
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-async function until(check: () => boolean, ms = 5000) {
+// The limit only ends a wait that can never be met; a loaded machine takes seconds to start a child process.
+async function until(check: () => boolean, ms = 20_000) {
   const end = Date.now() + ms;
   while (!check()) { if (Date.now() > end) throw new Error('timed out'); await sleep(20); }
 }
@@ -48,6 +49,14 @@ function fakeSession() {
   return { pi, ctx, tools, sent, entries, user, emit, setIdle: (value: boolean) => { idle = value; }, counts: () => ({ aborted, shutdown }) };
 }
 let teamCount = 0;
+// A test that fails halfway leaves its members running, and they would count against the host limit in later tests.
+// endRun waits on timers that do not keep the process alive, so a timer of our own does.
+afterEach(async () => {
+  const keepAlive = setInterval(() => {}, 100);
+  try {
+    for (let n = 1; n <= teamCount; n++) for (const runId of runIds(`native-${n}`)) if (isLiveState(readStatus(`native-${n}`, runId)?.state)) await endRun(`native-${n}`, runId, { state: 'stopped' });
+  } finally { clearInterval(keepAlive); }
+});
 function team() {
   const id = `native-${++teamCount}`;
   writeTeam({ id, preset: 'example', repo: '/repo', worktree: '/repo', branch: '', base: '', baseCommit: '', goal: '', createdAt: 0 });
@@ -256,9 +265,10 @@ test('member_wait in a session that is not the owner holds back and records noth
 test('a session that closes during member_wait gets Cancelled. and leaves an ended run undelivered', async () => {
   const id = team();
   const s = await lead(id);
-  const ended = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 short' }));
   const live = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 long' }));
   await until(() => readStatus(id, live)?.state === 'running', 20_000);
+  // Started right before the wait, with nothing awaited between: the run cannot end before the wait holds it back.
+  const ended = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 short' }));
   const waiting = s.call('member_wait', { runs: [ended, live], seconds: 60 });
   await until(() => readStatus(id, ended)?.state === 'done');
   await s.emit('session_shutdown');
@@ -291,9 +301,9 @@ test('a session that closes during a foreground run neither stops the run nor re
 test('cancelling member_wait after a run ended sends its message once and does not record it inline', async () => {
   const id = team();
   const s = await lead(id);
-  const ended = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 done early' }));
   const live = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 long' }));
   await until(() => readStatus(id, live)?.state === 'running', 20_000);
+  const ended = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 done early' }));
   const abort = new AbortController();
   const waiting = s.call('member_wait', { runs: [ended, live], seconds: 60 }, abort.signal);
   await until(() => readStatus(id, ended)?.state === 'done');
