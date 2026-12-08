@@ -669,6 +669,18 @@ test('the owner session ends a run that outlives its limit, and leaves one witho
   } finally { Object.assign(killTiming, timing); }
 });
 
+test('the child does not inherit the variables that point git at the parent\'s repository', () => {
+  const spec = { v: 1, runId: 'r-abcdefgh-000009', team: 't', role: 'qa', preset: 'p', label: 'l', cwd: '/', ownerSession: 'x', background: true, createdAt: 0 } as RunSpec;
+  const base = {
+    GIT_DIR: '/parent/.git', GIT_WORK_TREE: '/parent', GIT_INDEX_FILE: '/parent/.git/index', GIT_COMMON_DIR: '/c', GIT_OBJECT_DIRECTORY: '/o', GIT_ALTERNATE_OBJECT_DIRECTORIES: '/a',
+    GIT_NAMESPACE: 'n', GIT_CEILING_DIRECTORIES: '/', GIT_DISCOVERY_ACROSS_FILESYSTEM: '1', GIT_PREFIX: 'sub/', GIT_CONFIG: '/cfg', GIT_CONFIG_COUNT: '1', GIT_CONFIG_PARAMETERS: "'a.b=c'",
+    GIT_CONFIG_KEY_0: 'core.worktree', GIT_CONFIG_VALUE_0: '/parent', GIT_CONFIG_KEY_12: 'k', GIT_CONFIG_VALUE_12: 'v',
+    GIT_CONFIG_GLOBAL: '/me/.gitconfig', GIT_AUTHOR_NAME: 'Me', GIT_SSH_COMMAND: 'ssh -i k', PATH: '/bin',
+  };
+  const env = childEnv(spec, { env: {} } as unknown as LaunchRequest, base);
+  assert.deepEqual(Object.keys(env).filter(key => key.startsWith('GIT_') || key === 'PATH').sort(), ['GIT_AUTHOR_NAME', 'GIT_CONFIG_GLOBAL', 'GIT_SSH_COMMAND', 'PATH']);
+});
+
 test('child arguments use an absolute session file on resume', () => {
   const spec = { v: 1, runId: 'r-abcdefgh-000009', team: 't', role: 'qa', preset: 'p', label: 'l', cwd: '/', ownerSession: 'x', background: true, createdAt: 0 } as RunSpec;
   const request = { definition, projectTrusted: true, resume: { from: 'r-1', sessionFile: '/abs/s.jsonl' }, env: {} } as unknown as LaunchRequest;

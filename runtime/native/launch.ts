@@ -64,11 +64,14 @@ export function childArgs(spec: RunSpec, request: LaunchRequest) {
     ...(request.resume ? ['--session', request.resume.sessionFile] : ['--session-dir', sessionsDir(spec.team), '--session-id', spec.runId]),
   ];
 }
+// Variables that point git at another repository or inject configuration; a parent started from a git hook
+// has them, and a member's git would then work on the parent's repository instead of its worktree.
+const gitLocation = /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|PREFIX|CONFIG(?:_COUNT|_PARAMETERS|_(?:KEY|VALUE)_\d+)?)$/;
 export function childEnv(spec: RunSpec, request: LaunchRequest, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
     // A member is not a Herdr pane and not a lead; the pi launcher's Herdr cleanup is skipped here.
-    if (value === undefined || key.startsWith('HERDR_') || key === 'PI_TEAM_ROLE' || key === 'PI_TEAM_MAIN_KEY' || key === 'PI_TEAM_ID') continue;
+    if (value === undefined || key.startsWith('HERDR_') || key === 'PI_TEAM_ROLE' || key === 'PI_TEAM_MAIN_KEY' || key === 'PI_TEAM_ID' || gitLocation.test(key)) continue;
     env[key] = value;
   }
   return { ...env, ...request.env, [MEMBER_ENV]: '1', [NATIVE_MEMBER_ENV]: '1', [RUN_DIR_ENV]: runDir(spec.team, spec.runId), PI_TEAM_RUN_ID: spec.runId };
