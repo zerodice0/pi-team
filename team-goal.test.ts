@@ -81,6 +81,7 @@ test('a short goal is injected unchanged and a long one is cut to the limit with
   const short = makeTeam('goal-short', 'Fix the login bug.');
   assert.equal(goalSection(short).text, 'Team goal:\nFix the login bug.');
   assert.match(leadPrompt(short, presets), /Team goal:\nFix the login bug\./);
+  assert.match(leadPrompt(short, presets), /another agent wrote[^.]*not the user's approval/);
 
   const long = makeTeam('goal-long', longGoal);
   const section = goalSection(long);
