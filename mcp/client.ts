@@ -18,25 +18,53 @@ export interface McpResult { content?: McpContent[]; structuredContent?: unknown
 interface Options { name: string; command: () => { command: string; args: string[]; env?: Record<string, string> }; idleMs?: number; startTimeoutMs: number; callTimeoutMs: number }
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void };
 
+// Servers whose process group may still hold processes. A server that ignores SIGTERM (Blender, a JVM) must
+// not outlive this process, and the delayed SIGKILL of stop() cannot fire once the process is exiting, so an
+// exit hook ends whatever is left.
+const groups = new Set<Connection>();
+let exitHook = false;
+const killGroups = () => { for (const connection of groups) connection.killGroup('SIGKILL'); };
+
 class Connection {
   readonly proc: ChildProcessWithoutNullStreams;
   private pending = new Map<number, Pending>();
   private next = 1;
   stderr = '';
   exited: Error | undefined;
+  /** stop() was called: the server is shutting down and takes no new requests. */
+  stopping = false;
+  /** Settles once the server process has exited or could not start. */
+  readonly closed: Promise<void>;
+  private settle!: () => void;
+  /** The leader exited and nothing else was left in its process group, so the PID may be reused. */
+  private groupGone = false;
   constructor(name: string, command: string, args: string[], env?: Record<string, string>) {
     // detached: the server gets its own process group so stop() also ends engines it started
     // (Blender, Ghidra's JVM) instead of leaving them behind.
     this.proc = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env }, detached: true });
+    this.closed = new Promise<void>(resolve => { this.settle = resolve; });
+    if (this.proc.pid) {
+      groups.add(this);
+      if (!exitHook) { exitHook = true; process.once('exit', killGroups); }
+    }
+    // A write to a server that is exiting reports EPIPE or write-after-end here. Without a handler that
+    // error would be uncaught and end this whole Pi process; the exit event already fails the requests.
+    this.proc.stdin.on('error', () => { /* handled by the exit event */ });
     this.proc.stderr.on('data', chunk => { this.stderr = (this.stderr + chunk).slice(-4000); });
     createInterface({ input: this.proc.stdout }).on('line', line => this.receive(line));
     const fail = (error: Error) => {
       this.exited ??= error;
       for (const p of this.pending.values()) p.reject(this.exited);
       this.pending.clear();
+      this.settle();
     };
-    this.proc.on('exit', code => fail(new Error(`${name} MCP server stopped (exit ${code}). ${this.stderr.trim().split('\n').slice(-5).join(' ')}`)));
-    this.proc.on('error', error => fail(new Error(`${name} MCP server could not start: ${error.message}`)));
+    this.proc.on('exit', code => {
+      // The server may have left processes of its own behind; they stay on the exit hook's list until the
+      // group is gone or stop() has ended it.
+      if (!this.groupAlive()) { this.groupGone = true; groups.delete(this); }
+      fail(new Error(`${name} MCP server stopped (exit ${code}). ${this.stderr.trim().split('\n').slice(-5).join(' ')}`));
+    });
+    this.proc.on('error', error => { this.groupGone = true; groups.delete(this); fail(new Error(`${name} MCP server could not start: ${error.message}`)); });
   }
   private receive(line: string) {
     let message: { id?: number; method?: string; result?: unknown; error?: { message: string } };
@@ -52,9 +80,16 @@ class Connection {
     if (message.error) p.reject(new Error(message.error.message));
     else p.resolve(message.result);
   }
-  private write(message: unknown) { if (!this.exited) this.proc.stdin.write(`${JSON.stringify(message)}\n`); }
+  /** False once the server has exited or been told to stop, so nothing writes to a finished stream. */
+  get usable() { return !this.exited && !this.stopping; }
+  private write(message: unknown) {
+    const { stdin } = this.proc;
+    if (this.exited || this.stopping || stdin.destroyed || stdin.writableEnded) return;
+    try { stdin.write(`${JSON.stringify(message)}\n`); } catch { /* the exit event reports a dead server */ }
+  }
   request<T>(method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     if (this.exited) return Promise.reject(this.exited);
+    if (this.stopping) return Promise.reject(new Error('The MCP server is shutting down.'));
     const id = this.next++;
     return new Promise<T>((resolve, reject) => {
       const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); };
@@ -66,12 +101,24 @@ class Connection {
     });
   }
   notify(method: string) { this.write({ jsonrpc: '2.0', method }); }
+  groupAlive() {
+    if (!this.proc.pid) return false;
+    try { process.kill(-this.proc.pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+  }
+  killGroup(signal: NodeJS.Signals) {
+    if (!this.proc.pid || this.groupGone) return;
+    try { process.kill(-this.proc.pid, signal); } catch { /* already gone */ }
+    if (signal === 'SIGKILL') groups.delete(this);
+  }
   stop() {
-    if (this.exited) return;
-    const group = (signal: NodeJS.Signals) => { try { process.kill(-this.proc.pid!, signal); } catch { /* already gone */ } };
-    this.proc.stdin.end();
-    group('SIGTERM');
-    setTimeout(() => { if (!this.exited) group('SIGKILL'); }, 5000).unref();
+    if (this.stopping) return;
+    this.stopping = true;
+    for (const p of this.pending.values()) p.reject(new Error('The MCP server is shutting down.'));
+    this.pending.clear();
+    try { this.proc.stdin.end(); } catch { /* the pipe is already closed */ }
+    this.killGroup('SIGTERM');
+    // The group is killed even after its leader exited: a descendant may have ignored SIGTERM.
+    setTimeout(() => this.killGroup('SIGKILL'), 5000).unref();
   }
 }
 
@@ -105,14 +152,18 @@ export class LazyMcp {
     }
   }
   private async connect() {
-    if (this.connection && !this.connection.exited) return this.connection;
-    this.starting ??= this.start().finally(() => { this.starting = undefined; });
-    this.connection = await this.starting;
+    // A server that was told to stop may still be shutting down. Wait for it to be gone before starting
+    // the next one, so the two never share ports or files, and never write to the finished stream.
+    while (!(this.connection?.usable)) {
+      if (this.connection && !this.connection.exited) { await this.connection.closed; continue; }
+      this.starting ??= this.start().finally(() => { this.starting = undefined; });
+      this.connection = await this.starting;
+    }
     return this.connection;
   }
   /** Starts the server if needed. `restarted` is true when an idle stop discarded earlier state. */
   async ensure(): Promise<{ restarted: boolean }> {
-    const fresh = !this.connection || !!this.connection.exited;
+    const fresh = !this.connection?.usable;
     await this.connect();
     const restarted = fresh && this.stoppedForIdle;
     this.stoppedForIdle = false;
@@ -135,7 +186,7 @@ export class LazyMcp {
     clearTimeout(this.idle);
     if (!this.options.idleMs || this.active) return;
     this.idle = setTimeout(() => {
-      if (this.active || !this.connection || this.connection.exited) return;
+      if (this.active || !this.connection?.usable) return;
       this.stoppedForIdle = true;
       this.connection.stop();
     }, this.options.idleMs);
