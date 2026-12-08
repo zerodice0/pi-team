@@ -116,6 +116,20 @@ fn scan_can_look_at_a_commit_or_only_the_lines_a_range_added() {
 }
 
 #[test]
+fn scan_range_ignores_the_users_diff_prefix_settings_and_plus_lookalikes() {
+    let f = fixture();
+    git(f.path(), &["config", "diff.noprefix", "true"]);
+    git(f.path(), &["config", "diff.mnemonicPrefix", "true"]);
+    write(f.path(), "notes.txt", &format!("++ b/ignored.txt\n+++ b/other.txt\n+ {}\n", token()));
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "third"]);
+    let third = git(f.path(), &["rev-parse", "HEAD"]);
+    let range = ok(run_in(f.path(), "scan", &["--range", &format!("{}..{third}", f.second)]));
+    assert!(range.contains("github-token notes.txt:3"), "{range}");
+    assert!(!range.contains(&token()), "{range}");
+}
+
+#[test]
 fn audit_without_lock_files_says_so() {
     let f = fixture();
     let out = ok(run_in(f.path(), "audit", &[]));
@@ -275,6 +289,53 @@ fn a_repository_configured_to_run_programs_does_not_run_them() {
     ok(run_in(f.path(), "scan", &[]));
     ok(run_in(f.path(), "log", &[]));
     assert!(!marker.exists(), "a repository-configured program ran");
+}
+
+/// A copy of the newest commit that carries a signature header, which `git log` would verify with
+/// `gpg.program` when `log.showSignature` is on.
+fn sign_head(dir: &std::path::Path) {
+    let commit = git(dir, &["cat-file", "commit", "HEAD"]);
+    let (head, message) = commit.split_once("\n\n").unwrap();
+    let signed = format!("{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\n{message}\n");
+    std::fs::write(dir.join("signed.txt"), signed).unwrap();
+    let id = git(dir, &["hash-object", "-t", "commit", "-w", "signed.txt"]);
+    std::fs::remove_file(dir.join("signed.txt")).unwrap();
+    git(dir, &["update-ref", "refs/heads/main", &id]);
+}
+
+#[test]
+fn a_repository_that_asks_for_signature_checks_does_not_run_gpg() {
+    let f = fixture();
+    sign_head(f.path());
+    let marker = tempfile::tempdir().unwrap().keep().join("ran");
+    let gpg = marker.parent().unwrap().join("gpg.sh");
+    std::fs::write(&gpg, format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display())).unwrap();
+    std::fs::set_permissions(&gpg, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(f.path(), &["config", "log.showSignature", "true"]);
+    git(f.path(), &["config", "gpg.program", gpg.to_str().unwrap()]);
+    let log = ok(run_in(f.path(), "log", &[]));
+    assert!(log.contains("second commit"), "{log}");
+    assert!(!marker.exists(), "gpg.program ran");
+}
+
+#[test]
+fn a_partial_clone_is_read_without_fetching_missing_objects() {
+    let f = fixture();
+    git(f.path(), &["config", "uploadpack.allowFilter", "true"]);
+    git(f.path(), &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let holder = tempfile::tempdir().unwrap();
+    let clone = holder.path().join("clone");
+    let url = format!("file://{}", f.path().display());
+    git(holder.path(), &["clone", "-q", "--no-checkout", "--filter=blob:none", &url, "clone"]);
+    let missing = |dir: &std::path::Path| {
+        git(dir, &["rev-list", "--objects", "--missing=print", "HEAD"]).lines().filter(|l| l.starts_with('?')).count()
+    };
+    let before = missing(&clone);
+    assert!(before > 0, "the clone should be missing blobs");
+    let err = fail(run_in(&clone, "show", &["src/main.rs", "--rev", "HEAD"]));
+    assert!(err.contains("not found"), "{err}");
+    let _ = run_in(&clone, "search", &["hello", "--rev", "HEAD"]);
+    assert_eq!(missing(&clone), before, "a read fetched objects from the remote");
 }
 
 #[test]

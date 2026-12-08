@@ -252,29 +252,74 @@ fn rev_files(
 }
 
 /// Added lines per file from `git diff -U0`.
+///
+/// The prefixes are fixed on the command line, so the user's `diff.noprefix`, `diff.srcPrefix` and
+/// `diff.mnemonicPrefix` settings cannot change what a file header looks like. The hunk header says how
+/// many lines follow it, so an added line whose text starts with `++ ` is never taken for a file header.
 fn range_additions(repo: &Repo, base: &str, target: &str, globs: &[Regex]) -> Result<BTreeMap<String, Vec<(usize, String)>>, String> {
-    let out = repo
-        .run_ok(&["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base, target, "--"], 64 * 1024 * 1024)?;
-    let text = out.text();
-    let hunk = Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@").unwrap();
+    let out = repo.run_ok(
+        &[
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "diff",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+            target,
+            "--",
+        ],
+        64 * 1024 * 1024,
+    )?;
+    Ok(parse_additions(&out.text(), globs))
+}
+
+fn parse_additions(text: &str, globs: &[Regex]) -> BTreeMap<String, Vec<(usize, String)>> {
+    let hunk = Regex::new(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").unwrap();
     let mut files: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
     let mut current: Option<String> = None;
-    let mut line_no = 0usize;
+    let (mut line_no, mut old_left, mut new_left) = (0usize, 0usize, 0usize);
     for line in text.lines() {
-        if let Some(path) = line.strip_prefix("+++ b/") {
+        if old_left > 0 || new_left > 0 {
+            // Inside a hunk the leading character decides, whatever the rest of the line looks like.
+            if let Some(added) = line.strip_prefix('+') {
+                if let Some(path) = &current {
+                    files.entry(path.clone()).or_default().push((line_no, added.to_string()));
+                }
+                line_no += 1;
+                new_left = new_left.saturating_sub(1);
+                continue;
+            }
+            if line.starts_with('-') {
+                old_left = old_left.saturating_sub(1);
+                continue;
+            }
+            if line.starts_with('\\') {
+                continue;
+            }
+            old_left = 0;
+            new_left = 0;
+        }
+        if let Some(c) = hunk.captures(line) {
+            let count = |i: usize| c.get(i).map_or(1, |m| m.as_str().parse().unwrap_or(1));
+            old_left = count(1);
+            line_no = c[2].parse().unwrap_or(0);
+            new_left = count(3);
+        } else if let Some(path) = line.strip_prefix("+++ b/") {
+            // Git ends a name that contains spaces with a tab.
+            let path = path.trim_end_matches('\t');
             current = matches_globs(globs, path).then(|| path.to_string());
         } else if line.starts_with("+++ ") {
             current = None;
-        } else if let Some(c) = hunk.captures(line) {
-            line_no = c[1].parse().unwrap_or(0);
-        } else if let Some(added) = line.strip_prefix('+') {
-            if let Some(path) = &current {
-                files.entry(path.clone()).or_default().push((line_no, added.to_string()));
-            }
-            line_no += 1;
         }
     }
-    Ok(files)
+    files
 }
 
 pub fn run(argv: &[String]) -> Result<String, String> {
@@ -385,6 +430,18 @@ mod tests {
         let mut out = Vec::new();
         scan_text(path, text, None, (true, true), &mut out);
         out
+    }
+
+    #[test]
+    fn added_lines_that_look_like_file_headers_stay_added_lines() {
+        let diff = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n--- removed\n-gone\n+++ b/other.txt\n+++ added\n+ok\n\\ No newline at end of file\n\
+diff --git a/b c.txt b/b c.txt\n--- a/b c.txt\t\n+++ b/b c.txt\t\n@@ -0,0 +4 @@\n+x\n";
+        let all = vec![Regex::new("^.*$").unwrap()];
+        let files = parse_additions(diff, &all);
+        let lines = |path: &str| files[path].iter().map(|(n, t)| format!("{n}:{t}")).collect::<Vec<_>>();
+        assert_eq!(lines("a.txt"), ["1:++ b/other.txt", "2:++ added", "3:ok"]);
+        assert_eq!(lines("b c.txt"), ["4:x"]);
+        assert_eq!(files.len(), 2);
     }
 
     #[test]

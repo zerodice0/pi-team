@@ -23,18 +23,23 @@ impl Output {
 }
 
 /// A base git command: no shell, no pager, no optional locks (so `status`-like work never refreshes the
-/// index), and no repository-configured programs that git would otherwise run.
+/// index), no repository-configured programs that git would otherwise run, and no lazy fetch from the
+/// remote of a partial clone.
 pub fn command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("--no-optional-locks")
         .arg("--no-pager")
         .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=off"])
         .args(["-c", "core.pager=cat", "-c", "gc.auto=0", "-c", "maintenance.auto=false"])
+        // Showing a signature would run the configured `gpg.program`.
+        .args(["-c", "log.showSignature=false"])
         .current_dir(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_PAGER", "cat")
         .env("GIT_ASKPASS", "true")
+        // A partial clone must not reach the network (or write objects) to answer a read-only question.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env_remove("GIT_EXTERNAL_DIFF")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
