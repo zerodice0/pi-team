@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn a_local_path_package_supplies_the_commit_only_without_an_install() {
         let local = "\nPI_TEAM_HOSTS_V1\npi=1.8.0\nhead=missing\nlocalpath=/w/pi-team\nlocalhead=abcdef1234567890 2026-12-02 From path\nlocaldirty=  3\nPI_TEAM_SETTINGS_BEGIN\n{\"packages\":[\"../../w/pi-team\"]}\nPI_TEAM_SETTINGS_END\n";
-        let h = parse_report("rogallyx", local);
+        let h = parse_report("laptop", local);
         assert_eq!((h.commit.as_str(), h.dirty.as_str(), h.local_path.as_str()), ("abcdef1234567890", "3", "/w/pi-team"));
         assert_eq!(commit_cell(&h), "abcdef123 (local path)");
         let no_git = parse_report("x", "\nPI_TEAM_HOSTS_V1\nhead=missing\nlocalpath=/w/pi-team\nlocalhead=\nlocaldirty=0\n");
