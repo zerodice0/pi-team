@@ -13,7 +13,9 @@ const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'pi-team-test-'));
 mkdirSync(join(scratch, 'home'));
 mkdirSync(join(scratch, 'agent'));
 const env = { ...process.env, HOME: join(scratch, 'home'), USERPROFILE: join(scratch, 'home'), PI_CODING_AGENT_DIR: join(scratch, 'agent') };
-for (const name of ['HERDR_PANE_ID', 'HERDR_WORKSPACE_ID', 'HERDR_SOCKET']) delete env[name];
+// A run inside a pi-team member inherits that member's variables, which would make the tests think they are one.
+const unset = ['HERDR_PANE_ID', 'HERDR_WORKSPACE_ID', 'HERDR_SOCKET', 'PI_TEAM_MEMBER', 'PI_SUBAGENT_CHILD', 'PI_TEAM_RUN_DIR', 'PI_TEAM_MAIN_KEY', 'PI_TEAM_RUN_ID', 'PI_TEAM_MAIN_SCOPE', 'PI_SUBAGENT_CACHE_RETENTION', 'PI_CODING_AGENT'];
+for (const name of unset) delete env[name];
 const args = process.argv.slice(2);
 const named = args.filter(arg => arg.endsWith('.test.ts'));
 const files = named.length ? [] : readdirSync(root).filter(name => name.endsWith('.test.ts')).sort();

@@ -116,12 +116,13 @@ MIT
 
 Node 테스트는 격리된 홈과 agent 디렉터리에서 실행합니다. 테스트 preload는 호스트 agent 디렉터리를 거부합니다. RPC 테스트는 시나리오마다 임시 홈과 agent 디렉터리, 별도 Pi 프로세스, 합성 모델을 사용합니다. API 키는 필요하지 않습니다.
 
-`npm test`는 아래 절차 가운데 Node 테스트 부분을 한 번에 실행합니다. 임시 홈과 agent 디렉터리를 만들고 Herdr 환경 변수를 비운 채 `test-preload.ts`와 함께 `*.test.ts` 전체를 돌린 뒤 임시 디렉터리를 지웁니다. 인자를 붙이면 `node --test`에 그대로 전달합니다(예: `npm test -- team-surfaces.test.ts`). 타입 검사는 `npm run typecheck`입니다. `npm test`는 `tests/handoff-rpc.py`를 실행하지 않으므로 이 스크립트는 따로 돌립니다.
+`npm test`는 아래 절차 가운데 Node 테스트 부분을 한 번에 실행합니다. 임시 홈과 agent 디렉터리를 만들고 Herdr 환경 변수와 pi-team 구성원 환경 변수를 비운 채 `test-preload.ts`와 함께 `*.test.ts` 전체를 돌린 뒤 임시 디렉터리를 지웁니다. 인자를 붙이면 `node --test`에 그대로 전달합니다(예: `npm test -- team-surfaces.test.ts`). 타입 검사는 `npm run typecheck`입니다. `npm test`는 `tests/handoff-rpc.py`를 실행하지 않으므로 이 스크립트는 따로 돌립니다.
 
 ```sh
 scratch=$(node -p 'require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "pi-team-test-"))')
 mkdir "$scratch/home" "$scratch/agent"
 env -u HERDR_PANE_ID -u HERDR_WORKSPACE_ID -u HERDR_SOCKET \
+  -u PI_TEAM_MEMBER -u PI_SUBAGENT_CHILD -u PI_TEAM_RUN_DIR -u PI_TEAM_MAIN_KEY -u PI_TEAM_RUN_ID -u PI_TEAM_MAIN_SCOPE -u PI_SUBAGENT_CACHE_RETENTION -u PI_CODING_AGENT \
   HOME="$scratch/home" USERPROFILE="$scratch/home" PI_CODING_AGENT_DIR="$scratch/agent" \
   node --import ./test-preload.ts --test *.test.ts
 rm -rf "$scratch"
