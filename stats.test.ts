@@ -308,6 +308,12 @@ test('Korean report headings accept qualified checks and findings without requir
   assert.deepEqual(reportCheck('## 판정: 통과\n## 확인한 항목: 코드\n## 확인하지 못한 항목: 실기기', [], false).missing, ['Open issues']);
 });
 
+test('the Task: prefix is removed without eating the first letters of the brief', () => {
+  // Only the prefix goes: a leading t of the brief itself must stay, so "t.md" is still a file reference.
+  assert.equal(briefCheck('Task: t.md').unchecked, 'file reference');
+  assert.equal(briefCheck('Task:\tt.md').unchecked, 'file reference');
+});
+
 test('Korean briefs and file-only references are measured separately without opening the file', () => {
   const inline = 'Task: ## 목표\n**배경:** 예시\n## 먼저 읽을 것\n## 할 일\n## 하지 말 것\n## 완료 조건\n## 제한 사항\n## 보고 형식';
   assert.deepEqual(briefCheck(inline).missing, []);

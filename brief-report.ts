@@ -20,7 +20,7 @@ const pointerOnly = [
   `^(?:작업 )?(?:지시서|안내서|브리프)(?:는|:)?[ \\t]*${briefPath}(?:[을를])?(?: (?:참조|참고|확인)(?:하세요|해 주세요))?\\.?$`,
 ].map(pattern => new RegExp(pattern, 'i'));
 export const briefCheck = (task: string): NonNullable<RunStat['brief']> => {
-  const brief = task.trim().replace(/^Task:[ \\t]*/i, '');
+  const brief = task.trim().replace(/^Task:[ \t]*/i, '');
   if (pointerOnly.some(pattern => pattern.test(brief))) return { chars: task.length, missing: [], unchecked: 'file reference' };
   return { chars: task.length, missing: briefHeadings.filter((_, i) => !briefPatterns[i].test(task)) };
 };
