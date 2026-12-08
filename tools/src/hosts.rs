@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn validates_destinations_like_retro_hosts() {
-        for ok in ["rogallyx", "me@box.example.org", "::1", "user@[2001:db8::1]", "a_b-c.d"] {
+        for ok in ["build-box", "me@box.example.org", "::1", "user@[2001:db8::1]", "a_b-c.d"] {
             assert!(valid_destination(ok), "{ok}");
         }
         for bad in ["", "-oProxyCommand=x", "a b", "host;rm", "$(x)", "user@", "@host", "host:22", "a/b", "-x@host"] {
