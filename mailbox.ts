@@ -100,6 +100,10 @@ function adoptUnrecorded(owner: Address) {
     if (m && m.id === name.slice(0, -5) && m.team === owner.team) transition(m, 'sent');
   }
 }
+/** Records every unrecorded mail file in the team's inboxes. The caller holds the mail lock. Closing a team uses it so such mail is archived with a ledger entry. */
+export function adoptUnrecordedMail(team: string) {
+  for (const key of names(join(teamDir(team), 'inbox'))) adoptUnrecorded({ team, key });
+}
 const MAIN_WINDOW_MS = 24 * 60 * 60_000;
 export function teamMailCount(events: readonly Pick<LedgerEntry, 'event' | 'at'>[], main: boolean, now: number) {
   return events.filter(e => e.event === 'sent' && (!main || e.at > now - MAIN_WINDOW_MS)).length;

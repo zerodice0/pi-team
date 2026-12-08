@@ -100,6 +100,26 @@ test('closing a team does not hold the participants lock while Git runs, and arc
   assert.deepEqual(worktrees(repo), [`worktree ${repo}`]);
 });
 
+test('closing a team records mail whose sender died before its ledger entry as undelivered', () => {
+  const repo = repository('close-mail');
+  start(repo, { preset: 'claude', name: 'close-mail', goal: 'goal' });
+  const recorded = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  const unrecorded = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+  const inbox = join(teamDir('close-mail'), 'inbox', 'coder-1');
+  mkdirSync(inbox, { recursive: true });
+  const message = (id: string) => ({ v: 1, id, team: 'close-mail', from: 'lead@close-mail', to: 'coder-1@close-mail', body: `body ${id}`, hops: 0, sentAt: Date.now() });
+  for (const id of [recorded, unrecorded]) writeJson(join(inbox, `${id}.json`), message(id));
+  // Only the first has a ledger entry: the sender of the second died between the two writes.
+  const { body, ...entry } = { ...message(recorded), event: 'sent', at: Date.now() };
+  writeFileSync(join(teamDir('close-mail'), 'ledger.jsonl'), `${JSON.stringify({ ...entry, body })}\n`);
+  closeTeam('close-mail', false, false);
+  const events = readFileSync(join(root, 'archive', 'close-mail', 'ledger.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  for (const id of [recorded, unrecorded]) {
+    assert.deepEqual(events.filter(e => e.id === id).map(e => e.event), ['sent', 'undelivered'], id);
+  }
+  assert.equal(events.find(e => e.id === unrecorded && e.event === 'sent').body, `body ${unrecorded}`);
+});
+
 test('a team whose worktree removal fails is restored, and a live member blocks closing', t => {
   const repo = repository('close-fail');
   start(repo, { preset: 'claude', name: 'stay-open', goal: 'goal' });

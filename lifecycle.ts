@@ -8,6 +8,7 @@ import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats.ts';
 import { reportQualityGuide } from './quality.ts';
 import { appendLedger, pidLive, readJson, checkIcon, cleanGoal, cleanTitle, clipText, diffStat, exec, exists, getLead, getTeam, git, isLive, ledger, locked, log, mailLabeler, members, mkdir, names, readText, remove, requireWorktree, root, teamDir, teamIconReservationPath, teamName, teams, teamTitle, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Team, type LedgerEntry } from './registry.ts';
+import { adoptUnrecordedMail } from './mailbox.ts';
 import { LEGACY_MEMBER_CACHE_ENV, MEMBER_CACHE_ENV } from './runtime/index.ts';
 
 export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string }
@@ -605,6 +606,8 @@ export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boo
     writeRetro(id, retroReport(id), dir);
     const pending = locked(mailLock, () => {
       if (exists(archive)) throw new Error(`Archive already exists: ${id}`);
+      // Mail whose sender died before its ledger entry is recorded first, so it is archived as undelivered too.
+      adoptUnrecordedMail(id);
       const state = new Map<string, LedgerEntry>();
       for (const event of ledger(id)) if (event.id) state.set(event.id, event);
       const undelivered = [...state.values()].filter(e => e.event === 'sent' && e.to?.endsWith(`@${id}`));
