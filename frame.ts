@@ -30,6 +30,11 @@ export const glyph: Record<string, [string, Tone]> = {
   failed: ['✗', 'crit'], stopped: ['■', 'label'], stale: ['!', 'warn'], starting: ['…', 'label'],
 };
 export const live = new Set(['working', 'waiting', 'idle', 'starting']);
+/** Whether a member's test progress is on screen, in which case it replaces the step and its age. */
+export const showsTest = (p: { progress?: TestProgress }, state: string, now: number) => {
+  const progress = visibleProgress(p.progress, now);
+  return progress && (progress.finished || live.has(state));
+};
 // What is working spins: a braille frame that advances once a
 // second. `seed` offsets rows so they do not turn in lockstep. The board keeps the static ▶.
 const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];

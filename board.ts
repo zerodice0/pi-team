@@ -411,7 +411,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
   });
 }
 // The lines above the editor: progress and the teams in view, then (unless the team panel shows
-// them) what this session's own live members are doing. Clicking them (pi-tui passes mouse events
+// them) a status board of what this session's own live members are doing. Clicking them (pi-tui passes mouse events
 // only in fullscreen mode) runs onClick, which toggles the team panel.
 export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: () => string | undefined; test?: () => TestProgress | undefined; onClick?: (ctx: ExtensionContext) => void;
   panelShown?: (columns: number, rows: number) => boolean } = {}) {
@@ -463,8 +463,9 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
           render: (width: number) => {
             if (!before) return [];
             const room = Math.max(0, width - 1);
-            const hidden = options.panelShown?.(tui.terminal.columns, tui.terminal.rows);
-            return [...before.split('\n').map(line => truncateToWidth(line, room)), ...(hidden ? [] : memberLines(memberRows, room))];
+            const { columns, rows } = tui.terminal;
+            const hidden = options.panelShown?.(columns, rows);
+            return [...before.split('\n').map(line => truncateToWidth(line, room)), ...(hidden ? [] : memberLines(memberRows, room, rows))];
           },
           invalidate() {},
           handleMouse(event: TuiMouseEvent) {
