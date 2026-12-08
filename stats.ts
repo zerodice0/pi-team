@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { commandStart, shellStatements, shellWords } from './shell.ts';
 import { classifyLeadBash, leadTeamPath, memberReportPath, type Coordination, type LeadBash } from './lead-bash.ts';
@@ -107,6 +107,16 @@ type Acceptance = {
   changedFiles?: string[]; testsAddedOrUpdated?: string[]; validationOutput?: string[]; residualRisks?: string[];
   reviewFindings?: string[]; noStagedFiles?: boolean; diffSummary?: string; manualNotes?: string; notes?: string;
 };
+// The real location of a path that may not exist yet: its nearest existing parent is resolved through
+// symbolic links (macOS keeps /var -> /private/var) and the missing rest is appended. A path from a tool call
+// and the team's worktree can name one place through different links, so they are compared in this form.
+function realLocation(path: string): string {
+  try { return realpathSync(path); }
+  catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realLocation(parent), basename(path));
+  }
+}
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const nonblank = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 function acceptanceReport(json: string): Acceptance | undefined {
@@ -608,9 +618,9 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   if (options.checkpoints) pi.on('tool_result', (e, ctx) => {
     if (!stat || e.isError) return;
     const path = e.input.path ?? e.input.filePath ?? e.input.saveDir;
-    const artifacts = join(team.worktree, 'artifacts');
-    const artifact = ['write', 'edit', 'codex_generate_image'].includes(e.toolName) && typeof path === 'string' &&
-      (inside(artifacts, resolve(ctx.cwd, path)) || e.toolName === 'codex_generate_image' && resolve(ctx.cwd, path) === artifacts);
+    const artifacts = realLocation(join(team.worktree, 'artifacts'));
+    const written = ['write', 'edit', 'codex_generate_image'].includes(e.toolName) && typeof path === 'string' ? realLocation(resolve(ctx.cwd, path)) : undefined;
+    const artifact = written !== undefined && (inside(artifacts, written) || e.toolName === 'codex_generate_image' && written === artifacts);
     const report = (e.toolName === 'contact_supervisor' && e.input.reason === 'progress_update') ||
       (e.toolName === 'team_send' && (e.input.to === 'lead' || e.input.to === `lead@${team.id}`) &&
         e.content.some(c => c.type === 'text' && /"state":"sent"/.test(c.text)));
