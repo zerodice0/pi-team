@@ -703,7 +703,7 @@ test('the child does not inherit the variables that point git at the parent\'s r
     GIT_CONFIG_GLOBAL: '/me/.gitconfig', GIT_AUTHOR_NAME: 'Me', GIT_SSH_COMMAND: 'ssh -i k', PATH: '/bin',
   };
   const env = childEnv(spec, { env: {} } as unknown as LaunchRequest, base);
-  assert.deepEqual(Object.keys(env).filter(key => key.startsWith('GIT_') || key === 'PATH').sort(), ['GIT_AUTHOR_NAME', 'GIT_CONFIG_GLOBAL', 'GIT_SSH_COMMAND', 'PATH']);
+  assert.deepEqual(Object.keys(env).filter(key => key.startsWith('GIT_') || key === 'PATH').sort(), ['GIT_AUTHOR_NAME', 'GIT_CONFIG', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_12', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_12', 'GIT_SSH_COMMAND', 'PATH']);
 });
 
 test('child arguments use an absolute session file on resume', () => {

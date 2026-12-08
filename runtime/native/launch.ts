@@ -66,9 +66,9 @@ export function childArgs(spec: RunSpec, request: LaunchRequest) {
     ...(request.resume ? ['--session', request.resume.sessionFile] : ['--session-dir', sessionsDir(spec.team), '--session-id', spec.runId]),
   ];
 }
-// Variables that point git at another repository or inject configuration; a parent started from a git hook
-// has them, and a member's git would then work on the parent's repository instead of its worktree.
-const gitLocation = /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|PREFIX|CONFIG(?:_COUNT|_PARAMETERS|_(?:KEY|VALUE)_\d+)?)$/;
+// Variables that point git at another repository; a parent started from a git hook has them, and a member's git
+// would then work on the parent's repository instead of its worktree. GIT_CONFIG_* carry user settings and stay.
+const gitLocation = /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|PREFIX)$/;
 export function childEnv(spec: RunSpec, request: LaunchRequest, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
