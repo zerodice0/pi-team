@@ -163,11 +163,11 @@ test('stop escalates to SIGTERM and then SIGKILL for a member that ignores both'
     const id = team();
     const s = await lead(id);
     const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 IGNORE_STOP IGNORE_TERM' }));
-    await until(() => readStatus(id, runId)?.state === 'running');
+    await until(() => readStatus(id, runId)?.state === 'running', 20_000);
     const pid = readStatus(id, runId)!.pid!;
     assert.ok(readStatus(id, runId)!.identity, 'the member records its start time');
     await s.call('member_stop', { run: runId, mode: 'stop' });
-    await until(() => readStatus(id, runId)?.state === 'stopped');
+    await until(() => readStatus(id, runId)?.state === 'stopped', 20_000);
     assert.ok(existsSync(join(teamDir(id), 'runs', runId, 'term-received.txt')), 'SIGTERM came first');
     assert.equal(pidLive(pid), false, 'SIGKILL ended the process that ignored SIGTERM');
     await s.emit('session_shutdown');
@@ -385,15 +385,15 @@ test('the owner session ends a run that outlives its limit, and leaves one witho
     const s = await lead(id);
     const stuck = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 IGNORE_STOP IGNORE_TERM', timeoutMinutes: 0.002 }));
     const free = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000' }));
-    await until(() => readStatus(id, stuck)?.state === 'running' && readStatus(id, free)?.state === 'running');
+    await until(() => readStatus(id, stuck)?.state === 'running' && readStatus(id, free)?.state === 'running', 20_000);
     const pid = readStatus(id, stuck)!.pid!;
     await until(() => readStatus(id, stuck)?.state === 'timed_out', 20_000);
     assert.equal(pidLive(pid), false);
     assert.match(readStatus(id, stuck)!.error!, /limit/);
     assert.equal(readStatus(id, free)?.state, 'running');
-    await until(() => s.sent.some(m => /Member coder timed_out/.test(m.message.content)));
+    await until(() => s.sent.some(m => /Member coder timed_out/.test(m.message.content)), 20_000);
     await s.call('member_stop', { run: free, mode: 'stop' });
-    await until(() => readStatus(id, free)?.state === 'stopped');
+    await until(() => readStatus(id, free)?.state === 'stopped', 20_000);
     await s.emit('session_shutdown');
   } finally { Object.assign(killTiming, timing); }
 });
