@@ -330,7 +330,7 @@ function pidReused(pid: number, identity: string | undefined) {
   const current = recentIdentity(pid);
   return !!current && identityDiffers(identity, current);
 }
-/** A live pid that is not a reused one: what every reader of a run's or a lead's process record uses to call it alive. */
+/** A live pid that is not a reused one: what every reader of a run's process record uses to call it alive. */
 export const processAlive = (pid: number, identity?: string) => pidLive(pid) && !pidReused(pid, identity);
 export class RegistryLockBusy extends Error {}
 const lockDelay = new Int32Array(new SharedArrayBuffer(4));

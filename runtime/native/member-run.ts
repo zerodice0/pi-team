@@ -19,7 +19,7 @@ const WAIT_TOOLS: ReadonlySet<string> = new Set(['team_wait']);
 export const CHECKPOINT = 'Your time limit is close. Finish the current step, save your changes and notes, and report what is done and what is left.';
 const TICK_MS = 15_000;
 /** Heads steer and follow-up text, which arrives as a user message: it is the lead's instruction, not the user's words. */
-export const LEAD_INSTRUCTION = '[Team lead instruction]';
+const LEAD_INSTRUCTION = '[Team lead instruction]';
 
 interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number }
 type Entry = { type: string; timestamp?: string; message?: { role?: string; content?: unknown; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string } };

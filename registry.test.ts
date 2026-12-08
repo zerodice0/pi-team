@@ -237,8 +237,10 @@ test('the cached identity of a PID that is no longer live is dropped', { skip: !
   assert.equal(recentIdentity(pid), undefined, 'the dead PID does not keep its old identity');
 });
 
-test('a PID held by another user is not one of ours and does not throw', { skip: process.getuid?.() === 0 || process.platform === 'win32' }, () => {
-  // PID 1 is init or launchd, owned by root, so signalling it as a normal user fails with EPERM.
+const initSignalable = () => { try { process.kill(1, 0); return true; } catch { return false; } };
+test('a PID held by another user is not one of ours and does not throw', { skip: process.platform === 'win32' || initSignalable() }, () => {
+  // PID 1 is init or launchd, owned by root, so signalling it as a normal user fails with EPERM. Where it can be
+  // signalled (root, or a container whose init is ours) there is nothing to check.
   assert.equal(pidLive(1), false);
 });
 

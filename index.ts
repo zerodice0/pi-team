@@ -334,11 +334,9 @@ async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI'
   return output([`Retro JSON: ${path}`, ...failed.map(item => `${item.destination}: ${item.error}`)].join('\n'));
 }
 const EMBEDDING_PROMPTER = 'pi-team';
-// What the /team command needs from the lead wiring, which runs after the widget that reads it was created.
-interface Live { state?: ParticipantRuntime; level?: () => ThinkingLevel | undefined; decision?: ReturnType<typeof mainMode>['decisionCommand'] }
 // What the registration steps below share. `main`, `mainMail` and `targets` exist only in a plain session.
 interface Wiring { team?: Team; configCwd: string; presets: ReturnType<typeof readPresets>; targets?: TeamTargets; main?: ReturnType<typeof mainMode>; mainMail?: ReturnType<typeof mainMailTools>;
-  sender: () => Address | undefined; refresh: () => void; panel: ReturnType<typeof teamPanel>; live: Live }
+  sender: () => Address | undefined; refresh: () => void; panel: ReturnType<typeof teamPanel> }
 export default async function piTeam(pi: ExtensionAPI) {
   if (isMemberProcess()) return; // The required child extension owns member mode.
   // pi-autolearn registers the same question at 100: it asks when it is installed, and this extension asks only when it is not.
@@ -372,20 +370,20 @@ export default async function piTeam(pi: ExtensionAPI) {
   const configCwd = team ? cwd : configRoot(cwd);
   const presets = readPresets(configCwd, team?.id);
   const targets = team ? undefined : readTargets(configCwd, presets);
-  const live: Live = {};
-  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => live.state?.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx), panelShown: (columns, rows) => panel.shown(columns, rows) });
+  // Set by wireLead, which runs after the widget that reads it was created.
+  let lead: Awaited<ReturnType<typeof wireLead>> | undefined;
+  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => lead?.state.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx), panelShown: (columns, rows) => panel.shown(columns, rows) });
   watchUpdates(pi, 'pi-team');
   const panel = teamPanel(pi, team?.id);
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
   const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, mainMail.mode, refresh);
-  live.decision = main?.decisionCommand;
-  const wiring: Wiring = { team, configCwd, presets, targets, main, mainMail, sender, refresh, panel, live };
+  const wiring: Wiring = { team, configCwd, presets, targets, main, mainMail, sender, refresh, panel };
   // Only one of these applies. Their session_start handlers run in registration order, after the widget's and main mode's above and before anything registered below.
-  if (team) await wireLead(pi, team, wiring); else wireMain(pi, wiring);
+  if (team) lead = await wireLead(pi, team, wiring); else wireMain(pi, wiring);
   registerAutoHandoff(pi, async () => {});
   registerTeamOps(pi);
-  registerTeamCommand(pi, wiring);
+  registerTeamCommand(pi, wiring, lead);
 }
 // A plain pi session: main mode, its mailbox and loader, and the start-up questions.
 function wireMain(pi: ExtensionAPI, w: Wiring) {
@@ -511,12 +509,11 @@ function restrictLeadTools(pi: ExtensionAPI, orchestrator: Role) {
 }
 // A team lead: a pi started in the team's worktree with PI_TEAM_ROLE=lead. Registration order matters for session_start handlers.
 async function wireLead(pi: ExtensionAPI, team: Team, w: Wiring) {
-  const { presets, refresh, live } = w;
+  const { presets, refresh } = w;
   if (realpathSync(process.cwd()) !== realpathSync(team.worktree)) throw new Error(`Launch the lead from its worktree: ${team.worktree}`);
   announceLeadPrompt(pi, team, presets);
   const orchestrator = presets[team.preset].orchestrator;
   const lead = participant(pi, team, () => 'orchestrator', true, undefined, refresh);
-  live.state = lead;
   const loadedSkills = registerRoleSkills(pi, team.worktree, () => ({ preset: team.preset, roles: presets[team.preset] }), roles => {
     const claim = lead.row();
     if (claim && writeLoadedRoleSkills(team.id, claim, roles)) refresh();
@@ -524,7 +521,6 @@ async function wireLead(pi: ExtensionAPI, team: Team, w: Wiring) {
   pi.on('session_start', (_event, ctx) => loadedSkills.restore(ctx));
   trackRun(pi, team, lead.row, undefined, { role: () => orchestrator });
   const level = chooseLeadModel(pi, team, orchestrator, lead);
-  live.level = level;
   registerLeadRoute(pi, team, level);
   registerModels(pi, presets, undefined, { skipOrchestrator: true });
   leadCompaction(pi, Number(process.env.PI_TEAM_LEAD_COMPACT_TOKENS ?? 400_000), ctx => handoffClaimed(pi, ctx));
@@ -545,7 +541,6 @@ async function wireLead(pi: ExtensionAPI, team: Team, w: Wiring) {
       refresh();
     },
   });
-  live.decision = leadDecision.command;
   registerHandoffStatus(pi, (ctx, action) => {
     if (action === 'release') { handoffMail(action); return { kind: 'lead', clear: true, noRun: false }; }
     const row = getLead(team.id), claim = lead.row();
@@ -563,11 +558,13 @@ async function wireLead(pi: ExtensionAPI, team: Team, w: Wiring) {
   restrictLeadTools(pi, orchestrator);
   registerTeamSkills(pi, presets[team.preset], team.worktree, team.preset);
   registerTeamReport(pi, team, () => lead.update('done'));
+  return { state: lead, level, decision: leadDecision.command };
 }
-// The /team command. In a lead the lead wiring has already filled `live`.
-function registerTeamCommand(pi: ExtensionAPI, w: Wiring) {
-  const { team, configCwd, presets, targets, main, sender, refresh, panel, live } = w;
-  const { state, level: leadLevelRef, decision: decisionCommand } = live;
+// The /team command; `lead` is what wireLead returned, in a lead.
+function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnType<typeof wireLead>>) {
+  const { team, configCwd, presets, targets, main, sender, refresh, panel } = w;
+  const { state, level: leadLevelRef } = lead ?? {};
+  const decisionCommand = lead?.decision ?? main?.decisionCommand;
   const show = (ctx: ExtensionContext, output: string) => { if (ctx.hasUI) ctx.ui.notify(output, 'info'); else process.stdout.write(`${output}\n`); };
   pi.registerCommand('team', { description: 'Start, inspect, message or close a Pi team',
     getArgumentCompletions: prefix => teamCompletions(prefix, !!team, configCwd),

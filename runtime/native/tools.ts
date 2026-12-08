@@ -129,7 +129,7 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       const returned = new Set(results.map(r => r.runId));
       const rows = covered.filter(id => !returned.has(id)).map(id => findRun(id, deps.team())).filter((r): r is RunRecord => !!r)
         .map(r => statusLine(r) + (queued.includes(r.runId) ? ' · result already waiting as a message' : ''));
-      const head = how === 'ended' ? 'Ended.' : how === 'timeout' ? 'Still running.' : how === 'shutdown' ? 'Session closed.' : 'Cancelled.';
+      const head = how === 'ended' ? 'Ended.' : how === 'timeout' ? 'Still running.' : 'Cancelled.';
       const lines = [head, ...rows, ...(rows.length || results.length ? [] : ['No live runs.'])].join('\n');
       return text([lines, ...results.map(r => r.text)].join('\n\n'));
     } });

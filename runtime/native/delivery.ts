@@ -177,7 +177,8 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
      * member_wait: waits on the given runs (or the runs live now) and holds their results back from the
      * message queue meanwhile. A run that ended by the time the wait returns has its result handed to the
      * caller and is recorded as inline, so it never arrives again as a message. A run still live, or any
-     * run when the wait was cancelled or the session closed, is released to be delivered as usual. A run
+     * run when the wait was cancelled or the session closed, is released to be delivered as usual. A session
+     * that does not own the team only waits: it holds and records nothing. A run
      * whose message is already queued is only named: its text is not repeated. A run that a foreground
      * call holds is left to that call.
      */
@@ -185,11 +186,12 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
       const team = owner.team();
       const covered = ids ?? (team ? runIds(team).filter(id => isLiveState(currentStatus(team, id)?.state)) : []);
       const queued: string[] = [], held: string[] = [];
+      const mine = owner.isOwner();
       for (const runId of covered) {
         const delivery = team ? readDelivery(team, runId) : undefined;
         if (delivery?.state === 'delivered' || delivery?.state === 'inline') continue;
         if (delivery?.state === 'queued' && delivery.sessionId === sessionId()) { queued.push(runId); continue; }
-        if (foreground.has(runId)) continue;
+        if (!mine || foreground.has(runId)) continue;
         foreground.add(runId); held.push(runId);
       }
       const results: { runId: string; text: string }[] = [];

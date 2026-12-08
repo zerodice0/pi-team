@@ -52,10 +52,10 @@ function team() {
   return id;
 }
 const definition = { model: 'team/example.coder', systemPrompt: 'You are a coder.', tools: ['read', 'bash', 'team_send'], excludeTools: [], extensions: ['/x/child.ts'], skillDirs: ['/s/one'] };
-async function lead(id: string, max?: number, reason?: string) {
+async function lead(id: string, max?: number, reason?: string, isOwner = () => true) {
   const native = await loadNativeRuntime();
   const s = fakeSession();
-  const delivery = native.runDelivery(s.pi, { team: () => id, isOwner: () => true, ownerSession: () => 'lead-session' });
+  const delivery = native.runDelivery(s.pi, { team: () => id, isOwner, ownerSession: () => 'lead-session' });
   native.registerMemberTools(s.pi, {
     team: () => id, delivery,
     prepare: role => ({ team: id, role, preset: 'example', cwd: process.cwd(), definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
@@ -205,7 +205,19 @@ test('cancelling member_wait releases a live run without recording it inline', a
   await s.emit('session_shutdown');
 });
 
-test('a session that closes during member_wait gets Session closed. and leaves an ended run undelivered', async () => {
+test('member_wait in a session that is not the owner holds back and records nothing', async () => {
+  const id = team();
+  const s = await lead(id, undefined, undefined, () => false);
+  const run = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 not mine' }));
+  const reply = (await s.call('member_wait', { runs: [run], seconds: 20 })).content[0].text as string;
+  assert.match(reply, /^Ended\./);
+  assert.doesNotMatch(reply, /echo:/);
+  assert.equal(readDelivery(id, run), undefined);
+  assert.equal(s.sent.length, 0);
+  await s.emit('session_shutdown');
+});
+
+test('a session that closes during member_wait gets Cancelled. and leaves an ended run undelivered', async () => {
   const id = team();
   const s = await lead(id);
   const ended = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 short' }));
@@ -215,7 +227,7 @@ test('a session that closes during member_wait gets Session closed. and leaves a
   await until(() => readStatus(id, ended)?.state === 'done');
   await s.emit('session_shutdown');
   const reply = (await waiting).content[0].text as string;
-  assert.match(reply, /^Session closed\./);
+  assert.match(reply, /^Cancelled\./);
   assert.doesNotMatch(reply, /echo:/);
   assert.equal(readDelivery(id, ended), undefined);
   assert.equal(readDelivery(id, live), undefined);
