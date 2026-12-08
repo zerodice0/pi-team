@@ -27,6 +27,8 @@ export interface LaunchRequest {
   projectTrusted: boolean;
   /** Members of this role allowed at once in this team (from the preset); 0 or undefined means no cap. */
   roleMax?: number;
+  /** The extra skills already in `definition`, recorded so a resume can ask for the same ones. */
+  skills?: string[];
   resume?: { from: string; sessionFile: string };
 }
 export class LaunchRefused extends Error {}
@@ -94,6 +96,7 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
       v: 1, runId, team: request.team, role: request.role, preset: request.preset, label,
       cwd: request.cwd, ownerSession: request.ownerSession, background: request.background, createdAt: now,
       ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
+      ...(request.skills?.length ? { skills: request.skills } : {}),
       ...(request.resume ? { resumedFrom: request.resume.from, sessionFile: request.resume.sessionFile } : {}),
     };
     createRunDir(spec.team, runId);

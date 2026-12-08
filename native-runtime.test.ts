@@ -56,13 +56,14 @@ async function lead(id: string, max?: number, reason?: string, isOwner = () => t
   const native = await loadNativeRuntime();
   const s = fakeSession();
   const delivery = native.runDelivery(s.pi, { team: () => id, isOwner, ownerSession: () => 'lead-session' });
+  const prepared: (string[] | undefined)[] = [];
   native.registerMemberTools(s.pi, {
     team: () => id, delivery,
-    prepare: role => ({ team: id, role, preset: 'example', cwd: process.cwd(), definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
+    prepare: (role, _ctx, skills) => (prepared.push(skills), { team: id, role, preset: 'example', cwd: process.cwd(), definition, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
   });
   await s.emit('session_start', reason ? { reason } : {});
   const call = (name: string, params: object, signal?: AbortSignal) => s.tools.get(name)!.execute('call', params, signal, undefined, s.ctx);
-  return { ...s, delivery, call };
+  return { ...s, delivery, call, prepared };
 }
 const runIdOf = (result: { content: { text: string }[] }) => /run (r-[0-9a-z]+-[0-9a-f]+)/.exec(result.content[0].text)![1];
 
@@ -301,6 +302,22 @@ test('cancelling member_wait after a run ended sends its message once and does n
   assert.equal(readDelivery(id, live), undefined);
   await s.call('member_stop', { run: live, mode: 'stop' });
   await until(() => readStatus(id, live)?.state === 'stopped', 20_000);
+  await s.emit('session_shutdown');
+});
+
+test('resume starts the member with the extra skills of its first run', async () => {
+  const id = team();
+  const s = await lead(id);
+  const first = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 one', skills: ['pdf', 'sql'] }));
+  await s.call('member_wait', { runs: [first], seconds: 10 });
+  const second = runIdOf(await s.call('member_resume', { run: first, message: 'SLEEP 10 two' }));
+  await s.call('member_wait', { runs: [second], seconds: 10 });
+  const third = runIdOf(await s.call('member_resume', { run: second, message: 'SLEEP 10 three' }));
+  await s.call('member_wait', { runs: [third], seconds: 10 });
+  assert.deepEqual(s.prepared, [['pdf', 'sql'], ['pdf', 'sql'], ['pdf', 'sql']]);
+  const plain = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 plain' }));
+  assert.equal('skills' in JSON.parse(readFileSync(runFile(id, plain, 'spec.json'), 'utf8')), false);
+  await s.call('member_wait', { runs: [plain], seconds: 10 });
   await s.emit('session_shutdown');
 });
 

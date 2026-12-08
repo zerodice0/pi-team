@@ -15,7 +15,7 @@ import { currentStatus, findRun, isLiveState, listRuns, runFile, sessionsDir, ty
 export interface MemberToolDeps {
   team(): string;
   /** Everything but the task for a role; throws a model-readable error for a role it cannot run. */
-  prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]): Omit<LaunchRequest, 'task' | 'label' | 'background' | 'timeoutMs' | 'ownerSession' | 'resume'>;
+  prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]): Omit<LaunchRequest, 'task' | 'label' | 'background' | 'timeoutMs' | 'ownerSession' | 'resume' | 'skills'>;
   delivery: RunDelivery;
   /** Called once a member process exists (the team is working again). */
   launched?(spec: RunSpec): void;
@@ -69,7 +69,7 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       skills: Type.Optional(Type.Array(Type.String(), { description: 'Extra skills, added to the role defaults' })),
     }),
     async execute(_id, p, signal, _update, ctx) {
-      const request = { ...deps.prepare(p.role, ctx, p.skills), task: p.task, label: p.label, background: p.background !== false,
+      const request = { ...deps.prepare(p.role, ctx, p.skills), task: p.task, label: p.label, background: p.background !== false, skills: p.skills,
         timeoutMs: minutes(p.timeoutMinutes), ownerSession: ctx.sessionManager.getSessionId() };
       return start(request, request.background, signal);
     } });
@@ -82,7 +82,7 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       const sessionFile = old.status.sessionFile ?? old.spec.sessionFile;
       if (!sessionFile || !inFolder(sessionFile, sessionsDir(old.team))) throw new Error(`Run ${old.runId} has no session of this team to resume.`);
       const background = p.background !== false;
-      const request = { ...deps.prepare(old.spec.role, ctx), task: p.message, label: old.spec.label, background, timeoutMs: minutes(p.timeoutMinutes),
+      const request = { ...deps.prepare(old.spec.role, ctx, old.spec.skills), skills: old.spec.skills, task: p.message, label: old.spec.label, background, timeoutMs: minutes(p.timeoutMinutes),
         ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
       return start(request, background, signal);
     } });

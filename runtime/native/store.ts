@@ -15,6 +15,8 @@ export interface RunSpec {
   ownerSession: string;
   background: boolean;
   timeoutMs?: number;
+  /** The extra skills the run was asked for; a resume asks for them again. */
+  skills?: string[];
   /** Set on resume: the run whose session this one continues. */
   resumedFrom?: string;
   sessionFile?: string;
