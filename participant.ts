@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { diffStat, errorCode, getLead, getTeam, isLive, locked, members, mkdir, RegistryLockBusy, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
+import { diffStatAsync, errorCode, getLead, getTeam, isLive, locked, members, mkdir, RegistryLockBusy, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
 import { recordFailure } from './presets.ts';
 import { mainLeadLive, processIdentity } from './main-team.ts';
 import { childTaskText, isRevivalNotice, maskSecrets, pathPreview, resumedTaskLabel, revivalFollowUp, sessionTaskLabel, summarizeStep, taskLabel } from './step.ts';
@@ -123,10 +123,29 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     lastModel = model; lastLevel = level; fallback = didFallback;
     if (row) { row.model = model; row.level = level; row.fallback = didFallback; row.routedAt = Date.now(); persist(); }
   };
-  const diff = () => {
+  // `git diff` and `git ls-files` can take seconds in a large worktree, so they run off the event loop,
+  // never overlap, and at most once per interval. The heartbeat writes whatever result is cached.
+  const diffInterval = 10_000;
+  let diffRunning = false;
+  let diffAgain = false;
+  let diffAt = 0;
+  // `publish` writes the row once the result is in, for the end-of-turn refresh that nothing else follows.
+  const diff = (publish = false) => {
     if (!row || !team || !lead || team.kind === 'main') return;
-    try { row.diff = diffStat(team.worktree, team.baseCommit); }
-    catch (e) { row.diff = `unavailable: ${String(e)}`; }
+    if (diffRunning) { diffAgain ||= publish; return; }
+    if (!publish && Date.now() - diffAt < diffInterval) return;
+    const point = row, { worktree, baseCommit } = team;
+    diffRunning = true;
+    diffStatAsync(worktree, baseCommit).then(value => value, e => `unavailable: ${String(e)}`).then(value => {
+      diffRunning = false;
+      diffAt = Date.now();
+      point.diff = value;
+      const again = diffAgain;
+      diffAgain = false;
+      if (row !== point || stopped) return;
+      if (again) diff(true);
+      else if (publish) { try { persist(); } catch (e) { warnWrite(e); } }
+    });
   };
   let reportedTakeover = false;
   const warn = (ctx: ExtensionContext, message: string) => {
@@ -293,7 +312,7 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     } else {
       row.error = undefined;
       if (terminal) row.result = maskSecrets(terminal.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('\n')).slice(0, 16_384);
-      diff(); update(lead ? finished ? 'done' : 'idle' : 'done');
+      diff(true); update(lead ? finished ? 'done' : 'idle' : 'done');
     }
   });
   const stop = () => {
