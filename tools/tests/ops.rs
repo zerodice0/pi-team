@@ -42,7 +42,8 @@ fn stats_summarise_records_and_do_not_write() {
     let before = snapshot(dir.path());
     let text = ok(run(&["stats", "--dir", dir.path().to_str().unwrap()]));
     assert!(text.contains("4 runs in 2 teams (2 main)"), "{text}");
-    assert!(text.contains("stopped ratio 25% (1/4)"), "{text}");
+    assert!(text.contains("stopped ratio: members 25% (1/4), lead - (0/0)"), "{text}");
+    assert!(text.contains("member runs by runtime: 0 native, 4 earlier backends"), "{text}");
     assert!(text.contains("1 files unreadable"), "{text}");
     assert!(text.lines().any(|l| l.starts_with("scout") && l.contains(" 3 ") && l.contains("1 (33%)")), "{text}");
     assert!(text.contains("first result accepted: 1 yes, 0 no, 3 unconfirmed"), "{text}");

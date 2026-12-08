@@ -106,6 +106,15 @@ fn pct(part: usize, whole: usize) -> String {
     }
 }
 
+/// A native run's session id is its run id, `r-<base36>-<6 hex>` (RUN_ID_PATTERN in runtime/config.ts); earlier
+/// backends used pi's own ids. The records carry no runtime field, so the id is the only evidence.
+fn is_run_id(id: &str) -> bool {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    id.strip_prefix("r-").and_then(|rest| rest.split_once('-')).is_some_and(|(time, tail)| {
+        !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()) && tail.len() == 6 && tail.bytes().all(hex)
+    })
+}
+
 #[derive(Default)]
 pub struct Quality {
     pub delegated: usize,
@@ -129,6 +138,10 @@ pub struct Summary {
     pub states: BTreeMap<String, usize>,
     pub roles: BTreeMap<String, RoleStat>,
     pub total: RoleStat,
+    /// Delegated runs only: the lead's own sessions stop for other reasons, so one ratio over both says little.
+    pub members: RoleStat,
+    /// Member runs whose session id is a native run id; the rest come from earlier backends.
+    pub native_members: usize,
     pub quality: Quality,
     pub unreadable: usize,
 }
@@ -141,6 +154,8 @@ pub fn summarize(records: &[Value], since: Option<f64>, only: Option<&str>) -> S
         states: BTreeMap::new(),
         roles: BTreeMap::new(),
         total: RoleStat::default(),
+        members: RoleStat::default(),
+        native_members: 0,
         quality: Quality::default(),
         unreadable: 0,
     };
@@ -164,7 +179,11 @@ pub fn summarize(records: &[Value], since: Option<f64>, only: Option<&str>) -> S
         let state = r.get("state").and_then(Value::as_str).unwrap_or("?").to_string();
         let resumed = r.get("resumed").and_then(Value::as_bool).unwrap_or(false);
         let ms = num(r, "/endedAt") - num(r, "/startedAt");
-        for stat in [s.roles.entry(role.clone()).or_default(), &mut s.total] {
+        let mut counted = vec![s.roles.entry(role.clone()).or_default(), &mut s.total];
+        if role != "orchestrator" {
+            counted.push(&mut s.members);
+        }
+        for stat in counted {
             stat.runs += 1;
             *stat.states.entry(state.clone()).or_default() += 1;
             // A run still working has no final end time.
@@ -186,6 +205,7 @@ pub fn summarize(records: &[Value], since: Option<f64>, only: Option<&str>) -> S
         }
         *s.states.entry(state).or_default() += 1;
         if role != "orchestrator" {
+            s.native_members += r.get("sessionId").and_then(Value::as_str).is_some_and(is_run_id) as usize;
             let q = &mut s.quality;
             q.delegated += 1;
             if let Some(quality) = r.get("quality") {
@@ -267,6 +287,7 @@ pub fn run(argv: &[String]) -> Result<String, String> {
             json!({
                 "dir": dir, "since": since, "runs": s.runs, "teams": s.teams, "teamKinds": s.kinds, "states": s.states, "unreadable": s.unreadable,
                 "total": role_json(&s.total),
+                "members": role_json(&s.members), "nativeMemberRuns": s.native_members,
                 "roles": s.roles.iter().map(|(k, v)| (k.clone(), role_json(v))).collect::<BTreeMap<_, _>>(),
                 "quality": { "delegatedRuns": q.delegated, "withRecord": q.with_record, "firstResultAccepted": q.accepted, "firstResultNotAccepted": q.not_accepted,
                     "reworkRounds": q.rework, "userRejectedOrReverted": q.rejected, "followUp": q.follow_up, "candidateRework": q.candidate_rework,
@@ -289,13 +310,18 @@ pub fn run(argv: &[String]) -> Result<String, String> {
         args.value("since").map(|v| format!("; started since {v}")).unwrap_or_default(),
         if s.unreadable > 0 { format!("; {} files unreadable or in another format", s.unreadable) } else { String::new() }
     ));
-    let stopped = s.states.get("stopped").copied().unwrap_or(0);
+    let stopped = |r: &RoleStat| {
+        let n = r.states.get("stopped").copied().unwrap_or(0);
+        format!("{} ({n}/{})", pct(n, r.runs), r.runs)
+    };
+    let lead = s.roles.get("orchestrator").cloned().unwrap_or_default();
     out.push(format!(
-        "states: {}; stopped ratio {} ({stopped}/{})",
+        "states: {}; stopped ratio: members {}, lead {}",
         s.states.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "),
-        pct(stopped, s.runs),
-        s.runs
+        stopped(&s.members),
+        stopped(&lead)
     ));
+    out.push(format!("member runs by runtime: {} native, {} earlier backends", s.native_members, s.members.runs - s.native_members));
     out.push(format!(
         "cost ${:.2}; tokens: input {}, output {}, cache read {}, cache write {}",
         s.total.cost,
@@ -384,6 +410,29 @@ mod tests {
         assert_eq!(s.states["stopped"], 1);
         assert!(s.roles["orchestrator"].fresh_ms.is_empty());
         assert_eq!(s.quality.delegated, 3);
+    }
+
+    #[test]
+    fn separates_lead_and_member_stops_and_runtimes() {
+        let with_id = |role: &str, state: &str, id: &str| {
+            let mut r = rec(role, state, false, 0, 1, 0.0);
+            r["sessionId"] = json!(id);
+            r
+        };
+        let records = vec![
+            with_id("scout", "stopped", "r-mpq3k1x-a1b2c3"),
+            with_id("scout", "done", "r-mpq3k1y-00ff00"),
+            with_id("task", "done", "01a2b3c4-5d6e-7f80"),
+            with_id("orchestrator", "stopped", "01a2b3c4-aaaa-bbbb"),
+            with_id("orchestrator", "done", "r-mpq3k1x-a1b2c3"),
+        ];
+        let s = summarize(&records, None, None);
+        assert_eq!((s.members.runs, s.members.states["stopped"]), (3, 1));
+        assert_eq!((s.roles["orchestrator"].runs, s.roles["orchestrator"].states["stopped"]), (2, 1));
+        assert_eq!((s.total.runs, s.native_members), (5, 2));
+        for bad in ["", "r-", "r-abc", "r-abc-12345", "r-abc-1234567", "r-ABC-a1b2c3", "r--a1b2c3", "r-abc-a1b2cg", "01a2-r-abc-a1b2c3"] {
+            assert!(!is_run_id(bad), "{bad}");
+        }
     }
 
     #[test]

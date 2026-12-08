@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { coordinationList, directCount, directList } from './lead-bash.ts';
 import { formalReport, inForm, recordedBrief, silentReport } from './brief-report.ts';
+import { RUN_ID_PATTERN } from './runtime/index.ts';
 import { isRevivalNotice } from './step.ts';
 import { namePattern, readJson, root, type Team } from './registry.ts';
 import { reportFilesRequired, type Presets } from './presets.ts';
@@ -47,6 +48,9 @@ export function statsReport(stats: RunStat[], only?: string) {
   const roles = [...new Set(stats.map(s => s.role))].filter(r => !only || r === only).sort();
   if (!roles.length) return only ? `No recorded runs for role ${only}.` : 'No recorded runs yet. Runs are recorded from now on.';
   const lines: string[] = [`pi-team run statistics: ${stats.length} runs in ${new Set(stats.map(s => s.team)).size} teams (judgements need ${MIN_RUNS}+ runs)`];
+  // The records carry no runtime field: a native run's session id is its run id, earlier backends used pi's own.
+  const members = stats.filter(s => s.role !== 'orchestrator' && roles.includes(s.role));
+  if (members.length) lines.push(`member runs by runtime: ${members.filter(s => RUN_ID_PATTERN.test(s.sessionId)).length} native, ${members.filter(s => !RUN_ID_PATTERN.test(s.sessionId)).length} earlier backends`);
   for (const role of roles) {
     const { runs, uses } = roleSkills(stats, role);
     const states = runs.reduce<Record<string, number>>((m, r) => (m[r.state] = (m[r.state] ?? 0) + 1, m), {});
