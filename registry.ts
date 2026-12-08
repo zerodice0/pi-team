@@ -232,7 +232,8 @@ export function pidLive(pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; }
   catch (e) {
-    if (errorCode(e) === 'ESRCH') { identityCache.delete(pid); return false; }
+    // EPERM: the PID now belongs to another user's process, so it is not the process we recorded.
+    if (errorCode(e) === 'ESRCH' || errorCode(e) === 'EPERM') { identityCache.delete(pid); return false; }
     throw e;
   }
 }

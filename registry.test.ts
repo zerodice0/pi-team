@@ -237,6 +237,11 @@ test('the cached identity of a PID that is no longer live is dropped', { skip: !
   assert.equal(recentIdentity(pid), undefined, 'the dead PID does not keep its old identity');
 });
 
+test('a PID held by another user is not one of ours and does not throw', { skip: process.getuid?.() === 0 || process.platform === 'win32' }, () => {
+  // PID 1 is init or launchd, owned by root, so signalling it as a normal user fails with EPERM.
+  assert.equal(pidLive(1), false);
+});
+
 test('the async diff summary matches the synchronous one', async () => {
   const dir = join(temp, 'repo');
   mkdirSync(dir);
