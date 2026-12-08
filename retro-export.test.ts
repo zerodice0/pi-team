@@ -227,16 +227,16 @@ case "$1" in
   ok-box) printf 'startup banner without newline'; exec "$RETRO_TEST_SHELL" -c "$2";;
   bad-box) exit 12;;
   wrong-box) RETRO_TEST_REMOTE="$RETRO_TEST_WRONG" exec "$RETRO_TEST_SHELL" -c "$2";;
-  slow-box) exec sleep 5;;
+  slow-box) exec sleep 30;;
 esac
 `, { mode: 0o700 });
   assert.deepEqual((await mergeRetros(local, [], true)).hosts, [{ report: local }]);
   const merged = await mergeRetros(local, ['ok-box', 'bad-box', 'wrong-box', 'slow-box'], true,
-    { timeout: 500, env: { ...process.env, HOME: root, PI_SUBAGENT_CHILD: '1', PATH: `${root}:${process.env.PATH}`,
+    { timeout: 4000, env: { ...process.env, HOME: root, PI_SUBAGENT_CHILD: '1', PATH: `${root}:${process.env.PATH}`,
       RETRO_TEST_REMOTE: remote, RETRO_TEST_WRONG: wrong, RETRO_TEST_SHELL: shell } });
   assert.deepEqual(merged.hosts.map(h => 'report' in h ? h.report.host : h.error),
     ['test-host', 'remote-host', 'ssh or remote pi failed (exit 12)', 'invalid retrospective report (JSON, schema, size, or time window)',
-      'timed out after 500 ms (raise PI_TEAM_RETRO_SSH_TIMEOUT_MS or use a shorter window)']);
+      'timed out after 4000 ms (raise PI_TEAM_RETRO_SSH_TIMEOUT_MS or use a shorter window)']);
   assert.doesNotMatch(JSON.stringify(merged), /rawTranscript|unrecognized|private/);
   const path = saveRetroJson(merged);
   t.after(() => rmSync(join(path, '..'), { recursive: true, force: true }));

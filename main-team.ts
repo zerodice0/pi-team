@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { MainQuestion, MainState } from './main-state.ts';
-import { exec, exists, getLead, getTeam, isLive, locked, members, readJson, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeTeam, type Participant, type Team } from './registry.ts';
+import { exec, exists, getLead, getTeam, isLive, locked, members, processIdentity, readJson, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeTeam, type Participant, type Team } from './registry.ts';
 
 export function mainTeamId(session: string): string {
   const hex = session.replaceAll('-', '').toLowerCase();
@@ -75,23 +74,7 @@ export function writeMainState(id: string, claim: LeadClaim, mainState?: MainSta
     loadedRoleSkills: clearRoleSkills ? undefined : team.loadedRoleSkills }));
 }
 
-export function processIdentity(pid: number) {
-  if (process.platform === 'linux') {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (fields[0] === 'Z') return undefined;
-      const start = fields[19];
-      const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-      if (start && boot) return `${boot}:${start}`;
-    } catch { /* Use ps if procfs is unavailable. */ }
-  }
-  try {
-    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 150, killSignal: 'SIGKILL',
-    }).trim() || undefined;
-  } catch { return undefined; }
-}
+export { processIdentity };
 
 export function mainLeadLive(lead: Participant | undefined, session?: string) {
   if (!lead || lead.sessionId !== session || !isLive(lead)) return false;

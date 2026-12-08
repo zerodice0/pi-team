@@ -352,6 +352,27 @@ export function resumeLead(id: string) {
   return `${blocked ? blocked.trim() : `Run this in a terminal to resume the lead of ${id}:`}\n${command}`;
 }
 
+// Undo what a failed worktree creation left behind: the checkout, when Git or Herdr got as far as
+// registering it, and the new branch while it still points at the base commit. Both names belong to this
+// team alone (the id was reserved under the registry lock), so nothing of anyone else's is removed.
+// Returns a note when something could not be undone.
+function discardPartialWorktree(repo: string, branch: string, worktree: string, baseCommit: string) {
+  const problems: string[] = [];
+  const attempt = (step: () => void) => { try { step(); } catch (e) { problems.push(e instanceof Error ? e.message : String(e)); } };
+  const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+  attempt(() => {
+    const registered = git(repo, ['worktree', 'list', '--porcelain']).split('\n').filter(l => l.startsWith('worktree ')).map(l => real(l.slice('worktree '.length)));
+    if (registered.includes(real(worktree))) git(repo, ['worktree', 'remove', '--force', worktree]);
+    git(repo, ['worktree', 'prune']);
+  });
+  attempt(() => {
+    let tip: string | undefined;
+    try { tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]); } catch { /* no branch was created */ }
+    if (tip && tip === baseCommit) git(repo, ['branch', '-D', branch]);
+  });
+  return problems.length ? ` The partly created worktree could not be fully removed (${problems.join('; ')}); check "git worktree list" and branch ${branch} in ${repo}.` : '';
+}
+
 export function start(cwd: string, p: Start, alias?: { key: string; names: string[]; description?: string; icon?: string }) {
   if (!p.goal.trim() || p.goal.includes('\0')) throw new Error('A goal is required.');
   if (p.icon !== undefined) checkIcon(p.icon, 'Team start');
@@ -394,10 +415,10 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
   const dir = teamDir(id);
   const branch = `pi-team/${id}`;
   const captured = presets;
+  const worktree = join(dirname(repo), 'worktrees', basename(repo), `team-${id}`);
   let made = false;
   let team: Team | undefined;
   try {
-    const worktree = join(dirname(repo), 'worktrees', basename(repo), `team-${id}`);
     team = { id, preset: p.preset, repo, worktree, branch, base, baseCommit, baseBranch: symbolic, goal: p.goal, createdAt: Date.now(),
       alias: alias?.key, aliasLabel: alias?.names[0], icon, description: alias?.description, title };
     mkdir(dirname(worktree));
@@ -438,7 +459,11 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
     return team.pane ? `Started ${id}: ${team.worktree} (${team.branch}), workspace ${team.workspace}, pane ${team.pane}.${skipNote}`
       : `Created ${id}: ${team.worktree} (${team.branch}).${skipNote} Launch the lead:\n${command}`;
   } catch (e) {
-    if (!made) rmSync(dir, { recursive: true });
+    if (!made) {
+      rmSync(dir, { recursive: true, force: true });
+      const left = discardPartialWorktree(repo, branch, worktree, baseCommit);
+      if (left && e instanceof Error) e.message += left;
+    }
     else if (!getTeam(id) && team) writeTeam(team);
     throw e;
   } finally { remove(reservation); }
@@ -521,29 +546,42 @@ export function closePlan(id: string, keepWorktree = false) {
 // removes worktrees and branches; the worktree, its changes and the branch stay as they are.
 export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boolean, keepWorktree = false) {
   teamDir(id);
-  return locked(join(root, `.participants-${id}.lock`), () => {
+  const participantsLock = join(root, `.participants-${id}.lock`);
+  const mailLock = join(root, '.mail.lock');
+  // Who is still running decides whether the team may close, and a session that starts or resumes takes the
+  // participants lock first, so this is checked again under that lock before anything is archived.
+  const requireQuiet = () => {
     const team = getTeam(id);
     if (!team) throw new Error(`Unknown team: ${id}`);
     requireWorktree(team, 'close');
     const lead = getLead(id);
     if ((isLive(lead) || (!lead && team.workspace && Date.now() - team.createdAt < 10_000)) && !confirmLead) throw new Error('The lead is still live or starting. Exit it first, or explicitly confirm with --confirm-lead.');
     if (members(id).some(isLive)) throw new Error('Team members are still live.');
-    const base = team.baseBranch ?? team.baseCommit;
-    const merged = git(team.repo, ['rev-list', '--count', `${base}..refs/heads/${team.branch}`]) === '0';
-    if (!merged && !confirmUnmerged && !keepWorktree) throw new Error('Branch is not merged into its base. Use --confirm-unmerged to retain the branch and remove only the worktree, or --keep-worktree to keep both.');
-    // artifacts/ (notes, captures, evidence) is not part of the work to merge: it moves into the team
-    // folder and so into the archive, instead of blocking the close or vanishing with the worktree.
-    const keep = join(team.worktree, 'artifacts');
-    const keepArtifacts = exists(keep) && !git(team.worktree, ['ls-files', '--', 'artifacts']);
-    const dirty = git(team.worktree, ['status', '--porcelain', '--untracked-files=normal']).split('\n').filter(l => l && !(keepArtifacts && /^\?\? artifacts\/?$/.test(l)));
-    if (dirty.length && !keepWorktree) throw new Error(`Worktree is dirty. Commit or remove the changes before closing (artifacts/ is kept in the archive):\n${dirty.slice(0, 20).join('\n')}`);
-    const dir = teamDir(id);
-    if (keepArtifacts) moveTree(keep, join(dir, exists(join(dir, 'artifacts')) ? `artifacts-${Date.now()}` : 'artifacts'));
+    return team;
+  };
+  // Git inspects the repository and worktree, not the registry, so it needs no lock. A change made after
+  // this look is still caught by `git worktree remove`, which refuses a dirty worktree.
+  const team = requireQuiet();
+  const base = team.baseBranch ?? team.baseCommit;
+  const merged = git(team.repo, ['rev-list', '--count', `${base}..refs/heads/${team.branch}`]) === '0';
+  if (!merged && !confirmUnmerged && !keepWorktree) throw new Error('Branch is not merged into its base. Use --confirm-unmerged to retain the branch and remove only the worktree, or --keep-worktree to keep both.');
+  // artifacts/ (notes, captures, evidence) is not part of the work to merge: it moves into the team
+  // folder and so into the archive, instead of blocking the close or vanishing with the worktree.
+  const keep = join(team.worktree, 'artifacts');
+  const keepArtifacts = exists(keep) && !git(team.worktree, ['ls-files', '--', 'artifacts']);
+  const dirty = git(team.worktree, ['status', '--porcelain', '--untracked-files=normal']).split('\n').filter(l => l && !(keepArtifacts && /^\?\? artifacts\/?$/.test(l)));
+  if (dirty.length && !keepWorktree) throw new Error(`Worktree is dirty. Commit or remove the changes before closing (artifacts/ is kept in the archive):\n${dirty.slice(0, 20).join('\n')}`);
+  const dir = teamDir(id);
+  const archive = join(root, 'archive', id);
+  // The short critical section: nobody is running, so move the record and artifacts into the archive. Once
+  // it is archived the team no longer exists for a session that tries to start or resume.
+  const { freed, pending } = locked(participantsLock, () => {
+    const current = requireQuiet();
+    if (current.worktree !== team.worktree || current.branch !== team.branch || current.repo !== team.repo) throw new Error(`Team ${id} changed while closing; try again.`);
+    if (keepArtifacts && exists(keep)) moveTree(keep, join(dir, exists(join(dir, 'artifacts')) ? `artifacts-${Date.now()}` : 'artifacts'));
     const freed = cachedUsage(id);
     // Keep a retrospective draft with the archive, refreshed with the final run records.
     writeRetro(id, retroReport(id), dir);
-    const archive = join(root, 'archive', id);
-    const mailLock = join(root, '.mail.lock');
     const pending = locked(mailLock, () => {
       if (exists(archive)) throw new Error(`Archive already exists: ${id}`);
       const state = new Map<string, LedgerEntry>();
@@ -553,41 +591,47 @@ export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boo
       renameSync(dir, archive);
       return undelivered;
     });
-    if (!keepWorktree) try {
-      if (team.workspace) {
-        try { herdr(team.repo, 'worktree', 'remove', '--workspace', team.workspace); }
-        catch (e) {
-          if (!String(e).includes('"code":"workspace_not_found"')) throw e;
-          // A user can close the workspace before removing the checkout.
-          git(team.repo, ['worktree', 'remove', team.worktree]);
-        }
-      } else git(team.repo, ['worktree', 'remove', team.worktree]);
-    } catch (e) { locked(mailLock, () => renameSync(archive, dir)); throw e; }
-    if (pending.length) locked(mailLock, () => {
-      const terminal = pending.map(({ body, ...e }): LedgerEntry => ({ ...e, event: 'undelivered', at: Date.now(), reason: 'Team closed before delivery.' }));
-      appendLedger(archive, terminal);
-      for (const e of terminal) {
-        const source = e.from?.split('@')[1];
-        if (source && source !== id && getTeam(source)) log(source, e);
-      }
-    });
-    if (keepWorktree) {
-      const kept = keepArtifacts ? ` Artifacts kept in ${join(archive, 'artifacts')}.` : '';
-      return `Closed ${id}; archive: ${archive}. Kept the worktree ${team.worktree} and branch ${team.branch}${dirty.length ? ` with ${dirty.length} uncommitted change${dirty.length === 1 ? '' : 's'}` : ''}; remove them through the repository's own process.${kept}`;
-    }
-    let host = '';
-    if (team.workspace) {
-      try { host = closeHostWorkspace(team); }
-      catch (e) { host = ` Could not check Herdr workspace ${team.hostWorkspace}: ${String(e)}`; }
-    }
-    const notes = [keepArtifacts && ` Artifacts kept in ${join(archive, 'artifacts')}.`, freed && ` Freed about ${size(freed.totalKb)}.`].filter(Boolean).join('');
-    if (merged) {
-      // Use Git's own ancestry guard as well; keeping a branch is preferable to forcing deletion.
-      try { git(team.repo, ['branch', '-d', team.branch]); }
-      catch (e) { return `Closed ${id}; archive: ${archive}. Branch kept: ${String(e)}${notes}${host}`; }
-    }
-    return `Closed ${id}; archive: ${archive}.${merged ? '' : ` Unmerged branch retained: ${team.branch}.`}${notes}${host}`;
+    return { freed, pending };
   });
+  if (!keepWorktree) try {
+    if (team.workspace) {
+      try { herdr(team.repo, 'worktree', 'remove', '--workspace', team.workspace); }
+      catch (e) {
+        if (!String(e).includes('"code":"workspace_not_found"')) throw e;
+        // A user can close the workspace before removing the checkout.
+        git(team.repo, ['worktree', 'remove', team.worktree]);
+      }
+    } else git(team.repo, ['worktree', 'remove', team.worktree]);
+  } catch (e) {
+    // Put the record back under the same locks that archiving used, so a concurrent start or resume sees
+    // either the whole team or none of it.
+    locked(participantsLock, () => locked(mailLock, () => renameSync(archive, dir)), 400);
+    throw e;
+  }
+  if (pending.length) locked(mailLock, () => {
+    const terminal = pending.map(({ body, ...e }): LedgerEntry => ({ ...e, event: 'undelivered', at: Date.now(), reason: 'Team closed before delivery.' }));
+    appendLedger(archive, terminal);
+    for (const e of terminal) {
+      const source = e.from?.split('@')[1];
+      if (source && source !== id && getTeam(source)) log(source, e);
+    }
+  });
+  if (keepWorktree) {
+    const kept = keepArtifacts ? ` Artifacts kept in ${join(archive, 'artifacts')}.` : '';
+    return `Closed ${id}; archive: ${archive}. Kept the worktree ${team.worktree} and branch ${team.branch}${dirty.length ? ` with ${dirty.length} uncommitted change${dirty.length === 1 ? '' : 's'}` : ''}; remove them through the repository's own process.${kept}`;
+  }
+  let host = '';
+  if (team.workspace) {
+    try { host = closeHostWorkspace(team); }
+    catch (e) { host = ` Could not check Herdr workspace ${team.hostWorkspace}: ${String(e)}`; }
+  }
+  const notes = [keepArtifacts && ` Artifacts kept in ${join(archive, 'artifacts')}.`, freed && ` Freed about ${size(freed.totalKb)}.`].filter(Boolean).join('');
+  if (merged) {
+    // Use Git's own ancestry guard as well; keeping a branch is preferable to forcing deletion.
+    try { git(team.repo, ['branch', '-d', team.branch]); }
+    catch (e) { return `Closed ${id}; archive: ${archive}. Branch kept: ${String(e)}${notes}${host}`; }
+  }
+  return `Closed ${id}; archive: ${archive}.${merged ? '' : ` Unmerged branch retained: ${team.branch}.`}${notes}${host}`;
 }
 export function findSummary(id: string) {
   teamDir(id); // Validate before accepting an archive path.

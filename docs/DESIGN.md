@@ -40,7 +40,7 @@ flowchart TB
     T["&lt;team&gt;/team.json · lead.json · members.json<br/>ledger.jsonl · inbox/ · summary.md"]
   end
   subgraph WS["Herdr worktree workspace: pi-team/&lt;team&gt;"]
-    L[팀장 pi 대화형<br/>PI_TEAM_ID, PI_TEAM_ROLE=lead<br/>--model team/&lt;preset&gt;.orchestrator]
+    L[팀장 pi 대화형<br/>PI_TEAM_ID, PI_TEAM_ROLE=lead<br/>모델은 시작할 때 orchestrator 후보에서 고름]
     L -->|pi-subagents subagent<br/>agent=pi-team.&lt;preset&gt;-&lt;role&gt;| M1[task] & M2[reviewer] & M3[scout/vision/image]
     M1 <-->|team_send| M2
   end
@@ -61,7 +61,7 @@ flowchart TB
 | lead | `PI_TEAM_ROLE=lead`, `PI_TEAM_ID=<team>` | heartbeat, 팀원 snapshot, 팀장용 메시지 도구, 필수 child 확장 등록, `subagent` 호출 검사, 팀 보고 |
 | member | worktree 팀은 `child.ts`, 메인 팀은 `models.ts` | 두 경우 모두 모델 라우팅, 자기 등록, 실행 통계, 구성원 압축과 스킬 검사를 적용합니다. 메시지 도구는 worktree 팀에만 등록합니다. |
 
-- virtual model(`team/<preset>.<role>`)은 **모든 모드에서** 등록합니다. preflight 단계와 자식 프로세스 모두 이 모델을 찾을 수 있어야 하기 때문입니다. 단, main 모드는 `team/<preset>.orchestrator`를 등록하지 않습니다. 메인 모델 후보로 골라지면 사고 수준이 무시되고, 캐시 데우기가 꺼지며, 일반 서브에이전트가 그 모델을 찾지 못해 실패하기 때문입니다.
+- virtual model(`team/<preset>.<role>`)은 **모든 모드에서** 등록합니다. preflight 단계와 자식 프로세스 모두 이 모델을 찾을 수 있어야 하기 때문입니다. 단, 메인 모드와 팀장 세션은 `team/<preset>.orchestrator`를 등록하지 않습니다(팀장 확장과 메인 모드가 실제 모델을 직접 고릅니다). 메인 모델 후보로 골라지면 사고 수준이 무시되고, 캐시 데우기가 꺼지며, 일반 서브에이전트가 그 모델을 찾지 못해 실패하기 때문입니다.
 - pi-subagents의 foreground 자식은 부모의 확장을 불러오지 않습니다. 그래서 메인 모드의 역할 agent는 `subagentOnlyExtensions`에 `models.ts`를 넣습니다. 이 확장은 `PI_TEAM_MAIN_KEY`로 부모 세션의 팀 기록을 찾으면 `child.ts`와 같은 등록 함수를 씁니다. 기록이 없는 예전 세션에서 실행해도 모델 라우팅과 스킬 검사는 이전과 같이 작동합니다.
 
 ## 4. preset과 역할
@@ -119,7 +119,7 @@ flowchart TB
 - `/team effort`와 `/team model`은 역할별 임시 조정을 `teams/<id>/overrides.json`(팀) 또는 `teams/main-overrides/<세션 ID>.json`(메인 모드)에 저장합니다. preset 파일은 바꾸지 않으므로 팀을 닫거나 메인 모드를 끄면 사라집니다. 메인 모드 파일은 14일 동안 바뀌지 않으면 지웁니다.
 - router는 요청마다 자기 범위의 파일을 읽습니다. 팀장과 구성원은 `PI_TEAM_ID`, 메인 모드에서 위임한 자식은 메인 세션이 설정한 `PI_TEAM_MAIN_KEY`로 범위를 정합니다. 그래서 이미 실행 중인 구성원도 다음 요청부터 바뀐 값을 씁니다.
 - 모델 조정은 후보 맨 앞에 붙고, 같은 모델의 기존 후보는 빠집니다. effort 조정은 고른 후보의 수준을 대신합니다.
-- 팀장은 처음 시작할 때 첫 후보의 effort로 thinking 수준을 맞추고, 그 값을 세션 항목 `pi-team-lead-level`에 남깁니다(재개도 `startup`으로 시작하므로 덮어쓰지 않기 위해서입니다). 사용자가 `shift+tab`이나 `/team effort orchestrator`로 다른 수준을 고르면 router가 그 값을 따릅니다. 우선순위는 팀장 세션의 선택, 파일 조정, 후보의 수준 순입니다.
+- 팀장은 처음 시작할 때 첫 후보의 effort로 thinking 수준을 맞추고, 그 값을 모델과 함께 세션 항목 `pi-team-lead-model`(`{ model, level }`)에 남깁니다(재개도 `startup`으로 시작하므로 덮어쓰지 않기 위해서입니다). 사용자가 `shift+tab`이나 `/team effort orchestrator`로 다른 수준을 고르면 router가 그 값을 따릅니다. 우선순위는 팀장 세션의 선택, 파일 조정, 후보의 수준 순입니다.
 - `/team routes`는 대화형 화면에서 `routes-view.ts` overlay를 엽니다. 대상은 팀장 세션이면 자기 팀, 메인 세션이면 메인 모드 preset과 실행 중인 팀들입니다(`tab`으로 전환). 행마다 `routeRows()`가 계산한 NEXT(고른 후보와 효과 수준), FALLBACK(나머지 후보와 로그인·cooldown 상태), RUNNING(살아 있는 구성원의 실제 모델·수준)을 보여 줍니다. `←→`는 `levels` 순서로 한 단계씩 바꾸고, `m`은 overlay를 닫고 pi 선택창으로 로그인된 모델(역할 후보와 별칭)을 고른 뒤 같은 행으로 돌아옵니다. 명령과 TUI는 같은 `applyEffort`·`applyModel`을 씁니다.
 - 구성원 기록(`lead.json`, `members/*.json`)에 실제 실행된 수준(`level`)을 남겨, 패널과 board의 모델 칸에 `opus-5-5·high`처럼 표시합니다. 패널의 모델 칸은 17칸입니다.
 
@@ -156,18 +156,20 @@ flowchart TB
    - **Herdr 밖:** `git worktree add -b pi-team/<team> <repoParent>/worktrees/<repo>/team-<team> <ref>`
 4. `team.json`을 기록합니다.
 5. 팀장을 실행합니다.
-   - Herdr: `herdr pane run <pane> env PI_TEAM_ID=<team> PI_TEAM_ROLE=lead PI_CACHE_RETENTION=long pi --model team/<preset>.orchestrator --append-system-prompt <teamdir>/lead-prompt.md --no-skills --skill <dir>... "<목표>"`
-   - 사용량 관리: 1시간 캐시(가상 모델은 pi의 유휴 캐시 데우기 대상이 아님), 팀장 스킬 제한(`leadSkills` 또는 orchestrator `skills`), 문맥 절약 지시와 구성원 재개, 40만 토큰을 넘으면 자동 압축(`PI_TEAM_LEAD_COMPACT_TOKENS`, 2026-11-27 실측으로 20만에서 올림), 직접 작업 경고(`PI_TEAM_LEAD_DIRECT_WARN`). 근거는 craft-light 팀 분석(팀장 비용 69%, 캐시 재작성이 팀 비용의 45%)과 2026-11-26 advanced 팀 분석(팀장의 직접 bash가 팀장 비용의 78%, 압축이 45만 토큰에서야 일어남)이다.
+   - Herdr: `herdr pane run <pane> env PI_TEAM_ID=<team> PI_TEAM_ROLE=lead PI_CACHE_RETENTION=<캐시 보존 설정, 기본 long> PI_SUBAGENT_CACHE_RETENTION=<구성원 보존 설정> pi --append-system-prompt <teamdir>/lead-prompt.md <스킬·확장 인자> -- "<목표>"`
+   - 이 명령에는 `--model`이 없습니다. 팀장 확장이 첫 `session_start`에서 orchestrator 후보 가운데 로그인되어 있고 cooldown 중이 아닌 첫 모델을 `pi.setModel`로 고르고, 선택한 모델과 수준을 세션 항목에 남깁니다.
+   - 사용량 관리: 1시간 캐시(캐시 보존 기본값 `long`), 팀장 스킬 제한(`leadSkills` 또는 orchestrator `skills`), 문맥 절약 지시와 구성원 재개, 40만 토큰을 넘으면 자동 압축(`PI_TEAM_LEAD_COMPACT_TOKENS`, 2026-11-27 실측으로 20만에서 올림), 직접 작업 경고(`PI_TEAM_LEAD_DIRECT_WARN`). 근거는 craft-light 팀 분석(팀장 비용 69%, 캐시 재작성이 팀 비용의 45%)과 2026-11-26 advanced 팀 분석(팀장의 직접 bash가 팀장 비용의 78%, 압축이 45만 토큰에서야 일어남)이다.
    - **팀장 프롬프트(`lifecycle.ts` `leadPrompt`, `refreshLeadPrompt`):** 팀을 만들 때 쓰고, 팀장 확장이 로드될 때마다 지금 코드로 다시 씁니다. pi의 resource loader는 확장을 불러온 뒤 `--append-system-prompt` 파일을 읽으므로(`resource-loader.js` `reload()`), 다시 쓴 내용이 그 실행에 바로 적용됩니다. `before_agent_start` 주입은 예전 파일 내용과 겹치므로 쓰지 않습니다.
    - **팀장 압축(`compact.ts`):** `ctx.compact()`는 먼저 실행 중인 run을 abort하고, pi 자체 임계 압축은 라우팅된 실제 모델의 `contextWindow - reserveTokens`로 판단합니다. 가상 모델 라우터가 돌려준 모델은 레지스트리의 실제 모델로 바뀌므로(`model-runtime.js` `resolveModel`) 창 크기를 줄여 보고하는 방법은 통하지 않고, 설정 파일의 모델별 override는 확장에서 주입할 수 없습니다. 그래서 도구 결과가 있어 다음 요청이 이어지는 `turn_end`에서 임계값을 넘으면, pi의 `prepareCompaction`(공개되지 않아 `getPackageDir()`의 dist에서 불러옴)과 공개 `compact()`로 요약을 만들고 `compaction` 항목 초안을 돌려줍니다. 요약 요청은 `ctx.modelRegistry.streamSimple`로 보냅니다. run이 끝난 뒤(`agent_settled`)에는 예전처럼 `ctx.compact()`를 씁니다. 구성원(`child.ts` `memberCompaction`)은 같은 방식으로 실행 모델 컨텍스트 창의 20%(`PI_TEAM_MEMBER_COMPACT_RATIO`, 1M 모델에서 팀장의 20만과 같음)에서 압축하고, run이 끝나면 종료하므로 settled 압축은 하지 않습니다. 요약이 실패·중단·시간 초과(`PI_TEAM_COMPACT_TIMEOUT_MS`, 기본 3분, 신호를 무시해도 기다림을 끝냄)하면 항목 없이 돌아가 run이 전체 문맥으로 계속되고, 두 번 연속 실패하면 그 세션의 턴 사이 압축을 끕니다. 초안의 `firstKeptEntryId`가 브랜치에 있는지도 확인합니다.
    - **직접 작업 경고(`index.ts` `watchDirectWork`, `stats.ts` `directWork`):** 팀장의 작업 도구 호출을 10분 단위로 세고, `PI_TEAM_LEAD_DIRECT_WARN`에 지정된 횟수(기본 10회)에 이르면 steer 메시지를 보냅니다(30분에 한 번). 회고에서 따로 집계하는 조회 호출도 이 경고에는 포함합니다. 실행 기록의 `tools`에 도구별 호출 수를 남기고, 회고 Signals는 팀장의 직접 작업이 20번 이상이면 알립니다.
    - 밖: 같은 명령을 화면에 안내합니다.
 6. **정리:** `/team close <team>`은 다음 조건이 모두 충족될 때 진행합니다.
-   - 팀장 프로세스가 종료되었거나 사용자가 확인함
+   - 팀장 프로세스가 종료되었거나 사용자가 확인함(`--confirm-lead`). 팀장 기록이 아직 없는 시작 직후 10초도 같게 봅니다.
    - 살아 있는 팀원이 없음
-   - branch가 base에 병합되었거나 사용자가 확인함
+   - branch가 base에 병합되었거나 사용자가 확인함(`--confirm-unmerged`는 branch를 남기고 worktree만 지웁니다. `--keep-worktree`는 둘 다 남깁니다.)
+   - worktree에 커밋하지 않은 변경이 없음. `artifacts/`는 변경으로 세지 않고 팀 archive로 옮깁니다. `--keep-worktree`일 때는 변경이 있어도 진행하고 그대로 둡니다.
 
-   진행 순서는 `summary.md`와 ledger를 `teams/archive/<team>/`로 옮긴 뒤, Herdr이면 `herdr worktree remove --workspace <id>`, 아니면 `git worktree remove`를 실행합니다. 병합되지 않은 branch는 지우지 않습니다.
+   진행 순서는 다음과 같습니다. 먼저 Git으로 병합 여부와 변경을 점검합니다(잠금 없이). 이어서 팀 잠금을 잡고 살아 있는 세션이 없는지 다시 확인한 뒤, `artifacts/`를 팀 폴더로 옮기고 회고 초안을 쓰고 팀 폴더를 `teams/archive/<team>/`로 옮깁니다. 이 구역이 잠금 아래의 전부입니다. 그다음 Herdr이면 `herdr worktree remove --workspace <id>`(workspace가 이미 없으면 `git worktree remove`), 아니면 `git worktree remove`를 실행합니다. 제거가 실패하면 팀 폴더를 되돌리고 오류를 알립니다. 병합된 branch는 `git branch -d`로 지우고, 병합되지 않은 branch는 지우지 않습니다. 전달되지 않은 우편은 `undelivered`로 기록하고, 이 팀 때문에 열린 Herdr 기본 workspace가 비어 있으면 닫습니다.
 
 ## 6. 메시징
 
@@ -215,7 +217,7 @@ flowchart TB
   2. **Team 화면:** 목표와 각 구성원의 역할, member key, 실제 모델(fallback이면 `(fallback)`), 상태, 현재 도구와 경로, 메시지 S/R, 토큰. 아래에 최근 메시지 5개를 보여 줍니다.
   3. **Messages 화면:** ledger를 스레드 단위로 보여 줍니다(`replyTo`로 묶음).
   4. **Summary 화면:** `summary.md`를 보여 줍니다.
-   - 메인 팀에는 같은 카드와 구성원 표를 씁니다. 제목은 `main · <현재 브랜치>`이며 표시할 브랜치가 없으면 폴더 이름을 씁니다. 자기 팀에는 `this session`이 붙습니다. 자기 메인 팀의 Messages 화면은 세션 항목에서 위임 내용과 보고를 읽고 그 아래에 우편 스레드를 표시합니다. 다른 메인 팀에는 우편 스레드만 표시합니다. 메시지에서 메인 팀장의 주소는 `main`으로 표시하며 여러 메인 팀을 구별해야 하면 짧은 팀 ID를 붙입니다. 메인 팀에는 요약이 없습니다. `s`로 다른 메인 팀의 팀장에게 보낼 수 있지만 자기 메인 팀에서는 답장 입력을 열지 않습니다.
+   - 메인 팀에는 같은 카드와 구성원 표를 씁니다. 제목은 `main team · <세션 이름>`이며 세션 이름에는 Herdr pane 별칭을 쓰고, 별칭이 없거나 Herdr 밖이면 작업 폴더 이름을 씁니다. 브랜치는 제목 아래 줄에 따로 표시합니다. 자기 팀에는 `this session`이 붙습니다. 자기 메인 팀의 Messages 화면은 세션 항목에서 위임 내용과 보고를 읽고 그 아래에 우편 스레드를 표시합니다. 다른 메인 팀에는 우편 스레드만 표시합니다. 메시지에서 메인 팀장의 주소는 `main`으로 표시하며 여러 메인 팀을 구별해야 하면 짧은 팀 ID를 붙입니다. 메인 팀에는 요약이 없습니다. `s`로 다른 메인 팀의 팀장에게 보낼 수 있지만 자기 메인 팀에서는 답장 입력을 열지 않습니다.
 - **키:** `↑↓`/`Enter`로 이동, `Tab`으로 화면 전환, `s`로 답장 쓰기, `Esc`로 닫기.
 - **답장:** `s`를 누르면 보드 아래쪽에 입력란(pi-tui `Editor`, 포커스를 넘겨 IME 커서를 맞춤)이 열리고, 위쪽 화면은 그대로 남아 `PgUp`/`PgDn`으로 스크롤됩니다. 사용자가 결정할 사항을 보면서 답하기 위한 것입니다. `Enter`로 보내고 보드는 열린 채 결과를 한 줄로 알리며, `Esc`는 입력을 취소합니다. 팀장 세션에서 자기 팀에 쓴 답장은 사용자 메시지로 넣고(`sendUserMessage`, 실행 중이면 steer), 그 밖의 경우는 우편함으로 `lead@<team>`에 보냅니다.
 - **팀 패널**(`/team panel [on|off|reset]`, `ctrl+shift+t`·`alt+t`, 메인과 팀장 모드):
