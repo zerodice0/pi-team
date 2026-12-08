@@ -23,6 +23,7 @@ const { setMainDisplaySession, teamDir, writeJson } = await import('./registry.t
 const { status, widget } = await import('./board.ts');
 const { teamPanel } = await import('./panel.ts');
 const { memberEntries, memberLines } = await import('./member-widget.ts');
+import type { MemberEntry } from './member-widget.ts';
 const { processIdentity } = await import('./main-team.ts');
 
 function checkout(name: string) {
@@ -91,7 +92,7 @@ test('a main team with no live member draws only the summary line', t => {
   assert.match(s.lines()[0], /^teams: /);
 });
 
-test('one live member is a single board row: counts, key, label, step and age', t => {
+test('one live member is a single board row: counts, key, label, tool and age', t => {
   const cwd = checkout('one');
   const main = fixture('m-one', cwd, 'owner-one');
   setMainDisplaySession(main.session);
@@ -102,35 +103,50 @@ test('one live member is a single board row: counts, key, label, step and age', 
   const lines = s.lines();
   assert.equal(lines.length, 2);
   assert.match(lines[0], /^teams: /);
-  assert.match(plain(lines[1]), /^1 working │ \S scout Read docs · bash sleep 30 1[2-9]s$/);
+  // The step is the tool name and its age; its arguments stay out of the board.
+  assert.match(plain(lines[1]), /^1 working │ \S scout Read docs · bash 1[2-9]s$/);
 });
 
-test('five live members fill two aligned rows, and a ninth cell turns into +N more', t => {
+test('five live members fill two aligned rows with one symbol per state, and overflow ends in +N', t => {
   const cwd = checkout('five');
   const main = fixture('m-five', cwd, 'owner-five');
   setMainDisplaySession(main.session);
   const s = session(cwd, 'owner-five');
   t.after(() => { setMainDisplaySession(undefined); s.stop(); });
-  for (const [i, key] of ['scout-1', 'scout-2', 'scout-3', 'scout-4'].entries()) member(main, key, { startedAt: 1000 + i, task: `task ${i}` });
-  member(main, 'scout-5', { startedAt: 2000, state: 'waiting' });
+  for (const [i, key] of ['scout-1', 'scout-2', 'scout-3'].entries()) member(main, key, { startedAt: 1000 + i, task: `task ${i}` });
+  member(main, 'scout-5', { startedAt: 2000, state: 'idle' });
+  member(main, 'scout-4', { startedAt: 2001, state: 'waiting' });
   s.refresh();
   const rows = clean(s);
   assert.equal(rows.length, 2);
-  assert.match(plain(rows[0]), /^4▶ 1◆ │ /);
+  assert.match(plain(rows[0]), /^3\S 1◆ 1○ │ /);
   assert.match(plain(rows[0]), /scout-1 task 0 · thinking/);
-  // At work first: the waiting member comes last.
-  assert.match(plain(rows[1]), /◆ scout-5/);
+  // At work first, then waiting, then idle; every working cell and the counts share one spinner frame.
+  assert.match(plain(rows[1]), /◆ scout-4 · waiting.*│ ○ scout-5 · idle/);
   assert.deepEqual(borders(rows[1]), borders(rows[0]).slice(0, borders(rows[1]).length));
-  for (const key of ['scout-6', 'scout-7', 'scout-8', 'scout-9']) member(main, key, { startedAt: 3000, task: 'more' });
+  assert.equal(new Set(plain(rows.join('')).match(/[\u2800-\u28ff]/g)).size, 1);
+  for (const key of ['scout-6', 'scout-7', 'scout-8', 'scout-9']) member(main, key, { startedAt: 3000, task: 'extra' });
   pendingRun(main, 'r-abc-0123ab', 'reviewer', 'Check it');
   s.refresh();
   const full = clean(s);
   assert.equal(full.length, 2);
-  assert.match(plain(full[0]), /^9▶ 1◆ │ /);
-  assert.match(plain(full.join('\n')), /\+\d+ more$/);
+  assert.match(plain(full[0]), /^8\S 1◆ 1○ │ /);
+  assert.match(plain(full.join('\n')), /\+\d+$/);
+  assert.ok(!plain(full.join('\n')).includes('more'));
 });
 
-test('a short terminal gets one row, and the shown count changes with it', t => {
+test('a run with no member row yet is at work, and its key does not invent a number', t => {
+  const cwd = checkout('pending');
+  const main = fixture('m-pending', cwd, 'owner-pending');
+  setMainDisplaySession(main.session);
+  const s = session(cwd, 'owner-pending');
+  t.after(() => { setMainDisplaySession(undefined); s.stop(); });
+  pendingRun(main, 'r-abc-0123ab', 'reviewer', 'Check it');
+  s.refresh();
+  assert.match(plain(clean(s)[0]), /^1 working │ \S reviewer-\? Check it · starting$/);
+});
+
+test('a short terminal gets one row, and overflow ends in +N', t => {
   const cwd = checkout('short');
   const main = fixture('m-short', cwd, 'owner-short');
   setMainDisplaySession(main.session);
@@ -142,20 +158,21 @@ test('a short terminal gets one row, and the shown count changes with it', t => 
   s.state.rows = 24;
   const rows = clean(s);
   assert.equal(rows.length, 1);
-  assert.match(plain(rows[0]), /\+\d+ more$/);
+  assert.match(plain(rows[0]), /\+\d+$/);
   assert.ok(visibleWidth(rows[0]) <= 119);
 });
 
-test('counts split working from waiting, and starting runs count as working', () => {
-  const entry = (state: string) => ({ key: state, state, activity: state });
-  const head = (...states: string[]) => plain(memberLines(states.map(entry), 200)[0]).split(' │ ')[0].trim();
-  assert.equal(head('working', 'waiting', 'idle'), '1 working · 2 waiting');
-  assert.equal(head('waiting', 'idle'), '2 waiting');
-  assert.equal(head('working', 'starting'), '2 working');
-  assert.equal(plain(memberLines([entry('working'), entry('waiting')], 50)[0]).split(' │ ')[0].trim(), '1▶ 1◆');
+test('counts split working, waiting and idle with the cells’ own symbols; starting runs count as working', () => {
+  const entry = (state: string) => ({ key: state, state, step: state });
+  const head = (width: number, ...states: string[]) => plain(memberLines(states.map(entry), width)[0]).split(' │ ')[0].trim();
+  assert.equal(head(200, 'working', 'waiting', 'idle'), '1 working · 1 waiting · 1 idle');
+  assert.equal(head(200, 'waiting', 'idle'), '1 waiting · 1 idle');
+  assert.equal(head(200, 'idle', 'idle'), '2 idle');
+  assert.equal(head(200, 'working', 'starting'), '2 working');
+  assert.match(head(50, 'working', 'waiting', 'idle'), /^1[\u2800-\u28ff] 1◆ 1○$/);
 });
 
-test('a member whose test progress is on screen shows its clock once', t => {
+test('a member running tests shows the runner and one clock', t => {
   const cwd = checkout('progress');
   const main = fixture('m-progress', cwd, 'owner-progress');
   setMainDisplaySession(main.session);
@@ -166,11 +183,9 @@ test('a member whose test progress is on screen shows its clock once', t => {
     progress: { runner: 'pytest', done: 3, failed: 0, total: 10, startedAt: now - 34_000, updatedAt: now } });
   s.refresh();
   const row = plain(clean(s)[0]);
-  assert.match(row, /pytest 3\/10 \(30%\)/);
-  assert.doesNotMatch(row, /\d+s\s*$/);
-  // Its own clock stands in for the step age, as in the panel.
-  assert.equal(memberEntries(status(main))[0].seconds, undefined);
-  assert.match(memberEntries(status(main))[0].activity, /0:3\d$/);
+  assert.match(row, /pytest 3\ds$/);
+  assert.doesNotMatch(row, /\d:\d\d|%|failed/);
+  assert.equal(memberEntries(status(main))[0].step, 'pytest');
 });
 
 test('the board goes away while the team panel is on screen and comes back after', t => {
@@ -237,14 +252,17 @@ test('another team in the same checkout keeps the one-line summary', t => {
 test('every width, height and member count keeps the board inside its box with aligned cells', () => {
   const labels = ['한글로 된 아주 긴 작업 라벨입니다 🚀 계속 이어지는 설명', 'Read the docs', 'curl -H "Authorization: Bearer abc123" https://example.com', undefined];
   const states = ['working', 'waiting', 'working', 'idle', 'working'];
-  const make = (count: number) => Array.from({ length: count }, (_, i) => ({
+  const make = (count: number): MemberEntry[] => Array.from({ length: count }, (_, i) => ({
     key: i === 2 ? 'long-member-name-cannot-fit' : `scout-${i + 1}`, state: states[i % states.length],
-    task: labels[i % labels.length], activity: i % 2 ? 'waiting for mail' : 'bash npm run build', seconds: i % 2 ? undefined : 75 + i,
+    task: labels[i % labels.length], step: states[i % states.length] === 'working' ? 'bash' : states[i % states.length],
+    seconds: states[i % states.length] === 'working' ? 75 + i : undefined,
   }));
+  const cells = (lines: string[]) => lines.join('').split('│').length - 1;
   for (const width of [120, 80, 50, 40]) for (const rows of [24, 50]) for (const count of [0, 1, 2, 5, 9]) {
     const entries = make(count);
     const lines = memberLines(entries, width, rows);
     const label = `${width}x${rows} n=${count}`;
+    const text = lines.map(plain).join('\n');
     assert.ok(lines.length <= (rows < 30 ? 1 : 2), `${label}: ${lines.length} lines`);
     assert.equal(lines.length === 0, count === 0, label);
     for (const line of lines) assert.ok(visibleWidth(line) <= width, `${label}: ${plain(line)}`);
@@ -254,12 +272,16 @@ test('every width, height and member count keeps the board inside its box with a
       assert.ok(second.length >= 1, label);
       assert.deepEqual(second, first.slice(0, second.length), `${label}\n${plain(lines[0])}\n${plain(lines[1])}`);
     }
-    // Members that do not fit are counted in the last cell.
-    const text = lines.map(plain).join('\n');
-    const shownKeys = entries.filter(e => text.includes(e.key.slice(0, 6))).length;
-    if (count > shownKeys) assert.match(text, /\+\d+ more/, label);
-    // The head says how many are at work; working members come before waiting ones.
-    if (count) assert.match(plain(lines[0]), /^\d+ working|^\d+ waiting|^\d+▶|^\d+◆/, label);
+    // Overflow is a short +N at the end of the last cell, never a row of its own; no clipped label keeps a space before its ellipsis.
+    assert.ok(!text.includes('more'), label);
+    assert.ok(!/ …/.test(text), label);
+    const capacity = cells(lines);
+    if (count > capacity) assert.match(text, new RegExp(`\\+${count - capacity}$`), label);
+    else assert.doesNotMatch(text, /\+\d+$/, label);
+    // A narrow terminal still shows several members, and each state keeps its own symbol.
+    if (width === 50 && rows === 50) assert.ok(capacity >= Math.min(count, 4), `${label}: only ${capacity} cells\n${text}`);
+    assert.ok(new Set(text.match(/[\u2800-\u28ff]/g)).size <= 1, label);
+    assert.ok(!/…\s*$/m.test(text.split('\n')[0].split('│')[0]), label);
   }
   const text = memberLines(make(3), 120, 50).map(plain).join('\n');
   assert.ok(!text.includes('abc123'));
