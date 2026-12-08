@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { after, test } from 'node:test';
-import { LazyMcp } from './mcp/client.ts';
+import { LazyMcp, trackedGroupCount } from './mcp/client.ts';
 
 assertTempRegistry(join(process.env.PI_CODING_AGENT_DIR ?? '', 'teams'), process.env.PI_CODING_AGENT_DIR ?? '');
 const temp = mkdtempSync(join(tmpdir(), 'pi-team-mcp-'));
@@ -110,4 +110,60 @@ test('a stubborn server is also killed when the process exits without close', as
   pids.push(pid);
   for (let i = 0; i < 50 && alive(pid); i++) await sleep(20);
   assert.equal(alive(pid), false);
+});
+
+// A server whose leader ends by itself while a process it started keeps running in the same group.
+const leaving = join(temp, 'leaving.mjs');
+writeFileSync(leaving, `
+import { spawn } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+appendFileSync(process.argv[2], process.pid + '\\n');
+const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ' + (process.argv[3] ?? 1500) + ')'], { stdio: 'ignore' });
+appendFileSync(process.argv[2], child.pid + '\\n');
+const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line);
+  if (m.id === undefined) return;
+  if (m.method === 'initialize') reply(m.id, { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '1' } });
+  else if (m.method === 'tools/list') { reply(m.id, { tools: [{ name: 'echo' }] }); setTimeout(() => process.exit(0), 50); }
+  else reply(m.id, { content: [{ type: 'text', text: 'pid ' + process.pid }] });
+});
+`);
+
+test('a server group is dropped from the exit hook once its leftovers have ended on their own', async () => {
+  const log = join(temp, 'leaving.log');
+  const before = trackedGroupCount();
+  const mcp = new LazyMcp({ name: `fake-leaving-${Math.random().toString(36).slice(2)}`, startTimeoutMs: 10_000, callTimeoutMs: 10_000,
+    command: () => ({ command: process.execPath, args: [leaving, log] }) });
+  try {
+    await mcp.ensure();
+    await sleep(300);
+    const [leader, child] = pidsIn(log);
+    pids.push(leader, child);
+    assert.equal(alive(leader), false, 'the leader ended by itself');
+    assert.equal(trackedGroupCount(), before + 1, 'its leftover process keeps the group tracked');
+    for (let i = 0; i < 60 && trackedGroupCount() > before; i++) await sleep(100);
+    assert.equal(alive(child), false);
+    assert.equal(trackedGroupCount(), before, 'an empty group is no longer signalled');
+  } finally { mcp.close(); }
+});
+
+test('starting a server again ends what the previous server that exited by itself left behind', async () => {
+  const log = join(temp, 'leaving2.log');
+  const mcp = new LazyMcp({ name: `fake-leaving-${Math.random().toString(36).slice(2)}`, startTimeoutMs: 10_000, callTimeoutMs: 10_000,
+    command: () => ({ command: process.execPath, args: [leaving, log, '30000'] }) });
+  try {
+    await mcp.ensure();
+    await sleep(300);
+    const [, firstChild] = pidsIn(log);
+    pids.push(firstChild);
+    assert.equal(alive(firstChild), true);
+    await mcp.ensure();
+    const all = pidsIn(log);
+    pids.push(...all);
+    assert.equal(all.length, 4, 'a second server started');
+    for (let i = 0; i < 40 && alive(firstChild); i++) await sleep(100);
+    assert.equal(alive(firstChild), false, 'the first server\'s leftover was ended');
+  } finally { mcp.close(); }
 });

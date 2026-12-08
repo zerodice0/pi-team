@@ -23,6 +23,9 @@ type Pending = { resolve: (value: any) => void; reject: (error: Error) => void }
 // exit hook ends whatever is left.
 const groups = new Set<Connection>();
 let exitHook = false;
+/** How many server process groups the exit hook would still signal. Exists for tests. */
+export const trackedGroupCount = () => groups.size;
+const groupWatchMs = 1000;
 const killGroups = () => { for (const connection of groups) connection.killGroup('SIGKILL'); };
 
 class Connection {
@@ -61,10 +64,16 @@ class Connection {
     this.proc.on('exit', code => {
       // The server may have left processes of its own behind; they stay on the exit hook's list until the
       // group is gone or stop() has ended it.
-      if (!this.groupAlive()) { this.groupGone = true; groups.delete(this); }
+      if (!this.groupAlive()) this.release();
+      else {
+        // Once the last process of the group is gone its ID can be given to an unrelated process, which the exit
+        // hook and the delayed SIGKILL must not touch. Watch for that moment instead of waiting for stop().
+        const watch = setInterval(() => { if (this.groupGone || !this.groupAlive()) { this.release(); clearInterval(watch); } }, groupWatchMs);
+        watch.unref();
+      }
       fail(new Error(`${name} MCP server stopped (exit ${code}). ${this.stderr.trim().split('\n').slice(-5).join(' ')}`));
     });
-    this.proc.on('error', error => { this.groupGone = true; groups.delete(this); fail(new Error(`${name} MCP server could not start: ${error.message}`)); });
+    this.proc.on('error', error => { this.release(); fail(new Error(`${name} MCP server could not start: ${error.message}`)); });
   }
   private receive(line: string) {
     let message: { id?: number; method?: string; result?: unknown; error?: { message: string } };
@@ -105,8 +114,12 @@ class Connection {
     if (!this.proc.pid) return false;
     try { process.kill(-this.proc.pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
   }
+  /** The group is empty: forget it, so its ID is never signalled again. */
+  private release() { this.groupGone = true; groups.delete(this); }
   killGroup(signal: NodeJS.Signals) {
     if (!this.proc.pid || this.groupGone) return;
+    // Re-check right before signalling a group whose leader is gone: it may have emptied since the last look.
+    if (this.exited && !this.groupAlive()) { this.release(); return; }
     try { process.kill(-this.proc.pid, signal); } catch { /* already gone */ }
     if (signal === 'SIGKILL') groups.delete(this);
   }
@@ -156,6 +169,8 @@ export class LazyMcp {
     // the next one, so the two never share ports or files, and never write to the finished stream.
     while (!(this.connection?.usable)) {
       if (this.connection && !this.connection.exited) { await this.connection.closed; continue; }
+      // The leader of the previous server ended on its own. End what it left behind before starting again.
+      this.connection?.stop();
       this.starting ??= this.start().finally(() => { this.starting = undefined; });
       this.connection = await this.starting;
     }
