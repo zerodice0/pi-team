@@ -213,6 +213,9 @@ flowchart TB
   - `$team_now`: 지금 하는 일(예: `task-1 bash · reviewer-1 waiting for mail · 1 done`, 끝나면 `✓ done · +4 −0`)
   - 토큰은 pane 단위의 평면 맵이므로 pi-team 고유 이름만 쓰고, HAM의 `display_agent`·테두리·토큰은 건드리지 않습니다. 사이드바에 표시하려면 Herdr 설정의 `[ui.sidebar.agents] rows`에 `$team`·`$team_now`, `[ui.sidebar.spaces] rows`에 `$team_now` 줄을 추가합니다. 토큰이 없는 행은 줄이 사라집니다.
 - **widget**(팀이 있을 때만 한 줄, 제목은 24칸까지): `teams: 🎨 시안 정리 ▶ 4/5 ✉3 · 🐙 폴더블 검증 ✓ done (+120 -14)`
+  - **구성원 줄**(`member-widget.ts`): 이 세션 자신의 팀(메인 모드 팀 또는 팀장 세션의 worktree 팀)에 살아 있는 구성원이 있으면 위 요약 아래에 머리줄 `members: 3 working`과 구성원마다 한 줄을 그립니다. 줄은 `⠋ scout · 작업 라벨 · bash npm test 12s`처럼 member key, 라벨, 현재 단계, 그 단계의 경과 시간입니다. 대상·정렬·단계 계산은 패널과 같은 데이터(`status()`의 `rows`, `pending`)와 `activity()`, `stepSeconds()`를 씁니다. 라벨은 비밀 값을 가립니다.
+  - 구성원 줄은 3줄까지 그리고, 넘으면 `+N more` 한 줄로 줄입니다. 터미널이 좁으면 라벨을 먼저 줄이고 단계와 시간은 남기며, 줄 전체는 `truncateToWidth`로 자릅니다.
+  - 팀 패널이 화면에 그려지는 동안(켜져 있고 터미널이 패널을 숨길 만큼 작지 않을 때, `teamPanel().shown()`)에는 구성원 줄을 그리지 않고 요약만 남깁니다. 살아 있는 구성원이 없으면 추가 줄이 없습니다. 새 타이머는 없습니다. 구성원이 살아 있는 동안 도는 기존 2초 갱신이 구성원 줄도 갱신합니다. 다른 팀은 `teams:` 요약 줄만 그립니다.
 - **표시 범위(사용자 결정 2026-11-30):** 현재 저장소의 worktree 팀과 이 세션의 팀을 함께 표시합니다. 다른 세션의 메인 팀은 같은 Git 저장소에서 실행 중인 구성원이 있을 때만 표시합니다. 다른 메인 팀은 「다른 저장소」 개수에도 넣지 않습니다. Git 밖에서도 이 세션의 메인 팀은 표시합니다.
 - **`/team board` overlay**(모든 모드에서 사용할 수 있으며, 열려 있는 동안 약 2초마다 갱신합니다):
   1. **Teams 화면:** 이름, preset, 상태(lead heartbeat로 판정, 10초 동안 없으면 `stale`), 목표, 저장소, worktree 경로, branch, 위치(Herdr workspace 또는 `external`), diff stat, 멤버 수, 메시지 수.

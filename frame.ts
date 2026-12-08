@@ -134,6 +134,8 @@ function cardListLine(prefix: string, entries: string[], width: number): Line | 
 }
 const tools: Record<string, string> = { team_wait: 'waiting for mail', team_send: 'sending mail', team_inbox: 'reading mail', team_peers: 'checking team', member_run: 'delegating', member_resume: 'delegating', member_wait: 'waiting for members', team_report: 'reporting' };
 const idleWords: Record<string, string> = { working: 'thinking', waiting: 'waiting for mail', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped', starting: 'starting', stale: 'offline' };
+/** A step's age as `1h 2m 3s`, leaving out the units that are still zero. */
+export const elapsedText = (seconds: number) => `${seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ` : ''}${seconds >= 60 ? `${Math.floor(seconds / 60) % 60}m ` : ''}${seconds % 60}s`;
 /** Token counts in a few columns: 950, 12.3k, 4.5M. */
 export function shortTokens(n: number) {
   return n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)}M`;

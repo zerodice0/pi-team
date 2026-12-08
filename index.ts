@@ -365,7 +365,7 @@ export default async function piTeam(pi: ExtensionAPI) {
   const presets = readPresets(configCwd, team?.id);
   const targets = team ? undefined : readTargets(configCwd, presets);
   let state: ParticipantRuntime | undefined;
-  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => state?.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx) });
+  const refresh = widget(pi, { team: team?.id, mainPreset: () => main?.preset(), test: () => state?.progress() ?? main?.progress(), onClick: ctx => panel.toggle(ctx), panelShown: (columns, rows) => panel.shown(columns, rows) });
   watchUpdates(pi, 'pi-team');
   const panel = teamPanel(pi, team?.id);
   const sender = () => main?.owner();

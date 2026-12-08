@@ -14,6 +14,7 @@ import { mainLeadLive } from './main-team.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { displayedTask, maskSecrets } from './step.ts';
 import { pendingDecisionLink } from './decision.ts';
+import { memberEntries, memberLines, type MemberEntry } from './member-widget.ts';
 
 // The board shows stable IDs for addressing; main teams show the preset with the checkout details.
 export const teamLabel = (t: Team) => `${teamIcon(t)} ${teamTitle(t)}`;
@@ -409,12 +410,15 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
     clearInterval(timer);
   });
 }
-// The line above the editor: progress and the teams in view. Clicking it (pi-tui passes
-// mouse events only in fullscreen mode) runs onClick, which toggles the team panel.
-export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: () => string | undefined; test?: () => TestProgress | undefined; onClick?: (ctx: ExtensionContext) => void } = {}) {
+// The lines above the editor: progress and the teams in view, then (unless the team panel shows
+// them) what this session's own live members are doing. Clicking them (pi-tui passes mouse events
+// only in fullscreen mode) runs onClick, which toggles the team panel.
+export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: () => string | undefined; test?: () => TestProgress | undefined; onClick?: (ctx: ExtensionContext) => void;
+  panelShown?: (columns: number, rows: number) => boolean } = {}) {
   let ctx: ExtensionContext | undefined;
   let timer: NodeJS.Timeout | undefined;
   let before = '';
+  let memberRows: MemberEntry[] = [];
   let rerender: (() => void) | undefined;
   const refresh = () => {
     if (!ctx?.hasUI) return;
@@ -448,12 +452,20 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       [ownTest && `test: ${formatProgress(ownTest)}`, ...teamTests, teamText && `teams: ${teamText}`].filter(Boolean).join(' · '),
       ownDecision && `? needs you: ${ownDecision.url}`,
     ].filter(Boolean).join('\n');
-    if (next !== before) {
-      if (!next) { ctx.ui.setWidget('pi-team', undefined); rerender = undefined; }
+    const ownLive = active.filter(d => ownTeam(d.team, viewer)).flatMap(d => memberEntries(d));
+    const members = JSON.stringify(ownLive);
+    if (next !== before || members !== JSON.stringify(memberRows)) {
+      memberRows = ownLive;
+      if (!next) { ctx.ui.setWidget('pi-team', undefined); rerender = undefined; memberRows = []; }
       else if (!before || !rerender) ctx.ui.setWidget('pi-team', tui => {
         rerender = () => tui.requestRender();
         return {
-          render: (width: number) => before ? before.split('\n').map(line => truncateToWidth(line, Math.max(0, width - 1))) : [],
+          render: (width: number) => {
+            if (!before) return [];
+            const room = Math.max(0, width - 1);
+            const hidden = options.panelShown?.(tui.terminal.columns, tui.terminal.rows);
+            return [...before.split('\n').map(line => truncateToWidth(line, room)), ...(hidden ? [] : memberLines(memberRows, room))];
+          },
           invalidate() {},
           handleMouse(event: TuiMouseEvent) {
             if (event.type !== 'press' || event.button !== 'left' || !ctx || !options.onClick) return undefined;
@@ -477,6 +489,6 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
   };
   pi.on('session_start', (_e, c) => { ctx = c; safeRefresh(); });
   pi.on('agent_settled', safeRefresh);
-  pi.on('session_shutdown', () => { clearInterval(timer); timer = undefined; ctx = undefined; before = ''; rerender = undefined; });
+  pi.on('session_shutdown', () => { clearInterval(timer); timer = undefined; ctx = undefined; before = ''; memberRows = []; rerender = undefined; });
   return safeRefresh;
 }
