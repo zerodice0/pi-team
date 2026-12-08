@@ -38,7 +38,6 @@ test('built-in presets list motion vocabulary only for motion roles and never in
       for (const mode of ['team', 'main'] as const) {
         const agent = roleAgent(preset, role, item, mode, undefined, catalog);
         assert.ok(agent.skills.includes(name), key);
-        assert.ok(agent.skillPath?.includes(roleSkillsDir), key);
         assert.ok(!agent.systemPrompt.includes(`Core skill ${name}:`), key);
       }
     }

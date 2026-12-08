@@ -122,7 +122,8 @@ async def trial(label, cli):
                 def resumed(messages):
                     texts = [json.dumps(m['content']) for m in messages if m.get('role') == 'user']
                     return texts, any(t.count('Continue from the Next line under Resume') for t in texts)
-                # A heavily loaded host can start the turn late, so the no-resume case also waits generously.
+                # A heavily loaded host can start the turn late, so a resume gets a generous deadline. Without a resume the loop
+                # normally ends half a second after the notice; the short deadline only bounds a notice that never comes.
                 deadline = time.monotonic() + (10 if resume else 3)
                 notified = None
                 while True:

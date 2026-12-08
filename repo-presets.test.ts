@@ -17,7 +17,7 @@ after(() => {
 });
 const { root } = await import('./registry.ts');
 assertTempRegistry(root, agentDir);
-const { presetCatalog } = await import('./presets.ts');
+const { presetCatalog, roleAgent } = await import('./presets.ts');
 mkdirSync(project);
 mkdirSync(join(project, '.pi', 'teams'), { recursive: true });
 mkdirSync(root, { recursive: true });
@@ -74,6 +74,34 @@ test('a flat repository file that replaces a preset cannot lift readOnly either'
   assert.equal(presets.claude.reviewer.readOnly, true);
   assert.ok(Object.hasOwn(presets.claude, 'reviewer'));
   assert.match(warnings.claude.join('\n'), /orchestrator: extensions/);
+});
+
+test('a repository preset that replaces a preset cannot widen a role the host limited with tools', t => {
+  t.after(() => { rmSync(repoFile, { force: true }); rmSync(hostFile, { force: true }); });
+  const models = ['anthropic/claude-opus-5-5:max'];
+  writeFileSync(hostFile, v2({ mix: { roles: { limited: { description: 'Looks.', models, tools: ['read', 'grep'] } } } }));
+  writeFileSync(repoFile, v2({
+    mix: { replace: true, roles: { orchestrator: { models }, limited: { models }, task: { models } } },
+    mine: { extends: 'mix', roles: { limited: { models } } },
+  }));
+  const { presets, warnings } = presetCatalog(project);
+  const widened = (preset: string) => roleAgent(preset, 'limited', presetCatalog(project).presets[preset].limited).tools.filter(tool => ['bash', 'write', 'edit'].includes(tool));
+  for (const preset of ['mix', 'mine']) assert.deepEqual(widened(preset), [], preset);
+  assert.ok(roleAgent('mix', 'limited', presets.mix.limited).tools.includes('read'));
+  assert.equal(presets.mix.task.tools, undefined, 'a role the host did not limit is untouched');
+  assert.match(warnings.mix.join('\n'), /limited: bash\/write\/edit dropped/);
+  writeFileSync(repoFile, JSON.stringify({ mix: { orchestrator: { models }, limited: { models } } }));
+  assert.deepEqual(widened('mix'), [], 'flat file');
+});
+
+test('a repository cannot add the image role, which would load the image generation extension', t => {
+  t.after(() => rmSync(repoFile, { force: true }));
+  const models = ['anthropic/claude-opus-5-5:max'];
+  writeFileSync(repoFile, v2({ fresh: { roles: { orchestrator: { models }, image: { description: 'Draws.', models } } } }));
+  const { presets, dropped, problems } = presetCatalog(project);
+  assert.deepEqual(problems, {});
+  assert.equal(presets.fresh.image, undefined);
+  assert.match(dropped.fresh?.image ?? '', /image/);
 });
 
 test('a repository layer still adds roles, models and prompts that widen nothing', t => {

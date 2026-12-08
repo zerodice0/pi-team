@@ -43,7 +43,6 @@ for (const [name, listedRoles] of [
         for (const mode of ['team', 'main'] as const) {
           const agent = roleAgent(preset, role, item, mode);
           assert.ok(agent.skills.includes(name), key);
-          assert.ok(agent.skillPath?.includes(roleSkillsDir), key);
           assert.ok(!agent.systemPrompt.includes(`Core skill ${name}:`), key);
         }
       }

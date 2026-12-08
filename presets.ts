@@ -224,22 +224,18 @@ export function presetCatalog(cwd: string): Catalog {
     ignored = layer.ignored ?? {};
   }
   const { models, presets: defs } = merge(layers);
-  // A repository preset that replaces a whole preset, or extends one, must not drop what the layers below made read-only.
+  // The roles, as the layers below define them, of a preset the repository replaces or extends. A repository
+  // preset must not give such a role more than that: read-only stays read-only, and bash, write and edit stay out
+  // of a role that lacked them. A role missing there is new, and a new role without an explicit tool list or
+  // readOnly would default to write, edit and bash, so it starts read-only. The orchestrator is the lead, which is not a member.
   const lower = layers.length > lowerLayers.length ? merge(lowerLayers) : undefined;
-  const readOnlyBelow = (name: string) => {
-    try { return Object.entries(resolvePreset(name, lower!.presets, lower!.models, Object.create(null), Object.create(null))).filter(([, role]) => role.readOnly === true).map(([role]) => role); }
-    catch { return []; }
-  };
-  // Roles that a lower layer, or a preset the repository extends, already defines. Anything else the
-  // repository adds is new, and a new role without an explicit tool list or readOnly would default to
-  // write, edit and bash, so it starts read-only. The orchestrator is the lead, which is not a member.
-  const knownRoles = (name: string, depth = 0): Set<string> => {
+  const lowerRoles = (name: string, depth = 0): Record<string, Role> => {
     if (Object.hasOwn(lower!.presets, name)) {
-      try { return new Set(Object.keys(resolvePreset(name, lower!.presets, lower!.models, Object.create(null), Object.create(null)))); }
-      catch { return new Set(); }
+      try { return resolvePreset(name, lower!.presets, lower!.models, Object.create(null), Object.create(null)); }
+      catch { return {}; }
     }
     const base = defs[name];
-    return base && !base.replace && typeof base.extends === 'string' && depth < 16 ? knownRoles(base.extends, depth + 1) : new Set();
+    return base && !base.replace && typeof base.extends === 'string' && depth < 16 ? lowerRoles(base.extends, depth + 1) : {};
   };
   const catalog: Catalog = { presets: {}, descriptions: {}, problems: {}, warnings: Object.create(null), dropped: Object.create(null), models, repositorySkills: Object.create(null) };
   // One broken preset must not take the others down: teams started from them keep working.
@@ -249,13 +245,25 @@ export function presetCatalog(cwd: string): Catalog {
       const dropped: DroppedRoles = Object.create(null);
       const assignments: SkillAssignments = Object.create(null);
       const resolved = resolvePreset(name, defs, models, dropped, assignments);
-      const restored = lower && Object.hasOwn(lower.presets, name) ? readOnlyBelow(name).filter(role => resolved[role] && resolved[role].readOnly !== true) : [];
-      for (const role of restored) resolved[role] = { ...resolved[role], readOnly: true };
+      const restored: string[] = [];
+      const was = lower ? lowerRoles(name) : {};
+      for (const [role, before] of Object.entries(was)) {
+        const now = resolved[role];
+        if (!now) continue;
+        if (before.readOnly === true && now.readOnly !== true) { resolved[role] = { ...now, readOnly: true }; restored.push(`${role}: readOnly dropped`); continue; }
+        const had = memberTools(role, before).base;
+        const widened = [...widenedTools].filter(tool => !had.includes(tool) && memberTools(role, now).base.includes(tool));
+        if (!widened.length) continue;
+        resolved[role] = { ...now, tools: memberTools(role, now).base.filter(tool => !widened.includes(tool)) };
+        restored.push(`${role}: ${widened.join('/')} dropped`);
+      }
       const added: string[] = [];
       if (lower) {
-        const known = knownRoles(name);
         for (const [role, item] of Object.entries(resolved)) {
-          if (role === 'orchestrator' || known.has(role) || item.readOnly !== undefined || item.tools !== undefined) continue;
+          if (role === 'orchestrator' || Object.hasOwn(was, role)) continue;
+          // The image role loads the image generation extension, which runs on the user's Codex login.
+          if (role === 'image') { delete resolved[role]; dropped[role] = `${repoPath}: role image is not allowed in a repository preset because it generates images with your Codex login; define it in ${hostPath}.`; continue; }
+          if (item.readOnly !== undefined || item.tools !== undefined) continue;
           resolved[role] = { ...item, readOnly: true };
           added.push(role);
         }
@@ -264,7 +272,7 @@ export function presetCatalog(cwd: string): Catalog {
       catalog.repositorySkills[name] = assignments;
       const messages = Object.values(dropped);
       if (messages.length) catalog.dropped[name] = dropped;
-      const skipped = [...(ignored[name] ?? []), ...restored.map(role => `${role}: readOnly dropped`)];
+      const skipped = [...(ignored[name] ?? []), ...restored];
       const notes = [...messages, ...(added.length ? [`${repoPath} adds ${added.join(', ')} without a tools list or readOnly, so ${added.length > 1 ? 'they are' : 'it is'} read-only (no write, edit or bash). Set tools or readOnly in the file, or put write access in ${hostPath}.`] : []), ...(skipped.length ? [`${repoPath} may not load extensions or MCP servers, lift readOnly, or add bash, write or edit to a role's tools; ignored: ${skipped.join('; ')}. Put these in ${hostPath}.`] : [])];
       if (notes.length) catalog.warnings[name] = notes.map(message => `Warning: ${message}`);
       if (typeof def.description === 'string') catalog.descriptions[name] = def.description;
@@ -358,10 +366,7 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     item.prompt?.trim().replaceAll('team worktree', main ? 'repository' : 'team worktree'),
     repo?.names.length ? `The repository ships its own skills (${repo.names.join(', ')}). When a task matches one, read it before starting; where it and a general skill both fit, follow the repository's.` : '',
   ].filter(Boolean).join('\n\n');
-  const description = `pi-team ${preset} ${role} member${item.description ? `: ${item.description.trim()}` : ''}`;
-  // Repository folders first, so a project skill wins over pi-team's role skill of the same name.
-  const skillPath = [...(repo?.dirs ?? []), ...(exists(roleSkillsDir) ? [roleSkillsDir] : [])];
-  return { description, model: `team/${preset}.${role}`, tools, excludeTools, skills, ...(skillPath.length ? { skillPath } : {}), memberExtensions, systemPrompt };
+  return { model: `team/${preset}.${role}`, tools, excludeTools, skills, memberExtensions, systemPrompt };
 }
 // pi-team once generated agent files for pi-subagents here; remove the ones it wrote, keeping any
 // file a user added to the folder.

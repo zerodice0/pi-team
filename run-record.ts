@@ -189,8 +189,6 @@ export const recordAccess = (stat: RunStat, access: Access, turn: number, chars:
   }
   if (access.docs.length) stat.skills.docs = [...(stat.skills.docs ?? []), ...access.docs.map(d => ({ name: d.name, file: d.file, turn, kind: 'reference' as const, ...(d.partial ? { partial: true } : {}) }))];
 };
-// Work a lead should hand to members: built-in tools that read, search, run or edit. Team, subagent,
-// mailbox and lesson tools are coordination; reading a SKILL.md is how a skill is used.
 export const countTool = (stat: RunStat, tool: string, args: unknown, durationMs?: number) => {
   const kind = leadTool(tool) ? leadActivity(tool, args, durationMs) : undefined;
   if (kind === 'skill') return;
