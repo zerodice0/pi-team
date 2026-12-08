@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, constants, closeSync, createReadStream, fstatSync, openSync, realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createConnection, createServer as createControl } from 'node:net';
@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { assetTypes, escapeHtml, formLimit, labelsFor, parseSubmission } from './decision-page.ts';
-import { type BuiltInConfig, decisionLockPort, decisionNamespace, expireDecision, formName, mkdir, pageSlugs, pruneDecisions, publicDir, readOutcome, readPage, saveOutcome, serverBase } from './decision-store.ts';
+import { type BuiltInConfig, decisionLockPort, decisionNamespace, expireDecision, formName, mkdir, pageSlugs, pruneDecisions, publicDir, readData, readOutcome, readPage, saveOutcome, serverBase, writeData } from './decision-store.ts';
 
 const mediaName = /^media-[1-9]\d*\.[a-z0-9]+$/;
 const security = {
@@ -140,7 +140,12 @@ export function decisionServer(root: string, config: BuiltInConfig, idleMs = 30_
   return server;
 }
 
-const identity = (root: string, config: BuiltInConfig) => createHash('sha256').update(JSON.stringify([`${decisionNamespace}-v2`, root, config.bind, config.port])).digest('hex');
+// A random key in the owner-only data directory keeps another account that took the control port from echoing the identity.
+const controlKey = (root: string) => {
+  const path = join(root, 'control.key');
+  return readData<string>(path) ?? (writeData(path, randomBytes(16).toString('hex'), true), readData<string>(path)!);
+};
+const identity = (root: string, config: BuiltInConfig) => createHash('sha256').update(JSON.stringify([`${decisionNamespace}-v3`, root, config.bind, config.port, controlKey(root)])).digest('hex');
 const health = () => new Promise<string>(resolve => {
   const socket = createConnection({ host: '127.0.0.1', port: decisionLockPort });
   let value = '';
@@ -213,7 +218,8 @@ export async function ensureDecisionServer(root: string, config: BuiltInConfig) 
 export async function startDecisionDaemon(root: string, config: BuiltInConfig, inProcess = false) {
   let server: ReturnType<typeof decisionServer> | undefined;
   let ready = false;
-  const control = createControl(socket => { socket.on('error', () => {}); socket.end(ready && server?.listening ? identity(root, config) : ''); });
+  const expected = identity(root, config);
+  const control = createControl(socket => { socket.on('error', () => {}); socket.end(ready && server?.listening ? expected : ''); });
   const listen = (server: ReturnType<typeof createControl>, port: number, host: string) => new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen({ host, port, exclusive: true }, () => { server.removeListener('error', reject); resolve(); });
