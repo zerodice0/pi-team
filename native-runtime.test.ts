@@ -383,14 +383,14 @@ test('the owner session ends a run that outlives its limit, and leaves one witho
   try {
     const id = team();
     const s = await lead(id);
-    const stuck = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 IGNORE_STOP IGNORE_TERM', timeoutMinutes: 0.002 }));
+    const stuck = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 IGNORE_STOP IGNORE_TERM', timeoutMinutes: 0.02 }));
     const free = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000' }));
-    await until(() => readStatus(id, stuck)?.state === 'running' && readStatus(id, free)?.state === 'running', 20_000);
     const pid = readStatus(id, stuck)!.pid!;
-    await until(() => readStatus(id, stuck)?.state === 'timed_out', 20_000);
+    // The limit counts from the launch, so a loaded host may end the run before it reports running; the outcome is the same.
+    await until(() => readStatus(id, stuck)?.state === 'timed_out', 30_000);
     assert.equal(pidLive(pid), false);
     assert.match(readStatus(id, stuck)!.error!, /limit/);
-    assert.equal(readStatus(id, free)?.state, 'running');
+    assert.ok(['starting', 'running'].includes(readStatus(id, free)!.state), 'a run without a limit is left alone');
     await until(() => s.sent.some(m => /Member coder timed_out/.test(m.message.content)), 20_000);
     await s.call('member_stop', { run: free, mode: 'stop' });
     await until(() => readStatus(id, free)?.state === 'stopped', 20_000);

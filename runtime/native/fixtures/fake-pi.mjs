@@ -8,7 +8,11 @@ const dir = process.env.PI_TEAM_RUN_DIR;
 // Like the member extension: the launcher's record of this pid's start time stands in when `ps` fails.
 let launched; try { launched = JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8')); } catch { /* none yet */ }
 const identity = processIdentity(process.pid) ?? (launched?.pid === process.pid ? launched.identity : undefined);
-const status = (value) => writeFileSync(join(dir, 'status.json'), JSON.stringify({ v: 1, at: Date.now(), pid: process.pid, identity, ...value }));
+// Written through a rename, like the member extension, so a reader never sees half a file.
+const status = (value) => {
+  writeFileSync(join(dir, '.status.tmp'), JSON.stringify({ v: 1, at: Date.now(), pid: process.pid, identity, ...value }));
+  renameSync(join(dir, '.status.tmp'), join(dir, 'status.json'));
+};
 const startedAt = Date.now();
 const brief = readFileSync(0, 'utf8');
 process.on('SIGTERM', () => {
