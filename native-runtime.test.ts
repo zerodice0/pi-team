@@ -30,7 +30,7 @@ function fakeSession() {
   const sent: { message: any; options: any }[] = [];
   const entries: any[] = [];
   const user: { text: string; options: any }[] = [];
-  let aborted = 0, shutdown = 0;
+  let aborted = 0, shutdown = 0, idle = true;
   const pi = {
     on(name: string, handler: Handler) { handlers.set(name, [...handlers.get(name) ?? [], handler]); },
     registerTool(tool: any) { tools.set(tool.name, tool); },
@@ -38,12 +38,12 @@ function fakeSession() {
     sendUserMessage(text: string, options: any) { user.push({ text, options }); },
   } as unknown as ExtensionAPI;
   const ctx = {
-    cwd: '/repo', hasUI: false, isIdle: () => true, isProjectTrusted: () => true,
+    cwd: '/repo', hasUI: false, isIdle: () => idle, isProjectTrusted: () => true,
     abort() { aborted++; }, shutdown() { shutdown++; },
     sessionManager: { getSessionId: () => 'lead-session', getSessionFile: () => '/tmp/s.jsonl', getEntries: () => entries, getBranch: () => entries },
   } as unknown as ExtensionContext;
   const emit = (name: string, event: object = {}) => Promise.all((handlers.get(name) ?? []).map(h => h(event, ctx)));
-  return { pi, ctx, tools, sent, entries, user, emit, counts: () => ({ aborted, shutdown }) };
+  return { pi, ctx, tools, sent, entries, user, emit, setIdle: (value: boolean) => { idle = value; }, counts: () => ({ aborted, shutdown }) };
 }
 let teamCount = 0;
 function team() {
@@ -168,6 +168,24 @@ test('a run that ends after member_wait timed out is delivered as a message as u
   await until(() => s.sent.length === 1, 15_000);
   assert.match(s.sent[0].message.content, /echo: SLEEP 2500 after wait/);
   assert.equal(s.sent[0].options.triggerTurn, true);
+  assert.equal(readDelivery(id, runId)?.state, 'queued');
+  await s.emit('session_shutdown');
+});
+
+test('a result waits while the lead is working, so a cleared queue cannot lose it', async () => {
+  const id = team();
+  const s = await lead(id);
+  s.setIdle(false);
+  const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 100 while busy' }));
+  await until(() => readStatus(id, runId)?.state === 'done');
+  s.delivery.kick();
+  s.delivery.kick();
+  assert.equal(s.sent.length, 0);
+  assert.equal(readDelivery(id, runId), undefined);
+  assert.deepEqual(s.delivery.blockers(), { activeRuns: 0, undeliveredResults: 1 });
+  s.setIdle(true);
+  s.delivery.kick();
+  assert.equal(s.sent.length, 1);
   assert.equal(readDelivery(id, runId)?.state, 'queued');
   await s.emit('session_shutdown');
 });

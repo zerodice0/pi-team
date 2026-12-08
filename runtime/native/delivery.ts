@@ -102,7 +102,10 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
       }
       // Queued to a session that no longer leads the team, or not queued yet.
       if (delivery?.state === 'queued' && delivery.sessionId === owner.ownerSession()) { pending = true; continue; }
-      if (!mine) { pending = true; continue; }
+      // While the lead is working the message would wait in pi's follow-up queue, which Esc, ctx.abort() and
+      // the dequeue key empty with no session_start to send it again. Sent when idle it starts a turn, and the
+      // entry is in the session at once; the poll sends it within POLL_MS after the lead settles.
+      if (!mine || !ctxRef.isIdle()) { pending = true; continue; }
       const text = readText(runFile(team, runId, 'result.md')) ?? '';
       pi.sendMessage({ customType: RESULT_TYPE, content: resultMessage(spec, status, text), display: true, details: { runId, state: status.state, role: spec.role } },
         { deliverAs: 'followUp', triggerTurn: true });
