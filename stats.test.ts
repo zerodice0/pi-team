@@ -355,17 +355,18 @@ test('legacy main-team reports use a captured preset or the recorded repository,
   const repo = join(teams, 'repo');
   const settings = join(repo, '.pi', 'teams');
   const model = { models: ['test/fixture:low'] };
-  const preset = { legacy: { orchestrator: model, auditor: { ...model, readOnly: true }, task: model } };
+  // The preset reuses a built-in name, so the repository's `task` is an existing role and keeps its tools.
+  const preset = { mix: { orchestrator: model, auditor: { ...model, readOnly: true }, task: model } };
   mkdirSync(dir, { recursive: true });
   mkdirSync(settings, { recursive: true });
-  writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: team, kind: 'main', repo, preset: 'legacy' }));
+  writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: team, kind: 'main', repo, preset: 'mix' }));
   writeFileSync(join(settings, 'presets.json'), JSON.stringify(preset));
   const report = { chars: 150, missing: ['Changed files', 'Artifacts'] };
-  const runs = ['auditor', 'task', 'unknown'].map(role => recordedRun(role, role, { team, preset: 'legacy', report }));
+  const runs = ['auditor', 'task', 'unknown'].map(role => recordedRun(role, role, { team, preset: 'mix', report }));
   const retro = () => retroReport(team, runs, teams);
   assert.match(retro(), /2 of 3 reports were not in the standard form/);
 
-  writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: team, kind: 'main', preset: 'legacy' }));
+  writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: team, kind: 'main', preset: 'mix' }));
   assert.match(retro(), /3 of 3 reports were not in the standard form/);
   writeFileSync(join(dir, 'preset.json'), JSON.stringify(preset));
   assert.match(retro(), /2 of 3 reports were not in the standard form/);

@@ -326,7 +326,7 @@ test('main mode gives the reason when its active preset becomes invalid or missi
 test('main mode refuses a formerly registered role when a live preset edit drops it', async t => {
   const cwd = checkout('live-preset-warnings');
   const file = join(cwd, '.pi', 'teams', 'presets.json');
-  const retired = { models: ['mock/member:off'] };
+  const retired = { models: ['mock/member:off'], readOnly: true };
   const writePatch = (description?: string) => writeJson(file, { version: 2, presets: {
     mix: { roles: { retired: { ...retired, description } } },
   } });

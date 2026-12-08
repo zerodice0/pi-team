@@ -98,7 +98,9 @@ test('a new preset keeps roles without descriptions, while patches to existing p
   assert.equal(presets.fresh['host-member'].max, 2);
   assert.equal(warnings.fresh, undefined);
   assert.ok(presets['fresh-child']['retired-specialist']);
-  assert.equal(warnings['fresh-child'], undefined);
+  // The host dropped this role, so the repository's definition adds it anew: read-only, and it says so.
+  assert.equal(presets['fresh-child']['retired-specialist'].readOnly, true);
+  assert.match(warnings['fresh-child'].join('\n'), /adds retired-specialist without a tools list or readOnly/);
   assert.equal(presets.mix['retired-specialist'], undefined);
   assert.equal(warnings.mix.length, 1);
   assert.ok(dropped.mix?.['retired-specialist'].startsWith(`${host}:`), 'the message names the layer that introduced the role');

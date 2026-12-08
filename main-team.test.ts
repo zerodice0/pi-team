@@ -91,7 +91,9 @@ test('a live PID alone does not prove that another Pi owns this session', () => 
   const lead: Participant = { key: 'lead', role: 'orchestrator', pid: process.pid, sessionId: session,
     at: Date.now(), state: 'idle', tokens: 0, sideEffects: false };
   assert.equal(mainLeadLive(lead, session), false);
-  const identity = processIdentity(process.pid);
+  // A lookup can time out on a loaded machine, so it is repeated until it answers.
+  let identity = processIdentity(process.pid);
+  for (let i = 0; i < 20 && !identity; i++) identity = processIdentity(process.pid);
   if (identity) assert.equal(mainLeadLive({ ...lead, processIdentity: identity }, session), true);
   const other = identity?.startsWith('ps1:') ? 'ps1:Thu Jan 1 00:00:00 1970' : '00000000-0000-0000-0000-000000000000:1';
   assert.equal(mainLeadLive({ ...lead, processIdentity: other }, session), false);
