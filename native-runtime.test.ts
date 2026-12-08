@@ -141,6 +141,8 @@ test('a run label is stored with secrets masked and no control characters, from 
   const given = await labelOf({ task: 'x', label: `${'word '.repeat(30)}\x07` });
   assert.equal(given, 'word '.repeat(16));
   assert.equal(await labelOf({ task: 'x', label: 'password=abc \x07' }), 'password=*** \uFFFD');
+  // The 80-character cut counts an emoji as one character instead of splitting it.
+  assert.equal(await labelOf({ task: 'x', label: `${'word '.repeat(15)}abcd😀bc` }), `${'word '.repeat(15)}abcd😀`);
   await s.emit('session_shutdown');
 });
 
@@ -503,6 +505,11 @@ test('a process that dies without a final record is lost and still delivered', a
   assert.equal(readStatus(id, runId)?.state, 'lost');
   assert.match(s.sent.at(-1)!.message.content, /Member coder lost: gone/);
   await s.emit('session_shutdown');
+});
+
+test('the label in a result message is cut without splitting an emoji', () => {
+  const head = resultMessage({ team: 't', runId: 'r-abcdefgh-000001', role: 'coder', label: `${'a'.repeat(78)}😀😀😀` }, { state: 'done' }, 'ok').split('\n')[0];
+  assert.equal(head, `Member coder done: ${'a'.repeat(78)}😀…`);
 });
 
 test('messages stay within their size limits', () => {

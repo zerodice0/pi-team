@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { maskSecrets } from './step.ts';
-import { resultNotice } from './fence.ts';
+import { clip, resultNotice } from './fence.ts';
 import { RESULT_TYPE, RUN_ID_PATTERN } from './runtime/index.ts';
 
 // The main session's delegations for its board: each member_run or member_resume call, paired by run
@@ -43,7 +43,7 @@ export function mainHistory(entries: ReturnType<ExtensionContext['sessionManager
         if (!call || m.isError || !d?.runId) continue;
         const brief = call.input.task ?? call.input.message;
         const exchange: MainExchange = { agent: d.role ?? call.input.role ?? 'member', task: preview(brief), at: call.at,
-          label: maskSecrets(d.label?.trim() || call.input.label?.trim() || firstLine(brief)?.slice(0, 160) || d.role || 'member') };
+          label: maskSecrets(d.label?.trim() || call.input.label?.trim() || clip(firstLine(brief) ?? '', 160, '') || d.role || 'member') };
         if (d.state) finish(exchange, d.state, m.timestamp, textOf(m.content));
         byRun.set(d.runId, exchange);
         rows.push(exchange);

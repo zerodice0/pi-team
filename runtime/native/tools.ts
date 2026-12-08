@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import { Type } from 'typebox';
+import { clip } from '../../fence.ts';
 import { readText } from '../../registry.ts';
 import { sendControl } from './control.ts';
 import { resultMessage, type RunDelivery } from './delivery.ts';
@@ -31,9 +32,8 @@ const inFolder = (file: string, folder: string) => {
 export function statusLine(r: RunRecord, now = Date.now()) {
   const s = r.status;
   const since = isLiveState(s.state) ? s.startedAt ?? r.spec.createdAt : s.endedAt ?? s.at;
-  const label = r.spec.label.length > 60 ? `${r.spec.label.slice(0, 59)}…` : r.spec.label;
   const quiet = isLiveState(s.state) && s.attention ? ` · ${s.attention.tool} quiet ${ago(s.attention.since, now)}` : '';
-  return `${r.runId} ${r.spec.role} ${s.state}${s.step && isLiveState(s.state) ? ` (${s.step})` : ''} ${ago(since, now)}${quiet} · ${label}`;
+  return `${r.runId} ${r.spec.role} ${s.state}${s.step && isLiveState(s.state) ? ` (${s.step})` : ''} ${ago(since, now)}${quiet} · ${clip(r.spec.label, 60)}`;
 }
 export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
   const own = (run: string) => {

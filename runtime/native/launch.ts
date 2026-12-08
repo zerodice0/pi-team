@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { closeSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { plainText } from '../../fence.ts';
+import { clip, plainText } from '../../fence.ts';
 import { processIdentity, writeAtomic } from '../../registry.ts';
 import { maskSecrets } from '../../step.ts';
 import { maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
@@ -62,7 +62,7 @@ export function childArgs(spec: RunSpec, request: LaunchRequest) {
     '--system-prompt', system, '--model', d.model,
     '--tools', d.tools.join(','), ...(d.excludeTools.length ? ['--exclude-tools', d.excludeTools.join(',')] : []),
     request.projectTrusted ? '--approve' : '--no-approve',
-    '--name', `${spec.role}: ${spec.label}`.slice(0, 120),
+    '--name', clip(`${spec.role}: ${spec.label}`, 120, ''),
     ...(request.resume ? ['--session', request.resume.sessionFile] : ['--session-dir', sessionsDir(spec.team), '--session-id', spec.runId]),
   ];
 }
@@ -81,7 +81,7 @@ export function childEnv(spec: RunSpec, request: LaunchRequest, base: NodeJS.Pro
 
 // The label reaches the board, the panel and result messages as it is stored, so it is cleaned once here:
 // secrets masked, control characters and line breaks gone. Only the start of the text can show in 80 characters.
-const labelOf = (text: string) => plainText(maskSecrets(text.slice(0, 2000)).replace(/\s+/g, ' ').trim()).slice(0, 80);
+const labelOf = (text: string) => clip(plainText(maskSecrets(text.slice(0, 2000)).replace(/\s+/g, ' ').trim()), 80, '');
 /** Checks the caps, records the run and starts the child. Returns the run id once the process exists. */
 export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
   const label = labelOf(request.label?.trim() || request.task);

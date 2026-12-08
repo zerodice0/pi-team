@@ -2,6 +2,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { execFile } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { status } from './board.ts';
+import { clip } from './fence.ts';
 import { activity, diffShort, live } from './frame.ts';
 import { getTeam, participantProgress, teamIcon, teamTitle, type Team } from './registry.ts';
 import { mainStateLabel, type MainState } from './main-state.ts';
@@ -11,7 +12,6 @@ import { mainStateLabel, type MainState } from './main-state.ts';
 // pane, so pi-team uses its own names and never touches HAM's display_agent, label or tokens.
 const SOURCE = 'pi-team';
 const REFRESH_MS = 2000;
-const clip = (s: string, n: number) => [...s].length > n ? `${[...s].slice(0, n - 1).join('')}…` : s;
 
 export function teamToken(team: Team) {
   return clip(`${teamIcon(team)} ${teamTitle(team)}`, 80);
