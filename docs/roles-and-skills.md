@@ -1,6 +1,6 @@
 # 역할과 스킬
 
-이 문서는 pi-team이 배포하는 역할 전용 스킬, 역할을 고르는 기준, 3D·영상 역할의 작업 절차와 팀원 전용 MCP 서버를 설명합니다. 역할 속성(`skills`, `optionalSkills`, `core`, `mcp` 등)은 [설치와 설정](configuration.md#역할-설정)에 있습니다. [README로 돌아가기](../README.md)
+이 문서는 pi-team이 배포하는 역할 전용 스킬, 역할을 고르는 기준, 3D·영상 역할의 작업 절차, 팀원 전용 MCP 서버와 읽기 전용 검토 도구를 설명합니다. 역할 속성(`skills`, `optionalSkills`, `core`, `mcp` 등)은 [설치와 설정](configuration.md#역할-설정)에 있습니다. [README로 돌아가기](../README.md)
 
 ## 역할 전용 스킬 (`role-skills/`)
 
@@ -76,3 +76,39 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 `mcp: ["blender"]`인 팀원은 첫 Blender 호출 때 자기 전용 헤드리스 Blender와 [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) 서버를 빈 포트로 띄우고, 끝날 때 함께 종료합니다. mcp-for-blender 릴리스는 pi-team이 확인한 버전으로 고정되어 있습니다(`blender-mcp/launch.py`의 `DEFAULT_RELEASE`). pi-team이 addon의 내부 서버를 직접 띄우기 때문에 새 릴리스가 그 내부를 바꾸면 호출이 응답하지 않을 수 있어서입니다. 다른 릴리스를 쓰려면 환경 변수 `PI_TEAM_BLENDER_MCP`로 지정합니다. 저장하지 않은 장면을 잃지 않도록 유휴 종료는 하지 않습니다. 메인 세션과 팀장은 Blender를 띄우지 않으며, 여러 팀원이 동시에 각자의 Blender를 쓸 수 있습니다. 서버 도구는 `mcp__blender__execute_blender_code`, `get_scene_info`, `look`, `search_assets`, `import_asset`, `get_addon_status` 이름으로 등록됩니다. 필요한 것은 PATH의 `blender`(macOS는 `/Applications/Blender.app`도 찾음), `uv`(`uvx`), `python3`입니다. mcp-for-blender는 시작할 때마다 최신판을 받고, 서버와 Blender 애드온은 같은 판을 씁니다. Blender 출력은 `~/.cache/pi-team/blender-mcp/`에 남습니다.
 
 `mcp: ["rea"]`인 팀원은 [REA](https://github.com/morluto/rea)(`rea mcp`)를 씁니다. REA 도구는 260개가 넘고 정의가 수 MB이므로, 팀원에게는 중계 도구 세 개만 등록합니다. `rea_tools`는 이름과 설명으로 도구를 검색하고, `rea_tool_schema`는 한 도구의 입력 스키마를 보여 주며, `rea_call`은 도구 하나를 실행합니다. REA는 첫 호출 때 시작하고, 10분 동안 호출이 없으면 종료한 뒤 다음 호출 때 다시 시작합니다(열었던 대상은 닫히며, 결과에 재시작 안내가 붙습니다). 유휴 시간은 `PI_TEAM_REA_IDLE_MINUTES`로 바꾸고, `0`이면 유휴 종료를 끕니다. 호출 하나의 제한 시간은 1시간입니다. 필요한 것은 `rea`(`brew install rea`)이고, 네이티브 디컴파일에는 Ghidra와 JDK 25 이상이 필요합니다. 확장은 `GHIDRA_INSTALL_DIR`가 없으면 Homebrew(`opt/ghidra/libexec`)와 `/opt/ghidra`, `/usr/share/ghidra`에서 Ghidra를 찾고, `JAVA_HOME`이 25 미만이면 Homebrew `openjdk*`, `/Library/Java/JavaVirtualMachines`, `/usr/lib/jvm`에서 가장 새 JDK 25 이상을 골라 넘깁니다. Ghidra JVM은 REA가 종료할 때 함께 정리됩니다.
+
+## 읽기 전용 검토 도구와 운영 명령
+
+`tools/`의 Rust 프로그램 `pi-team-tools`는 읽기 전용 역할이 bash 없이 저장소를 살펴보게 하고, 사람이 손으로 하던 운영 작업을 한 번에 실행합니다. 명령줄에서 직접 실행할 수도 있습니다(`tools/target/release/pi-team-tools --help`). `cargo`가 필요하며, 빌드와 재빌드, 실패했을 때의 동작은 [설치와 설정](configuration.md#rust-도구-프로그램)에 있습니다.
+
+### 검토 도구
+
+`mcp: ["review"]`인 역할은 다음 도구를 받으며, 기본 preset에서는 `scout`, `reviewer`, `ux-reviewer`, `security-reviewer`가 해당합니다. 도구는 역할 전용 확장(`repo-tools/extension.ts`)이 등록하므로 메인 세션과 팀장에는 나타나지 않습니다. 저장소를 바꾸는 도구가 아니므로 `readOnly` 역할이 그대로 읽기 전용이며, 보고 파일을 쓰라는 요구도 생기지 않고 스킬 선택을 먼저 하라는 제한도 받지 않습니다.
+
+| 도구 | 하는 일 |
+|---|---|
+| `repo_search` | 추적 중인 파일을 정규식으로 검색합니다(`git grep -E`). 경로 glob, 경로 제한, 특정 커밋(`rev`)에서의 검색, 결과 수 제한(기본 50)을 지원합니다. |
+| `repo_show` | 파일의 줄 범위를 줄 번호와 함께 보여 줍니다. 작업 트리 또는 특정 커밋에서 읽으며 기본은 400줄, 한 번에 최대 2000줄입니다. |
+| `repo_diff` | `<base>..<target>`(또는 `...`) 사이의 변경 파일 목록, 추가·삭제 줄 수, diff를 보여 줍니다. 경로 제한과 `statOnly`를 지원합니다. |
+| `repo_log` | 커밋 이력(해시, 날짜, 작성자, 제목)을 경로와 개수(기본 20)로 제한해 보여 줍니다. `files`로 커밋별 변경 파일을 붙입니다. |
+| `repo_scan` | 비공개 키, 클라우드·API 토큰, 추적 중인 `.env` 파일, 하드코딩된 비밀번호, 셸 `eval`과 `curl \| sh`를 찾습니다. 작업 트리, 커밋, 또는 범위에서 추가된 줄만 검사하며, 비밀 값은 마스킹해 출력합니다. `.env.example` 같은 템플릿과 자리표시 값은 결과에서 뺍니다. |
+| `repo_audit` | `Cargo.lock`이 있으면 `cargo audit`, `package-lock.json`이 있으면 `npm audit --json`을 실행해 같은 형식으로 요약합니다. 도구가 설치되어 있지 않으면 실행하지 않고 그렇다고 보고합니다. 네트워크가 필요할 수 있습니다. |
+
+저장소를 바꾸지 않도록 다음을 지킵니다. 이 내용은 `tools/tests/`의 임시 git 저장소 테스트로, 실행 전후의 `git status --porcelain`, `.git` 아래 파일, `.git/index`의 수정 시간이 같은지 확인합니다.
+
+- git은 셸 없이 인수 배열로 호출하며 `--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`을 쓰므로 `git status` 같은 인덱스 갱신이 일어나지 않습니다. 저장소 설정에 있는 `core.fsmonitor`, 외부 diff, pager, hook은 실행하지 않습니다.
+- `-`로 시작하는 리비전은 거부하고, 경로는 저장소 안으로 제한합니다. `.git` 안과 저장소 밖을 가리키는 심볼릭 링크는 읽지 않습니다.
+- `repo_audit`은 lock 파일을 임시 폴더에 복사해서 실행하며(`npm audit --package-lock-only --ignore-scripts`, `cargo audit --file`), 저장소의 lock 파일을 건드리지 않습니다.
+- 출력은 도구마다 60000바이트로 제한하고 잘렸다는 표시를 붙입니다. 하위 프로세스는 제한 시간이 지나면 프로세스 그룹째 종료합니다.
+
+### 운영 명령
+
+`/team ops <명령>`은 사람이 입력하는 명령이고, 팀장과 메인 세션에는 같은 기능의 `team_ops` 도구가 있습니다. 모두 모델 비용 없이 로컬 프로그램이 계산합니다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `stats [--since YYYY-MM-DD] [--role <역할>] [--json]` | `~/.pi/agent/teams/stats`의 기록을 읽어 팀 수, 역할별 위임 수, 중단 비율, 소요 시간(재개한 실행은 따로), 비용과 토큰, 품질 기록 분포를 보여 줍니다. 읽기만 합니다. 형식은 [실행 기록과 회고](stats-and-retro.md)를 따릅니다. |
+| `hosts [호스트...] [--no-local] [--json]` | 이 컴퓨터와 지정한 SSH 호스트(생략하면 `main.json`의 `retroHosts`)에서 pi 버전, 설치된 pi-team 커밋(`~/.pi/agent/git/github.com/zerodice0/pi-team`), `settings.json`의 pi-team 패키지 출처를 읽어 표로 비교합니다. 호스트 이름은 `retroHosts`와 같은 규칙으로 검사하고, 원격에서 실행하는 명령은 고정된 문자열이며 `sh -c`로 감싸 fish 로그인 셸에서도 동작합니다. 원격은 아무것도 바꾸지 않습니다. |
+| `test [--suite node\|rpc\|all] [--file <이름>] [--name <패턴>] [--case <사례>]` | README의 테스트 절차를 한 번에 실행합니다. 임시 HOME과 `PI_CODING_AGENT_DIR`, `test-preload.ts`, Herdr 환경 변수 제거, 끝난 뒤 임시 폴더 삭제를 하고 통과·실패 수와 실패한 테스트 위치를 요약합니다. `--suite rpc`는 `tests/handoff-rpc.py`를 실행하며, 비용이 드는 `tests/handoff-cache.py`는 포함하지 않습니다. 제한 시간은 40분입니다. |
+
+`test`는 한 번에 하나만, 사용자가 요청했을 때 실행합니다. `package.json`에 `npm test`가 있다면 터미널에서 Node 테스트만 돌릴 때는 그것으로 충분합니다. `/team ops test`는 세션 안에서 같은 격리 절차를 실행하고, 필요하면 RPC 테스트를 더해 요약까지 받고 싶을 때 씁니다.
