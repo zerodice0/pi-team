@@ -558,10 +558,10 @@ export function closePlan(id: string, keepWorktree = false) {
 // keepWorktree: archive the team record and artifacts/ only, for repositories whose own process
 // removes worktrees and branches; the worktree, its changes and the branch stay as they are.
 // A native run that has not written its member record yet still counts as a live member. Read without
-// loading the native backend: a status file with a running state and a live pid.
+// loading the native backend: a status file with a running state and a process that is still the run's.
 function liveNativeRuns(id: string) {
   const runs = join(teamDir(id), 'runs');
-  return names(runs).some(run => {
+  return names(runs).filter(run => {
     const status = readJson<{ state?: string; pid?: number; identity?: string }>(join(runs, run, 'status.json'));
     return (status?.state === 'starting' || status?.state === 'running') && !!status.pid && processAlive(status.pid, status.identity);
   });
@@ -578,7 +578,8 @@ export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boo
     requireWorktree(team, 'close');
     const lead = getLead(id);
     if ((isLive(lead) || (!lead && team.workspace && Date.now() - team.createdAt < 10_000)) && !confirmLead) throw new Error('The lead is still live or starting. Exit it first, or explicitly confirm with --confirm-lead.');
-    if (members(id).some(isLive) || liveNativeRuns(id)) throw new Error('Team members are still live.');
+    const live = [...members(id).filter(isLive).map(m => m.key), ...liveNativeRuns(id)];
+    if (live.length) throw new Error(`Team members are still live: ${live.join(', ')}.`);
     return team;
   };
   // Git inspects the repository and worktree, not the registry, so it needs no lock. A change made after

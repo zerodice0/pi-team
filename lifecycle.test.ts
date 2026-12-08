@@ -129,7 +129,7 @@ test('a run whose pid now belongs to another process does not block closing the 
   mkdirSync(run, { recursive: true });
   const record = (identity?: string) => writeJson(join(run, 'status.json'), { v: 1, state: 'running', pid: process.pid, at: Date.now(), ...(identity ? { identity } : {}) });
   record();
-  assert.throws(() => closeTeam('ghost-run', false, false), /still live/);
+  assert.throws(() => closeTeam('ghost-run', false, false), /still live: r-abcdefgh-000001\./);
   const real = processIdentity(process.pid)!;
   assert.ok(real);
   record(real.replace(/.$/, c => c === '0' ? '1' : '0'));
