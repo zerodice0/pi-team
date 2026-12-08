@@ -1,0 +1,82 @@
+import { assertTempRegistry } from './test-agent-dir.ts';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test, type TestContext } from 'node:test';
+
+const temp = realpathSync(mkdtempSync(join(tmpdir(), 'pi-team-lifecycle-')));
+const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = join(temp, 'agent');
+after(() => {
+  if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+  rmSync(temp, { recursive: true, force: true });
+});
+assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
+const { teamDir } = await import('./registry.ts');
+const { start } = await import('./lifecycle.ts');
+
+const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+function repository(name: string) {
+  const repo = join(temp, name);
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base');
+  return repo;
+}
+function withPath(t: TestContext, dir: string, env: Record<string, string | undefined> = {}) {
+  for (const [key, value] of Object.entries({ PATH: `${dir}:${process.env.PATH}`, ...env })) {
+    const previous = process.env[key];
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+}
+function script(path: string, body: string) {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+}
+const worktrees = (repo: string) => git(repo, 'worktree', 'list', '--porcelain').split('\n').filter(l => l.startsWith('worktree '));
+
+test('a failed Herdr worktree creation leaves no worktree, branch or team record behind', t => {
+  const repo = repository('herdr-fail');
+  const bin = join(temp, 'bin-herdr');
+  mkdirSync(bin);
+  // `worktree create` makes the worktree and then fails, as when Herdr dies after Git finished.
+  script(join(bin, 'herdr'), `
+if [ "$1 $2" = "workspace list" ]; then echo '{"result":{"workspaces":[]}}'; exit 0; fi
+if [ "$1 $2" = "worktree create" ]; then
+  while [ $# -gt 0 ]; do case "$1" in --branch) b=$2;; --base) c=$2;; --path) p=$2;; esac; shift; done
+  ${realGit} worktree add -q -b "$b" "$p" "$c"
+  echo '{"error":{"message":"herdr crashed after creating the worktree"}}'; exit 1
+fi
+echo '{"result":{}}'`);
+  withPath(t, bin, { HERDR_PANE_ID: 'test-pane' });
+  assert.throws(() => start(repo, { preset: 'claude', name: 'orphan-check', goal: 'goal' }), /herdr crashed/);
+  assert.deepEqual(worktrees(repo), [`worktree ${repo}`]);
+  assert.equal(git(repo, 'branch', '--list', 'pi-team/*'), '');
+  assert.equal(existsSync(teamDir('orphan-check')), false);
+  assert.equal(existsSync(join(temp, 'worktrees', 'herdr-fail', 'team-orphan-check')), false);
+});
+
+test('a failed creation keeps a branch that moved on from the base commit', t => {
+  const repo = repository('herdr-fail-moved');
+  const bin = join(temp, 'bin-herdr-moved');
+  mkdirSync(bin);
+  script(join(bin, 'herdr'), `
+if [ "$1 $2" = "workspace list" ]; then echo '{"result":{"workspaces":[]}}'; exit 0; fi
+if [ "$1 $2" = "worktree create" ]; then
+  while [ $# -gt 0 ]; do case "$1" in --branch) b=$2;; --base) c=$2;; --path) p=$2;; esac; shift; done
+  ${realGit} worktree add -q -b "$b" "$p" "$c"
+  ${realGit} -C "$p" -c user.name=t -c user.email=t@t commit -q --allow-empty -m work
+  echo '{"error":{"message":"late failure"}}'; exit 1
+fi
+echo '{"result":{}}'`);
+  withPath(t, bin, { HERDR_PANE_ID: 'test-pane' });
+  assert.throws(() => start(repo, { preset: 'claude', name: 'moved-branch', goal: 'goal' }), /late failure/);
+  assert.deepEqual(worktrees(repo), [`worktree ${repo}`]);
+  assert.match(git(repo, 'branch', '--list', 'pi-team/*'), /pi-team\/moved-branch/);
+});
+

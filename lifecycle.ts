@@ -335,6 +335,27 @@ export function resumeLead(id: string) {
   return `${blocked ? blocked.trim() : `Run this in a terminal to resume the lead of ${id}:`}\n${command}`;
 }
 
+// Undo what a failed worktree creation left behind: the checkout, when Git or Herdr got as far as
+// registering it, and the new branch while it still points at the base commit. Both names belong to this
+// team alone (the id was reserved under the registry lock), so nothing of anyone else's is removed.
+// Returns a note when something could not be undone.
+function discardPartialWorktree(repo: string, branch: string, worktree: string, baseCommit: string) {
+  const problems: string[] = [];
+  const attempt = (step: () => void) => { try { step(); } catch (e) { problems.push(e instanceof Error ? e.message : String(e)); } };
+  const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+  attempt(() => {
+    const registered = git(repo, ['worktree', 'list', '--porcelain']).split('\n').filter(l => l.startsWith('worktree ')).map(l => real(l.slice('worktree '.length)));
+    if (registered.includes(real(worktree))) git(repo, ['worktree', 'remove', '--force', worktree]);
+    git(repo, ['worktree', 'prune']);
+  });
+  attempt(() => {
+    let tip: string | undefined;
+    try { tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]); } catch { /* no branch was created */ }
+    if (tip && tip === baseCommit) git(repo, ['branch', '-D', branch]);
+  });
+  return problems.length ? ` The partly created worktree could not be fully removed (${problems.join('; ')}); check "git worktree list" and branch ${branch} in ${repo}.` : '';
+}
+
 export function start(cwd: string, p: Start, alias?: { key: string; names: string[]; description?: string; icon?: string }) {
   if (!p.goal.trim() || p.goal.includes('\0')) throw new Error('A goal is required.');
   if (p.icon !== undefined) checkIcon(p.icon, 'Team start');
@@ -377,10 +398,10 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
   const dir = teamDir(id);
   const branch = `pi-team/${id}`;
   const captured = presets;
+  const worktree = join(dirname(repo), 'worktrees', basename(repo), `team-${id}`);
   let made = false;
   let team: Team | undefined;
   try {
-    const worktree = join(dirname(repo), 'worktrees', basename(repo), `team-${id}`);
     team = { id, preset: p.preset, repo, worktree, branch, base, baseCommit, baseBranch: symbolic, goal: p.goal, createdAt: Date.now(),
       alias: alias?.key, aliasLabel: alias?.names[0], icon, description: alias?.description, title };
     mkdir(dirname(worktree));
@@ -421,7 +442,11 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
     return team.pane ? `Started ${id}: ${team.worktree} (${team.branch}), workspace ${team.workspace}, pane ${team.pane}.${skipNote}`
       : `Created ${id}: ${team.worktree} (${team.branch}).${skipNote} Launch the lead:\ncd ${quote(team.worktree)} && ${command}`;
   } catch (e) {
-    if (!made) rmSync(dir, { recursive: true });
+    if (!made) {
+      rmSync(dir, { recursive: true, force: true });
+      const left = discardPartialWorktree(repo, branch, worktree, baseCommit);
+      if (left && e instanceof Error) e.message += left;
+    }
     else if (!getTeam(id) && team) writeTeam(team);
     throw e;
   } finally { remove(reservation); }
