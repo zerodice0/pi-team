@@ -127,7 +127,7 @@ export default function fixture(pi: ExtensionAPI) {
       const content = tool || peer ? [{ type: 'toolCall' as const, id: 'fixture-tool', name: peer ? 'team_peers' : 'handoff_fixture', arguments: {} }] : [{
         type: 'text' as const,
         text: doc ? ['Goal and user constraints', 'User decisions', 'State and verification', 'Open items and next step', 'Finished member runs', 'Worktrees, branches, files and artifacts']
-          .map(h => `## ${h}\n\nSynthetic blue-sparrow.`).join('\n\n') : 'Synthetic blue-sparrow.',
+          .map(h => `## ${h}\n\nSynthetic blue-sparrow.`).join('\n\n') + `\n\n## Resume\nContinue: ${process.env.HANDOFF_RPC_RESUME === 'yes' ? 'yes' : 'no'}\nNext: Synthetic next step.\nReport: Synthetic report.` : 'Synthetic blue-sparrow.',
       }];
       const input = main && !doc && !prompt.includes('Reply OK') ? 1_000 : 10_000;
       const message: AssistantMessage = { role: 'assistant', api: model.api, model: model.id, provider: model.provider, timestamp: Date.now(), content,

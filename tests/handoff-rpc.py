@@ -11,12 +11,16 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLI = ROOT / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
-CASES = ('settled', 'repeat', 'midrun', 'fallback', 'veto', 'autolearn', 'main-before', 'main-during', 'main-after', 'main-slow', 'main-off', 'main-running', 'main-result', 'lead', 'decision', 'duplicate')
+CASES = ('settled', 'repeat', 'midrun', 'fallback', 'veto', 'autolearn', 'main-before', 'main-during', 'main-after', 'main-slow', 'main-off', 'main-running', 'main-result', 'lead', 'decision', 'duplicate',
+         'settled+resume', 'midrun+resume', 'lead+resume', 'main-before+resume', 'main-after+resume')
 MAIN_SWITCHES = {'main-before', 'main-during', 'main-after', 'main-slow'}
 SWITCHES = MAIN_SWITCHES | {'settled', 'repeat', 'midrun', 'autolearn', 'lead'}
 
 
-async def trial(case, cli):
+async def trial(label, cli):
+    # A "+resume" case is the base case with a handoff record that asks to continue.
+    case, _, flag = label.partition('+')
+    resume = flag == 'resume'
     main_switch = case in MAIN_SWITCHES
     slow = case == 'main-slow'
     with tempfile.TemporaryDirectory(prefix=f'pi-team-rpc-{case}-') as sandbox:
@@ -25,7 +29,7 @@ async def trial(case, cli):
         for directory in (home, agent, sessions):
             directory.mkdir(mode=0o700)
         env = {k: os.environ[k] for k in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR') if k in os.environ}
-        env.update(HOME=str(home), USERPROFILE=str(home), PI_CODING_AGENT_DIR=str(agent), HANDOFF_RPC_CASE=case,
+        env.update(HOME=str(home), USERPROFILE=str(home), PI_CODING_AGENT_DIR=str(agent), HANDOFF_RPC_CASE=case, HANDOFF_RPC_RESUME='yes' if resume else 'no',
                    PI_AUTO_HANDOFF_THRESHOLD='5')
         if case == 'main-off':
             env['PI_AUTO_HANDOFF_MAIN_SWITCH'] = '0'
@@ -112,6 +116,24 @@ async def trial(case, cli):
                 if time.monotonic() > deadline:
                     raise AssertionError((case, state, notices))
                 await asyncio.sleep(.05)
+            if case in SWITCHES:
+                # The resume turn, if any, starts right after the switch. Look for it before the next prompt.
+                # In main mode mail may start turns of its own, so only the resume message itself counts.
+                def resumed(messages):
+                    texts = [json.dumps(m['content']) for m in messages if m.get('role') == 'user']
+                    return texts, any(t.count('Continue from the Next line under Resume') for t in texts)
+                deadline = time.monotonic() + (6 if resume else .5)
+                while True:
+                    messages = (await request('get_messages'))['messages']
+                    state = await request('get_state')
+                    users, seen = resumed(messages)
+                    if resume and seen and not state['isStreaming'] and messages[-1].get('role') == 'assistant':
+                        break
+                    if time.monotonic() > deadline:
+                        break
+                    await asyncio.sleep(.05)
+                assert (len(users) == 1 and seen) if resume else not users, (case, resume, users, notices)
+                assert any('Synthetic report.' in n and 'Automatic handoff ready' in n for n in notices), notices
             old = [json.loads(line) for line in Path(previous).read_text().splitlines()]
             doc_turns = sum(e.get('customType') == 'pi-handoff-document-request' for e in old)
             if case in SWITCHES:
@@ -210,7 +232,7 @@ async def trial(case, cli):
             assert f'run {case}' in trace, trace
         if case not in SWITCHES | {'veto'}:
             assert 'before_switch' not in trace, trace
-        print(f'{case}: PASS', flush=True)
+        print(f'{label}: PASS', flush=True)
 
 
 async def main(cases, cli):
