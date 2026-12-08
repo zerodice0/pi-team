@@ -129,6 +129,18 @@ test('the child gets member identity, no Herdr or lead variables, and the run ar
   } finally { delete process.env.HERDR_PANE_ID; delete process.env.PI_TEAM_ROLE; }
 });
 
+test('a run label is stored with secrets masked and no control characters, from the task or from the label', async () => {
+  const id = team();
+  const s = await lead(id);
+  const labelOf = async (params: object) => (JSON.parse(readFileSync(runFile(id, runIdOf(await s.call('member_run', { role: 'coder', ...params })), 'spec.json'), 'utf8')) as RunSpec).label;
+  const fromTask = await labelOf({ task: 'Run with API_TOKEN=hunter2secret \x1b[2J now\nsecond line' });
+  assert.equal(fromTask, 'Run with API_TOKEN=*** \uFFFD[2J now second line');
+  const given = await labelOf({ task: 'x', label: `${'word '.repeat(30)}\x07` });
+  assert.equal(given, 'word '.repeat(16));
+  assert.equal(await labelOf({ task: 'x', label: 'password=abc \x07' }), 'password=*** \uFFFD');
+  await s.emit('session_shutdown');
+});
+
 test('a foreground run returns its result in the tool call and sends no message', async () => {
   const id = team();
   const s = await lead(id);

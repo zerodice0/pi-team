@@ -4,7 +4,9 @@
 import { spawn } from 'node:child_process';
 import { closeSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { plainText } from '../../fence.ts';
 import { processIdentity, writeAtomic } from '../../registry.ts';
+import { maskSecrets } from '../../step.ts';
 import { maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
 import { createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
 
@@ -70,9 +72,12 @@ export function childEnv(spec: RunSpec, request: LaunchRequest, base: NodeJS.Pro
   return { ...env, ...request.env, [MEMBER_ENV]: '1', [NATIVE_MEMBER_ENV]: '1', [RUN_DIR_ENV]: runDir(spec.team, spec.runId), PI_TEAM_RUN_ID: spec.runId };
 }
 
-const firstLine = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 80);
+// The label reaches the board, the panel and result messages as it is stored, so it is cleaned once here:
+// secrets masked, control characters and line breaks gone. Only the start of the text can show in 80 characters.
+const labelOf = (text: string) => plainText(maskSecrets(text.slice(0, 2000)).replace(/\s+/g, ' ').trim()).slice(0, 80);
 /** Checks the caps, records the run and starts the child. Returns the run id once the process exists. */
 export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
+  const label = labelOf(request.label?.trim() || request.task);
   return withHostLock(() => {
     const max = maxMembersPerHost();
     if (max > 0) {
@@ -86,7 +91,7 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
     }
     const runId = newRunId(now);
     const spec: RunSpec = {
-      v: 1, runId, team: request.team, role: request.role, preset: request.preset, label: request.label?.trim() || firstLine(request.task),
+      v: 1, runId, team: request.team, role: request.role, preset: request.preset, label,
       cwd: request.cwd, ownerSession: request.ownerSession, background: request.background, createdAt: now,
       ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
       ...(request.resume ? { resumedFrom: request.resume.from, sessionFile: request.resume.sessionFile } : {}),
