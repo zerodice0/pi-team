@@ -10,10 +10,10 @@ import { randomBytes } from 'node:crypto';
 import { watch } from 'node:fs';
 import { fenceResultText, plainText } from '../../fence.ts';
 import { exists, mkdir, readText, writeJson } from '../../registry.ts';
+import { RESULT_TYPE } from '../config.ts';
 import { endRun, overdue, timeoutNote } from './terminate.ts';
-import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunStatus } from './store.ts';
+import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunState, type RunStatus } from './store.ts';
 
-export const RESULT_TYPE = 'pi-team-run-result';
 export const REANNOUNCE_TYPE = 'pi-team-run-reannounce';
 export const RESULT_TEXT_MAX = 2100;
 const POLL_MS = 3000;
@@ -44,7 +44,7 @@ export interface Owner {
 }
 type Waiter = { runIds?: Set<string>; resolve: (how: 'ended' | 'shutdown') => void };
 /** What a member_wait call got back: the runs it covered and, for each that ended during the wait, its result text. */
-export interface Collected { how: 'ended' | 'timeout' | 'cancelled' | 'shutdown'; covered: string[]; queued: string[]; results: { runId: string; text: string }[] }
+export interface Collected { how: 'ended' | 'timeout' | 'cancelled' | 'shutdown'; covered: string[]; queued: string[]; results: { runId: string; state: RunState; text: string }[] }
 type Entry = { type: string; id?: string; customType?: string; details?: unknown; message?: { role?: string } };
 
 export function runDelivery(pi: ExtensionAPI, owner: Owner) {
@@ -197,7 +197,7 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
         if (!mine || foreground.has(runId)) continue;
         foreground.add(runId); held.push(runId);
       }
-      const results: { runId: string; text: string }[] = [];
+      const results: Collected['results'] = [];
       let how: Collected['how'] = 'cancelled';
       try {
         how = await waitFor(covered, ms, signal);
@@ -205,7 +205,7 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
           for (const runId of held) {
             const spec = readSpec(team, runId), status = currentStatus(team, runId);
             if (!spec || !status || !finalStates.has(status.state)) continue;
-            results.push({ runId, text: resultMessage(spec, status, readText(runFile(team, runId, 'result.md')) ?? '') });
+            results.push({ runId, state: status.state, text: resultMessage(spec, status, readText(runFile(team, runId, 'result.md')) ?? '') });
             inline(spec);
           }
         }

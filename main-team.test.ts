@@ -132,3 +132,17 @@ test('main Messages pairs member_run calls with their result messages and inline
     ['task', 'Foreground', 'Brief for task', 'done', 'Finished task.'],
   ]);
 });
+
+test('main Messages closes a run whose result came back through member_wait', () => {
+  const run = (id: string, runId: string) => ({ type: 'message', message: { role: 'toolResult', toolName: 'member_run', toolCallId: id, details: { runId, role: 'scout', label: id }, content: [{ type: 'text', text: 'Started.' }], isError: false, timestamp: 200 } });
+  const text = (runId: string, state: 'done' | 'failed', answer: string) => resultMessage({ team: 't', runId, role: 'scout', label: 'x' }, { state }, answer);
+  const entries = [
+    { type: 'message', message: { role: 'assistant', timestamp: 100, content: ['a', 'b', 'c'].map(id => ({ type: 'toolCall', id, name: 'member_run', arguments: { role: 'scout', label: id, task: `Brief ${id}` } })) } },
+    run('a', 'r-abcdefgh-00000a'), run('b', 'r-abcdefgh-00000b'), run('c', 'r-abcdefgh-00000c'),
+    { type: 'message', message: { role: 'toolResult', toolName: 'member_wait', toolCallId: 'w', isError: false, timestamp: 500, content: [{ type: 'text', text: 'Ended.\n\n' }],
+      details: { results: [{ runId: 'r-abcdefgh-00000a', state: 'done', text: text('r-abcdefgh-00000a', 'done', 'Found it.') }, { runId: 'r-abcdefgh-00000b', state: 'failed', text: text('r-abcdefgh-00000b', 'failed', 'Broke.') }] } } },
+  ] as unknown as Parameters<typeof mainHistory>[0];
+  assert.deepEqual(mainHistory(entries).map(r => [r.label, r.outcome, r.report, r.endedAt]), [
+    ['a', 'done', 'Found it.', 500], ['b', 'failed', 'Broke.', 500], ['c', undefined, undefined, undefined],
+  ]);
+});

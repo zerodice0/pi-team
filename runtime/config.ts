@@ -32,6 +32,8 @@ export const MEMBER_TOOLS = ['member_run', 'member_resume', 'member_steer', 'mem
 export const RUN_FOLDER = /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,40}\/runs(?:\/|$)/;
 export const memberResultPath = (path: string) => /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,40}\/runs\/r-[0-9a-z]+-[0-9a-f]{6}\/result\.md$/.test(path);
 
+/** The custom message type of a member's result; the main board reads it back from the session. */
+export const RESULT_TYPE = 'pi-team-run-result';
 /** A native run id, as member_run reports it. */
 export const RUN_ID_PATTERN = /^r-[0-9a-z]+-[0-9a-f]{6}$/;
 /** The session file a native run of the team recorded, read without loading the native backend. */

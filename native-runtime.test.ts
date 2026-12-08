@@ -160,6 +160,7 @@ test('member_wait returns the result of a run that ends meanwhile, records it in
   assert.match(reply, /^Ended\./);
   assert.match(reply, /echo: SLEEP 200 during wait/);
   assert.match(reply, new RegExp(`Run ${runId} · `));
+  assert.deepEqual((result.details as { results: { runId: string; state: string; text: string }[] }).results.map(r => [r.runId, r.state, r.text.includes('echo: SLEEP 200 during wait')]), [[runId, 'done', true]]);
   assert.equal(readDelivery(id, runId)?.state, 'inline');
   s.delivery.kick();
   await sleep(150);

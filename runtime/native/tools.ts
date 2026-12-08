@@ -131,6 +131,7 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
         .map(r => statusLine(r) + (queued.includes(r.runId) ? ' · result already waiting as a message' : ''));
       const head = how === 'ended' ? 'Ended.' : how === 'timeout' ? 'Still running.' : 'Cancelled.';
       const lines = [head, ...rows, ...(rows.length || results.length ? [] : ['No live runs.'])].join('\n');
-      return text([lines, ...results.map(r => r.text)].join('\n\n'));
+      // The board pairs these with the runs it saw start, so a result taken here does not stay in progress there.
+      return { ...text([lines, ...results.map(r => r.text)].join('\n\n')), details: { results } };
     } });
 }
