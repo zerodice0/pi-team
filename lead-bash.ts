@@ -277,6 +277,8 @@ export function classifyLeadBash(input: string, durationMs?: number): LeadBash |
   return buckets.has('work') || buckets.has('build') || buckets.has('test') || focused ? 'mixed-work' : 'mixed-activity';
 }
 
+// Work a lead should hand to members: built-in tools that read, search, run or edit. Team, subagent,
+// mailbox and lesson tools are coordination; reading a SKILL.md is how a skill is used.
 const workTools = new Set(['bash', 'read', 'edit', 'write', 'grep', 'find', 'ls']);
 export type WorkBash = 'acceptance' | 'build' | 'test' | 'mixed-work' | 'mixed-activity';
 export const workBash = (kind: LeadBash | undefined): kind is WorkBash => kind === 'acceptance' || kind === 'build' || kind === 'test' || kind === 'mixed-work' || kind === 'mixed-activity';

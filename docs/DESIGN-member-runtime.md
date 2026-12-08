@@ -339,7 +339,7 @@ interface MemberRuntime {
 | interrupt | 5 | 제어 파일 `interrupt`. 자식이 끝나고 `paused`가 되며 resume으로 이어 갑니다. pi-subagents와 같습니다. |
 | `bg_wait` | 12 | `member_wait` |
 | `contact_supervisor` need_decision, `subagent_supervisor` reply·pending | 38, 30 | `team_send`(`expectsReply`) → 팀장 턴 시작, 팀장 `team_send`(`replyTo`) → 구성원 `team_wait`. 미응답 질문은 우편 기록으로 셉니다. 실제 구현은 `kind: 'question'`이고 미응답 질문은 세지 않습니다(5.8). |
-| `contact_supervisor` progress_update | 45 | 지금도 `child.ts`가 팀 우편(passive)으로 옮겨 보냅니다. 새 구조에서는 `team_send`(`kind: 'progress'`)를 바로 씁니다. |
+| `contact_supervisor` progress_update | 45 | 예전에는 `child.ts`가 팀 우편(passive)으로 옮겨 보냈습니다. 지금은 그 중계를 지웠고, 구성원이 `team_send`(`kind: 'progress'`)를 바로 씁니다. |
 | 결과 알림 `subagent-notify` | 678 | `pi-team-run-result`, 세션 항목 확인 뒤 delivered(5.8) |
 | 병렬 묶음의 자식별 완료 알림 | 90 | run마다 결과가 따로 오므로 따로 둘 것이 없습니다. |
 | `needs_attention` 알림 | 384 | 보내지 않습니다. 10분 무출력은 run 상태에만 표시합니다(5.9). |

@@ -457,11 +457,11 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       if (main || d.decision) return `${teamIcon(t)} ${label}${preset} ${summary}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
       return `${teamIcon(t)} ${label}${preset} ${d.state === 'done' ? `✓ done (${d.diff})` : `${d.state === 'stale' ? '!' : '▶'} ${working ? `${working} working · ` : ''}${finished}/${d.rows.length} ✉${d.sent.length}`}`;
     }).join(' · ');
+    // Keep test counts on the left so a long list of teams does not clip them first.
     const compose = (board: boolean) => [
       [ownTest && `test: ${formatProgress(ownTest)}`, ...teamTests, teamText(board) && `teams: ${teamText(board)}`].filter(Boolean).join(' · '),
       ownDecision && `? needs you: ${ownDecision.url}`,
     ].filter(Boolean).join('\n');
-    // Keep test counts on the left so a long list of teams does not clip them first.
     const ownDecision = active.find(d => ownTeam(d.team, viewer))?.decision;
     const next = compose(false);
     const nextBare = compose(true);
