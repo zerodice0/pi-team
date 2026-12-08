@@ -42,7 +42,9 @@ export interface Owner {
   /** The session the team's registration names now; a result queued to another session is sent again. */
   ownerSession(): string | undefined;
 }
-type Waiter = { runIds?: Set<string>; resolve: () => void };
+type Waiter = { runIds?: Set<string>; resolve: (how: 'ended' | 'shutdown') => void };
+/** What a member_wait call got back: the runs it covered and, for each that ended during the wait, its result text. */
+export interface Collected { how: 'ended' | 'timeout' | 'cancelled' | 'shutdown'; covered: string[]; queued: string[]; results: { runId: string; text: string }[] }
 type Entry = { type: string; id?: string; customType?: string; details?: unknown; message?: { role?: string } };
 
 export function runDelivery(pi: ExtensionAPI, owner: Owner) {
@@ -111,14 +113,14 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
       const done = waiter.runIds
         ? [...waiter.runIds].every(id => !isLiveState(currentStatus(team, id)?.state))
         : !runIds(team).some(id => isLiveState(currentStatus(team, id)?.state));
-      if (done) { waiters.delete(waiter); waiter.resolve(); }
+      if (done) { waiters.delete(waiter); waiter.resolve('ended'); }
     }
     if (pending || waiters.size) startWatching(team); else stopWatching();
   };
 
   const start = (ctx: ExtensionContext) => { ctxRef = ctx; const team = owner.team(); if (team && exists(runsDir(team))) scan(); };
   pi.on('session_start', (_e, ctx) => start(ctx));
-  pi.on('session_shutdown', () => { stopWatching(); for (const w of waiters) w.resolve(); waiters.clear(); ctxRef = undefined; });
+  pi.on('session_shutdown', () => { stopWatching(); for (const w of waiters) w.resolve('shutdown'); waiters.clear(); ctxRef = undefined; });
   pi.on('turn_end', () => { if (watching()) scan(); });
   // A result compacted away before the lead answered after it is named again, one line each, without a new turn.
   pi.on('session_compact', (event, ctx) => {
@@ -138,29 +140,69 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
       { deliverAs: 'steer', triggerTurn: false });
   });
 
+  const inline = (spec: RunSpec) => { foreground.delete(spec.runId); writeDelivery(spec, { state: 'inline', sessionId: sessionId() }); };
+  /** Waits on the given runs; shutdown is reported apart so a caller does not take a live run for an ended one. */
+  const waitFor = (ids: string[] | undefined, ms: number, signal?: AbortSignal) =>
+    new Promise<'ended' | 'timeout' | 'cancelled' | 'shutdown'>(resolve => {
+      let settled = false;
+      const finish = (how: 'ended' | 'timeout' | 'cancelled' | 'shutdown') => { if (settled) return; settled = true; clearTimeout(timer); waiters.delete(waiter); signal?.removeEventListener('abort', abort); resolve(how); };
+      const waiter: Waiter = { runIds: ids && new Set(ids), resolve: finish };
+      const abort = () => finish('cancelled');
+      const timer = setTimeout(() => finish('timeout'), ms);
+      signal?.addEventListener('abort', abort, { once: true });
+      waiters.add(waiter);
+      scan();
+    });
+
   return {
     /** Called after a launch so the watcher runs even when nothing else is pending. */
     kick() { scan(); },
     /** For a backend loaded after session_start (main mode): adopt the running session. */
     start,
     /** Resolves when the given runs (or every live run of the team) end, or after `ms`. */
-    wait(ids: string[] | undefined, ms: number, signal?: AbortSignal) {
-      return new Promise<'ended' | 'timeout' | 'cancelled'>(resolve => {
-        let settled = false;
-        const finish = (how: 'ended' | 'timeout' | 'cancelled') => { if (settled) return; settled = true; clearTimeout(timer); waiters.delete(waiter); signal?.removeEventListener('abort', abort); resolve(how); };
-        const waiter: Waiter = { runIds: ids && new Set(ids), resolve: () => finish('ended') };
-        const abort = () => finish('cancelled');
-        const timer = setTimeout(() => finish('timeout'), ms);
-        signal?.addEventListener('abort', abort, { once: true });
-        waiters.add(waiter);
+    wait: waitFor,
+    /**
+     * member_wait: waits on the given runs (or the runs live now) and holds their results back from the
+     * message queue meanwhile. A run that ended by the time the wait returns has its result handed to the
+     * caller and is recorded as inline, so it never arrives again as a message. A run still live, or any
+     * run when the wait was cancelled or the session closed, is released to be delivered as usual. A run
+     * whose message is already queued is only named: its text is not repeated. A run that a foreground
+     * call holds is left to that call.
+     */
+    async collect(ids: string[] | undefined, ms: number, signal?: AbortSignal): Promise<Collected> {
+      const team = owner.team();
+      const covered = ids ?? (team ? runIds(team).filter(id => isLiveState(currentStatus(team, id)?.state)) : []);
+      const queued: string[] = [], held: string[] = [];
+      for (const runId of covered) {
+        const delivery = team ? readDelivery(team, runId) : undefined;
+        if (delivery?.state === 'delivered' || delivery?.state === 'inline') continue;
+        if (delivery?.state === 'queued' && delivery.sessionId === sessionId()) { queued.push(runId); continue; }
+        if (foreground.has(runId)) continue;
+        foreground.add(runId); held.push(runId);
+      }
+      const results: { runId: string; text: string }[] = [];
+      let how: Collected['how'] = 'cancelled';
+      try {
+        how = await waitFor(covered, ms, signal);
+        if (team && (how === 'ended' || how === 'timeout')) {
+          for (const runId of held) {
+            const spec = readSpec(team, runId), status = currentStatus(team, runId);
+            if (!spec || !status || !finalStates.has(status.state)) continue;
+            results.push({ runId, text: resultMessage(spec, status, readText(runFile(team, runId, 'result.md')) ?? '') });
+            inline(spec);
+          }
+        }
+      } finally {
+        for (const runId of held) foreground.delete(runId);
         scan();
-      });
+      }
+      return { how, covered, queued, results };
     },
     /** A foreground run: its tool call returns the result, unless the call ends first (then `release`). */
     hold(runId: string) { foreground.add(runId); },
     release(runId: string) { foreground.delete(runId); scan(); },
     /** Marks a foreground run's result as returned by its tool call. */
-    inline(spec: RunSpec) { foreground.delete(spec.runId); writeDelivery(spec, { state: 'inline', sessionId: sessionId() }); },
+    inline,
     blockers() {
       let activeRuns = 0, undeliveredResults = 0;
       const team = owner.team();

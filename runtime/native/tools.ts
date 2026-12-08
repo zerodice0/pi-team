@@ -41,9 +41,10 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     deps.launched?.(spec);
     // The board reads these details to pair the call with its run and the result message.
     const details = { runId: spec.runId, role: spec.role, label: spec.label, ...(spec.resumedFrom ? { resumedFrom: spec.resumedFrom } : {}) };
-    if (background) { deps.delivery.kick(); return { ...text(`Started ${spec.role} run ${spec.runId}. Its result arrives as a message; do not poll for it.`), details }; }
+    if (background) { deps.delivery.kick(); return { ...text(`Started ${spec.role} run ${spec.runId}. Its result arrives as a message, or in member_wait if the run ends during a wait; do not poll for it.`), details }; }
     deps.delivery.hold(spec.runId);
     const how = await deps.delivery.wait([spec.runId], 7 * 24 * 3_600_000, signal);
+    if (how === 'shutdown') { deps.delivery.release(spec.runId); return { ...text(`The session closed; run ${spec.runId} keeps running.`), details }; }
     if (how !== 'ended') {
       sendControl(spec.team, spec.runId, { type: 'stop' });
       deps.delivery.release(spec.runId);
@@ -113,13 +114,17 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       return text([statusLine(r), r.status.error && `Error: ${r.status.error}`, `Result: ${runFile(r.team, r.runId, 'result.md')}`,
         u && `Usage: ${u.turns} turns, $${u.cost.toFixed(2)}`, r.spec.resumedFrom && `Resumed from ${r.spec.resumedFrom}`].filter(Boolean).join('\n'));
     } });
-  pi.registerTool({ name: 'member_wait', label: 'Wait for members', description: 'Wait up to 120 s for the given runs, or all live runs, to end.',
+  pi.registerTool({ name: 'member_wait', label: 'Wait for members',
+    description: 'Wait up to 120 s for the given runs, or all live runs, to end. Returns the result of each run that ended meanwhile; it is not sent again.',
     parameters: Type.Object({ runs: Type.Optional(Type.Array(Type.String())), seconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })) }),
     async execute(_id, p, signal) {
       const ids = p.runs?.map(id => own(id).runId);
-      const how = await deps.delivery.wait(ids, (p.seconds ?? 120) * 1000, signal);
-      const rows = listRuns(deps.team(), { limit: 0 }).filter(r => !ids || ids.includes(r.runId));
-      const ended = ids ? ids.map(id => findRun(id, deps.team())).filter((r): r is RunRecord => !!r) : rows;
-      return text(`${how === 'ended' ? 'Ended.' : how === 'timeout' ? 'Still running.' : 'Cancelled.'}\n${ended.map(r => statusLine(r)).join('\n') || 'No live runs.'}`);
+      const { how, covered, queued, results } = await deps.delivery.collect(ids, (p.seconds ?? 120) * 1000, signal);
+      const returned = new Set(results.map(r => r.runId));
+      const rows = covered.filter(id => !returned.has(id)).map(id => findRun(id, deps.team())).filter((r): r is RunRecord => !!r)
+        .map(r => statusLine(r) + (queued.includes(r.runId) ? ' · result already waiting as a message' : ''));
+      const head = how === 'ended' ? 'Ended.' : how === 'timeout' ? 'Still running.' : how === 'shutdown' ? 'Session closed.' : 'Cancelled.';
+      const lines = [head, ...rows, ...(rows.length || results.length ? [] : ['No live runs.'])].join('\n');
+      return text([lines, ...results.map(r => r.text)].join('\n\n'));
     } });
 }

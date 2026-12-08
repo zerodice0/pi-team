@@ -120,6 +120,72 @@ test('a foreground run returns its result in the tool call and sends no message'
   await s.emit('session_shutdown');
 });
 
+test('member_wait returns the result of a run that ends meanwhile, records it inline and sends no message', async () => {
+  const id = team();
+  const s = await lead(id);
+  const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 200 during wait' }));
+  const result = await s.call('member_wait', { seconds: 20 });
+  const reply = result.content[0].text as string;
+  assert.match(reply, /^Ended\./);
+  assert.match(reply, /echo: SLEEP 200 during wait/);
+  assert.match(reply, new RegExp(`Run ${runId} · `));
+  assert.equal(readDelivery(id, runId)?.state, 'inline');
+  s.delivery.kick();
+  await sleep(150);
+  s.delivery.kick();
+  assert.equal(s.sent.length, 0);
+  assert.deepEqual(s.delivery.blockers(), { activeRuns: 0, undeliveredResults: 0 });
+  await s.emit('session_shutdown');
+});
+
+test('a run that ends after member_wait timed out is delivered as a message as usual', async () => {
+  const id = team();
+  const s = await lead(id);
+  const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 2500 after wait' }));
+  const reply = (await s.call('member_wait', { runs: [runId], seconds: 1 })).content[0].text as string;
+  assert.match(reply, /^Still running\./);
+  assert.doesNotMatch(reply, /echo:/);
+  assert.equal(readDelivery(id, runId), undefined);
+  await until(() => s.sent.length === 1, 15_000);
+  assert.match(s.sent[0].message.content, /echo: SLEEP 2500 after wait/);
+  assert.equal(s.sent[0].options.triggerTurn, true);
+  assert.equal(readDelivery(id, runId)?.state, 'queued');
+  await s.emit('session_shutdown');
+});
+
+test('member_wait names a result that is already queued as a message without repeating it', async () => {
+  const id = team();
+  const s = await lead(id);
+  const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 50 queued first' }));
+  await until(() => s.sent.length === 1);
+  assert.equal(readDelivery(id, runId)?.state, 'queued');
+  const reply = (await s.call('member_wait', { runs: [runId], seconds: 5 })).content[0].text as string;
+  assert.match(reply, /result already waiting as a message/);
+  assert.doesNotMatch(reply, /echo:/);
+  assert.equal(readDelivery(id, runId)?.state, 'queued');
+  assert.equal(s.sent.length, 1);
+  await s.emit('session_shutdown');
+});
+
+test('cancelling member_wait releases a live run without recording it inline', async () => {
+  const id = team();
+  const s = await lead(id);
+  const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 never ends' }));
+  await until(() => readStatus(id, runId)?.state === 'running', 20_000);
+  const abort = new AbortController();
+  const waiting = s.call('member_wait', { runs: [runId], seconds: 60 }, abort.signal);
+  await sleep(100);
+  abort.abort();
+  const reply = (await waiting).content[0].text as string;
+  assert.match(reply, /^Cancelled\./);
+  assert.equal(readDelivery(id, runId), undefined);
+  // The run is no longer held back: when it ends, its result is sent.
+  await s.call('member_stop', { run: runId, mode: 'stop' });
+  await until(() => s.sent.length === 1, 20_000);
+  assert.notEqual(readDelivery(id, runId)?.state, 'inline');
+  await s.emit('session_shutdown');
+});
+
 test('role and host caps refuse a launch with a short reason', async () => {
   const id = team();
   const s = await lead(id, 1);

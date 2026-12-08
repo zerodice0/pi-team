@@ -230,7 +230,7 @@ interface MemberRuntime {
 | `member_status` | `run?` | 이 세션이 소유한 run 목록이나 하나의 상태, 단계, 비용을 돌려줍니다. |
 | `member_wait` | `runs?`, `seconds?` | run이 끝나거나 우편이 올 때까지 기다립니다. `bg_wait`를 대신합니다. |
 
-실제 구현(`runtime/native/tools.ts`): `member_run`에는 `output`이 없습니다. `member_resume`은 `background?`도 받고, `member_steer`는 `afterTurn?`을 받으면 `follow_up`으로 보냅니다. `member_wait`는 run이 끝나거나 시간이 다 될 때까지 기다리며(최대 120초), 우편이 와도 돌아오지 않습니다.
+실제 구현(`runtime/native/tools.ts`): `member_run`에는 `output`이 없습니다. `member_resume`은 `background?`도 받고, `member_steer`는 `afterTurn?`을 받으면 `follow_up`으로 보냅니다. `member_wait`는 run이 끝나거나 시간이 다 될 때까지 기다리며(최대 120초), 우편이 와도 돌아오지 않습니다. 기다리는 동안 끝난 run(지정한 `runs`, 생략하면 호출 시점에 살아 있던 run)의 결과는 `resultMessage` 형식으로 도구 결과에 넣고 `inline`으로 기록하므로 메시지로 다시 오지 않습니다. 대기 중에는 그 run들의 메시지 전달을 붙잡아 두며, 시간이 다 됐거나 취소된 뒤에도 살아 있는 run은 붙잡기를 풀어 평소처럼 끝날 때 메시지로 받습니다. 대기 전에 이미 메시지로 대기열에 들어간 run은 본문을 되풀이하지 않고 "result already waiting as a message"라고만 적습니다. 대기 취소나 세션 종료 때는 이미 끝난 run도 `inline`으로 기록하지 않고 메시지 경로에 맡깁니다.
 
 - 팀장과 메인 모드의 도구 허용 목록에서 `subagent`, `subagents_enable`, `subagent_supervisor`, `bg_wait`를 빼고 `member_*`를 넣습니다.
 - 역할 검사, preset에 없는 역할 차단, image 역할 비활성 검사, 동시 실행 제한은 도구 안에서 합니다. 가드 코드(`index.ts` 290~330행, `main.ts` 565~640행)는 대부분 사라집니다.
@@ -242,7 +242,7 @@ interface MemberRuntime {
      - 실제 구현(`delivery.ts` `resultMessage`, `fence.ts`): 메시지는 머리줄(`Member <역할> <상태>: <라벨>`), 빈 줄, 한 줄 데이터 알림(`resultNotice`), `----- begin result <난수 16자리 hex> -----`, 본문, `----- end result <같은 난수> -----`, 잘렸으면 `[cut]`, 빈 줄, run ID·상태·오류·`result.md` 경로를 담은 줄 순서입니다. 본문 상한은 `RESULT_TEXT_MAX` 2,100자이고, 알림과 펜스 줄이 약 190자를 더합니다. 구성원의 답은 다른 에이전트가 쓴 글이므로 펜스 안에 두며, 펜스 ID는 구성원이 미리 알 수 없는 난수입니다. 메시지 전체는 여전히 2,700자 이하이고 `native-runtime.test.ts`가 확인합니다.
      - 소유 세션은 팀 `runs/` 폴더를 `fs.watch`(하위 폴더 포함)와 3초 폴링으로 보고, 팀장 턴이 끝날 때도 다시 확인합니다. 결과를 보낼 세션은 run이 끝날 때 팀을 이끄는 세션입니다.
   2. 그 항목이 세션에 실제로 들어간 것을 확인한 뒤에야 `delivery.json`을 `delivered`로 바꿉니다. 팀 우편에서 이미 쓰는 규칙과 같습니다.
-  3. foreground run은 도구 결과로 돌려주므로 별도로 전달하지 않습니다(`inline`).
+  3. foreground run은 도구 결과로 돌려주므로 별도로 전달하지 않습니다(`inline`). `member_wait`가 기다리는 동안 끝나 그 도구 결과로 돌려준 run도 같습니다.
 - **받는 쪽**: 결과는 세션 파일이 아니라 팀 주소(`lead@<team>`)로 보냅니다. 메인 모드 handoff는 새 세션이 메인 팀 ID를 넘겨받으므로, 전환 뒤에 끝난 run의 결과도 새 세션이 받습니다.
 - **질문**(실제 구현은 이 목록 끝에 적었습니다):
   - `team_send`에 새 필드 `expectsReply`와 `kind`를 더합니다. 지금은 `to`, `body`, `subject`, `replyTo`, `refs`만 받습니다.
@@ -382,7 +382,7 @@ interface MemberRuntime {
 - **도구 목록을 세션 도중 바꾸지 않습니다.** 팀장은 시작할 때부터 `member_*`를 갖고, 메인 모드는 켜는 순간 한 번만 더합니다(지금과 같음). 도구 목록이 바뀌면 프롬프트 캐시를 처음부터 다시 씁니다.
 - **resume은 같은 시스템 프롬프트 파일, 같은 `--tools`, 같은 확장 목록으로 띄웁니다.** 그래야 세션 앞부분이 캐시에 그대로 맞습니다. 모델을 바꾸는 resume만 캐시를 새로 씁니다(지금과 같음).
 - **구성원 캐시 보존은 지금처럼 5분입니다.** 사용자가 정한 `PI_SUBAGENT_CACHE_RETENTION` 값을 자식의 `PI_CACHE_RETENTION`으로 넘깁니다. 실제 구현에서 설정 이름은 `PI_TEAM_MEMBER_CACHE_RETENTION`이고, 옛 이름도 읽습니다(5.3).
-- **`member_status`와 `member_wait`의 결과는 run 하나에 한 줄입니다.** 전체 기록과 `events.jsonl`은 화면에서만 읽고 모델에게 보내지 않습니다.
+- **`member_status`와 `member_wait`의 결과는 run 하나에 한 줄입니다.** 다만 `member_wait`가 대기 중 끝난 run의 결과를 돌려줄 때는 그 run의 한 줄 대신 `resultMessage`(본문 2,100자 상한)를 run당 한 번 넣습니다. 전체 기록과 `events.jsonl`은 화면에서만 읽고 모델에게 보내지 않습니다.
 - **4단계 비교에 토큰을 넣습니다.** 같은 과제를 두 백엔드로 돌려 팀장과 구성원의 입력·캐시 읽기·캐시 쓰기·출력 토큰을 비교하고, 새 런타임이 더 많으면 기본값을 바꾸지 않습니다.
 
 ### 5.18 로드 범위와 메모리
