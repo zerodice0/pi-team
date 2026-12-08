@@ -2,7 +2,7 @@
 // if it is still there. A signal goes out only while the pid is certainly still the run's process (same
 // start time and boot as the member recorded), so a recycled pid never takes a signal meant for a member.
 import { identityDiffers, pidLive, processIdentityAsync } from '../../registry.ts';
-import { isLiveState, readStatus, writeStatus, type RunSpec, type RunState, type RunStatus } from './store.ts';
+import { isLiveState, readSpec, readStatus, writeStatus, type RunSpec, type RunState, type RunStatus } from './store.ts';
 
 /** Waits between the steps; tests shorten them. */
 export const killTiming = {
@@ -19,7 +19,8 @@ export const killTiming = {
 /** `same`: the recorded process holds the pid. `gone`: it does not exist any more. `unknown`: not provable either way. */
 export type PidCheck = 'same' | 'gone' | 'unknown';
 export async function checkProcess(pid: number | undefined, identity: string | undefined): Promise<PidCheck> {
-  if (!pid || !pidLive(pid)) return 'gone';
+  // Pid 1 and below are never a member (kill(-1) would reach every process the user owns).
+  if (!pid || pid <= 1 || !pidLive(pid)) return 'gone';
   if (!identity) return 'unknown';
   // The lookup has its own timeout and does not block the session; a loaded host gets one more try.
   const current = await processIdentityAsync(pid) ?? await processIdentityAsync(pid);
@@ -53,10 +54,15 @@ export function endRun(team: string, runId: string, how: Ending): Promise<void> 
   const job = (async () => {
     const signal = async (name: 'SIGTERM' | 'SIGKILL') => {
       const status = readStatus(team, runId);
+      const spec = readSpec(team, runId);
+      // The pid the launcher recorded, not the one in status.json: the member can rewrite that file, and a
+      // signal to a group must never reach another process or, with pid 1, everything the user owns.
+      const pid = spec?.pid ?? status?.pid;
+      const identity = spec?.identity ?? (status?.pid === pid ? status?.identity : undefined);
       // The process decides, not the run's state: a member that wrote its final state and then hung while
       // shutting down is still a process to end.
-      if (!status || await checkProcess(status.pid, status.identity) !== 'same') return false;
-      try { process.kill(-status.pid!, name); } catch { return false; }
+      if (await checkProcess(pid, identity) !== 'same') return false;
+      try { process.kill(-pid!, name); } catch { return false; }
       return true;
     };
     if (!await signal('SIGTERM')) { await record(team, runId, how, false); return; }

@@ -19,6 +19,8 @@ export interface RunSpec {
   resumedFrom?: string;
   sessionFile?: string;
   createdAt: number;
+  /** The process the launcher started, and its start time. Signals go to this, not to the pid in status.json, which the member rewrites. */
+  pid?: number; identity?: string;
 }
 /** Written by the member process, except `starting` (launcher) and `lost` (any reader). */
 export interface RunStatus {

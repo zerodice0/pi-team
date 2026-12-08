@@ -79,6 +79,7 @@ test('a background run starts detached, reports to its folder and delivers its r
   const runId = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 100 hello' }));
   const spec = JSON.parse(readFileSync(runFile(id, runId, 'spec.json'), 'utf8')) as RunSpec;
   assert.equal(spec.background, true);
+  assert.ok(spec.pid && spec.pid > 1, 'the launcher records the pid it started');
   assert.equal(readFileSync(runFile(id, runId, 'brief.md'), 'utf8'), 'SLEEP 100 hello');
   await until(() => s.sent.length === 1);
   assert.equal(s.sent[0].message.customType, 'pi-team-run-result');
@@ -359,6 +360,16 @@ test('no signal goes to a pid that cannot be shown to be the run\'s process', as
     await endRun(id, unknown, { state: 'stopped' });
     assert.equal(pidLive(pid), true);
     assert.equal(readStatus(id, unknown)?.state, 'running');
+    // The member rewrote status.json to name another live process with its true start time; the launcher's record says otherwise.
+    const forged = fixture(3, real);
+    writeJson(runFile(id, forged, 'spec.json'), { ...JSON.parse(readFileSync(runFile(id, forged, 'spec.json'), 'utf8')), pid: 2 ** 22 + 7, identity: 'other' });
+    await endRun(id, forged, { state: 'stopped' });
+    assert.equal(pidLive(pid), true, 'the pid in status.json got no signal');
+    // Whatever status.json says, pid 1 is never a target.
+    const init = fixture(4, processIdentity(1));
+    writeJson(runFile(id, init, 'status.json'), { v: 1, state: 'running', pid: 1, identity: processIdentity(1), at: Date.now() });
+    await endRun(id, init, { state: 'stopped' });
+    assert.equal(readStatus(id, init)?.state, 'stopped', 'ended on record without a signal (kill(-1) would have thrown or hit everything)');
   } finally { bystander.kill('SIGKILL'); }
 });
 

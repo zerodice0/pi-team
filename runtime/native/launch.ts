@@ -114,6 +114,8 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
         const identity = processIdentity(child.pid) ?? processIdentity(child.pid);
         const status = readStatus(spec.team, runId);
         if (status?.state === 'starting') writeStatus(spec.team, runId, { ...status, pid: child.pid, identity, at: Date.now() });
+        Object.assign(spec, { pid: child.pid, identity });
+        writeAtomic(runFile(spec.team, runId, 'spec.json'), JSON.stringify(spec) + '\n');
       }
       child.unref();
     } finally { for (const fd of fds) closeSync(fd); }
