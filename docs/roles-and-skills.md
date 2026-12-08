@@ -92,11 +92,11 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 | `repo_diff` | `<base>..<target>`(또는 `...`) 사이의 변경 파일 목록, 추가·삭제 줄 수, diff를 보여 줍니다. 경로 제한과 `statOnly`를 지원합니다. |
 | `repo_log` | 커밋 이력(해시, 날짜, 작성자, 제목)을 경로와 개수(기본 20)로 제한해 보여 줍니다. `files`로 커밋별 변경 파일을 붙입니다. |
 | `repo_scan` | 비공개 키, 클라우드·API 토큰, 추적 중인 `.env` 파일, 하드코딩된 비밀번호, 셸 `eval`과 `curl \| sh`를 찾습니다. 작업 트리, 커밋, 또는 범위에서 추가된 줄만 검사하며, 알려진 형태의 비밀 값(토큰, 비공개 키 본문, `.npmrc`의 인증 값, `.env`·YAML의 따옴표 없는 값 등)은 가려서 출력합니다. 이 마스킹은 실수로 비밀이 기록에 남는 일을 줄이는 최선 노력이며, 보안 경계는 아닙니다. 같은 파일을 다른 도구로도 읽을 수 있고, 패턴에 맞지 않는 값은 가려지지 않습니다. `.env.example` 같은 템플릿과 자리표시 값은 결과에서 뺍니다. |
-| `repo_audit` | `Cargo.lock`이 있으면 `cargo audit`, `package-lock.json`이 있으면 `npm audit --json`을 실행해 같은 형식으로 요약합니다. 도구가 설치되어 있지 않으면 실행하지 않고 그렇다고 보고합니다. 네트워크가 필요할 수 있습니다. |
+| `repo_audit` | `Cargo.lock`이 있으면 `cargo audit`, `package-lock.json`이 있으면 `npm audit --json`을 실행해 같은 형식으로 요약합니다. 도구가 설치되어 있지 않으면 실행하지 않고 그렇다고 보고합니다. lock 파일이 심볼릭 링크이면 읽지 않고 오류로 보고합니다. 임시 사본에서는 프로젝트의 `.npmrc`가 적용되지 않아 비공개 scope의 패키지 이름이 기본 registry로 갈 수 있으므로, 프로젝트에 `.npmrc`가 있거나 lock 파일이 기본이 아닌 registry에서 받은 패키지를 담고 있으면 `npm audit`을 실행하지 않고 `skipped`와 그 이유를 보고합니다. 네트워크가 필요할 수 있습니다. |
 
 저장소를 바꾸지 않도록 다음을 지킵니다. 이 내용은 `tools/tests/`의 임시 git 저장소 테스트로, 실행 전후의 `git status --porcelain`, `.git` 아래 파일, `.git/index`의 수정 시간이 같은지 확인합니다.
 
-- git은 셸 없이 인수 배열로 호출하며 `--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`을 쓰므로 `git status` 같은 인덱스 갱신이 일어나지 않습니다. 저장소 설정에 있는 `core.fsmonitor`, 외부 diff, pager, hook은 실행하지 않습니다.
+- git은 셸 없이 인수 배열로 호출하며 `--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`을 쓰므로 `git status` 같은 인덱스 갱신이 일어나지 않습니다. 저장소 설정에 있는 `core.fsmonitor`, 외부 diff, pager, hook은 실행하지 않고, `log.showSignature=false`와 `GIT_NO_LAZY_FETCH=1`을 지정하므로 서명 검증(`gpg.program`)이 돌지 않으며 partial clone에서 빠진 객체를 원격에서 받아 오지도 않습니다. 범위 검사(`repo_scan`의 `range`)는 diff 접두사를 `a/`, `b/`로 고정해 사용자의 `diff.noprefix` 같은 설정에 영향을 받지 않습니다.
 - `-`로 시작하는 리비전은 거부하고, 경로는 저장소 안으로 제한합니다. `.git` 안과 저장소 밖을 가리키는 심볼릭 링크는 읽지 않습니다.
 - `repo_audit`은 lock 파일을 임시 폴더에 복사해서 실행하며(`npm audit --package-lock-only --ignore-scripts`, `cargo audit --file`), 저장소의 lock 파일을 건드리지 않습니다.
 - 출력은 도구마다 60000바이트로 제한하고 잘렸다는 표시를 붙입니다. 하위 프로세스는 제한 시간이 지나면 프로세스 그룹째 종료합니다.

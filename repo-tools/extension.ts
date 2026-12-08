@@ -47,7 +47,7 @@ const definitions: Definition[] = [
       kind: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('secrets'), Type.Literal('risks')])), max: Type.Optional(count('Most findings to show (default 100).', 2000)) }),
     args: p => [...opt('rev', p.rev), ...opt('range', p.range), ...many('glob', p.glob), ...opt('kind', p.kind), ...opt('max', p.max)] },
   { name: 'repo_audit', label: 'Audit dependencies', command: 'audit',
-    description: 'Run cargo audit (Cargo.lock) and npm audit (package-lock.json) when those tools are installed, and summarise advisories in one format. Reports a tool as unavailable when it is missing. Never modifies the repository. May need network access.',
+    description: 'Run cargo audit (Cargo.lock) and npm audit (package-lock.json) when those tools are installed, and summarise advisories in one format. Reports a tool as unavailable when it is missing, and skips npm audit (saying why) when the project has an .npmrc or the lock file uses another registry. Never modifies the repository. May need network access.',
     parameters: Type.Object({ rev, only: Type.Optional(Type.Union([Type.Literal('cargo'), Type.Literal('npm')])) }),
     args: p => [...opt('rev', p.rev), ...opt('only', p.only)] },
 ];

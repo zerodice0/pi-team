@@ -226,6 +226,62 @@ fn audit_runs_npm_on_a_copy_and_summarises_the_result() {
 }
 
 #[cfg(unix)]
+fn audit_with_stub_npm(dir: &std::path::Path) -> String {
+    let marker = dir.join("../npm-ran.log");
+    let _ = std::fs::remove_file(&marker);
+    let stubs = stub_dir(&[("npm", &format!("[ \"$1\" = audit ] || exit 0\necho '{{}}' > '{}'\necho '{{}}'", marker.display()))]);
+    let out =
+        std::process::Command::new(bin()).args(["audit", "--repo", dir.to_str().unwrap()]).env("PATH", stubs.path()).output().unwrap();
+    let text = ok(out);
+    let ran = marker.exists();
+    let _ = std::fs::remove_file(&marker);
+    format!("{}\nnpm ran: {ran}", text)
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_does_not_follow_lock_file_links_out_of_the_repository() {
+    let f = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "package-lock.json", "{\"lockfileVersion\":3}\n");
+    std::os::unix::fs::symlink(outside.path().join("package-lock.json"), f.path().join("package-lock.json")).unwrap();
+    write(f.path(), "package.json", "{}\n");
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "linked lock"]);
+    let text = audit_with_stub_npm(f.path());
+    assert!(text.contains("package-lock.json is a symbolic link") && text.contains("npm ran: false"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_skips_npm_when_a_private_registry_could_be_involved() {
+    let f = fixture();
+    write(f.path(), "package.json", "{}\n");
+    write(
+        f.path(),
+        "package-lock.json",
+        "{\"packages\":{\"node_modules/@corp/a\":{\"resolved\":\"https://npm.corp.example/@corp/a/-/a-1.0.0.tgz\"}}}\n",
+    );
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "private lock"]);
+    let text = audit_with_stub_npm(f.path());
+    assert!(text.contains("skipped") && text.contains("npm.corp.example") && text.contains("npm ran: false"), "{text}");
+
+    write(
+        f.path(),
+        "package-lock.json",
+        "{\"packages\":{\"node_modules/a\":{\"resolved\":\"https://registry.npmjs.org/a/-/a-1.0.0.tgz\"}}}\n",
+    );
+    git(f.path(), &["commit", "-q", "-am", "public lock"]);
+    assert!(audit_with_stub_npm(f.path()).contains("npm ran: true"));
+    write(f.path(), ".npmrc", "@corp:registry=https://npm.corp.example/\n");
+    git(f.path(), &["add", "."]);
+    git(f.path(), &["commit", "-q", "-m", "npmrc"]);
+    let text = audit_with_stub_npm(f.path());
+    assert!(text.contains("skipped") && text.contains(".npmrc") && text.contains("npm ran: false"), "{text}");
+}
+
+#[cfg(unix)]
 #[test]
 fn audit_reports_missing_tools_instead_of_failing() {
     let f = fixture();

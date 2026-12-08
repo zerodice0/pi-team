@@ -6,6 +6,7 @@ use crate::args::{Args, Spec};
 use crate::git::{clean_path, Repo};
 use crate::output::{clip, Out, DEFAULT_MAX_BYTES, HARD_MAX_BYTES};
 use crate::proc::{available, run_limited};
+use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -27,7 +28,7 @@ pub struct Advisory {
 pub struct Report {
     pub tool: &'static str,
     pub lockfile: String,
-    /// ok, vulnerable, unavailable or error
+    /// ok, vulnerable, unavailable, skipped or error
     pub status: &'static str,
     pub note: String,
     pub counts: BTreeMap<String, usize>,
@@ -140,7 +141,38 @@ pub fn parse_npm(lockfile: &str, stdout: &str) -> Report {
     report
 }
 
-type Reader = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
+/// What reading one tracked file gave.
+pub enum Read {
+    Found(Vec<u8>),
+    Missing,
+    /// Not read on purpose (a symbolic link, a path that leaves the repository, a file that is too large).
+    Refused(String),
+}
+
+type Reader = Box<dyn Fn(&str) -> Read>;
+
+const MAX_READ: u64 = 64 * 1024 * 1024;
+
+/// Reads a work tree file the way `show` and `scan` do: a symbolic link is never followed, and the
+/// file must lie inside the repository.
+fn read_worktree(root: &std::path::Path, path: &str) -> Read {
+    let full = root.join(path);
+    let Ok(meta) = std::fs::symlink_metadata(&full) else { return Read::Missing };
+    if meta.file_type().is_symlink() {
+        return Read::Refused(format!("{path} is a symbolic link, which is not read"));
+    }
+    if !meta.is_file() {
+        return Read::Refused(format!("{path} is not a regular file"));
+    }
+    if meta.len() > MAX_READ {
+        return Read::Refused(format!("{path} is larger than {} MB", MAX_READ / 1_000_000));
+    }
+    match full.canonicalize() {
+        Ok(real) if real.starts_with(root) => {}
+        _ => return Read::Refused(format!("{path} resolves outside the repository")),
+    }
+    std::fs::read(&full).map_or(Read::Missing, Read::Found)
+}
 
 fn find_locks(repo: &Repo, rev: Option<&str>) -> Result<(Vec<String>, Reader), String> {
     let root = repo.root.clone();
@@ -148,7 +180,7 @@ fn find_locks(repo: &Repo, rev: Option<&str>) -> Result<(Vec<String>, Reader), S
         None => {
             let list = repo.run_ok(&["ls-files", "-z"], 32 * 1024 * 1024)?;
             let paths = String::from_utf8_lossy(&list.stdout).split('\0').map(str::to_string).collect::<Vec<_>>();
-            Ok((paths, Box::new(move |p| std::fs::read(root.join(p)).ok())))
+            Ok((paths, Box::new(move |p| read_worktree(&root, p))))
         }
         Some(hash) => {
             let list = repo.run_ok(&["ls-tree", "-r", "--name-only", "-z", "--end-of-options", hash], 32 * 1024 * 1024)?;
@@ -158,11 +190,11 @@ fn find_locks(repo: &Repo, rev: Option<&str>) -> Result<(Vec<String>, Reader), S
                 paths,
                 Box::new(move |p| {
                     let probe = Repo { root: root.clone() };
-                    probe
-                        .run(&["cat-file", "blob", &format!("{hash}:{p}")], 64 * 1024 * 1024)
-                        .ok()
-                        .filter(|o| o.code == 0)
-                        .map(|o| o.stdout)
+                    match probe.run(&["cat-file", "blob", &format!("{hash}:{p}")], MAX_READ as usize) {
+                        Ok(o) if o.code == 0 && !o.truncated => Read::Found(o.stdout),
+                        Ok(o) if o.truncated => Read::Refused(format!("{p} is larger than {} MB", MAX_READ / 1_000_000)),
+                        _ => Read::Missing,
+                    }
                 }),
             ))
         }
@@ -197,13 +229,41 @@ fn audit_cargo(lockfile: &str, content: &[u8], timeout: Duration) -> Report {
     }
 }
 
-fn audit_npm(lockfile: &str, content: &[u8], package_json: Option<Vec<u8>>, timeout: Duration) -> Report {
+/// Why `npm audit` would send package names to the wrong place, or `None` when it is safe to run.
+///
+/// The audit runs in a scratch directory, so the project's `.npmrc` (which maps a private scope to its own
+/// registry) is not in effect there, and npm would send those package names to the default registry. A
+/// project that has an `.npmrc`, or a lock file that resolves packages from another registry, is therefore
+/// not audited by npm.
+fn private_registry_reason(content: &[u8], npmrc: Option<&str>) -> Option<String> {
+    if let Some(path) = npmrc {
+        return Some(format!(
+            "the project has {path}, which is not applied in the scratch copy, so package names could go to the default registry"
+        ));
+    }
+    let text = String::from_utf8_lossy(content);
+    let resolved = Regex::new(r#""resolved"\s*:\s*"(https?://[^"/]+)"#).unwrap();
+    for caps in resolved.captures_iter(&text) {
+        let host = caps[1].split("://").nth(1).unwrap_or("");
+        if !matches!(host, "registry.npmjs.org" | "registry.yarnpkg.com") {
+            return Some(format!("the lock file resolves packages from {host}, a registry that is not the default one"));
+        }
+    }
+    None
+}
+
+fn audit_npm(lockfile: &str, content: &[u8], package_json: Read, npmrc: Option<&str>, timeout: Duration) -> Report {
     if !available("npm", &["--version"]) {
         return Report::new("npm audit", lockfile, "unavailable", "npm is not installed");
     }
-    let Some(package_json) = package_json else {
-        return Report::new("npm audit", lockfile, "error", "package.json next to the lock file is missing");
+    let package_json = match package_json {
+        Read::Found(bytes) => bytes,
+        Read::Missing => return Report::new("npm audit", lockfile, "error", "package.json next to the lock file is missing"),
+        Read::Refused(why) => return Report::new("npm audit", lockfile, "error", why),
     };
+    if let Some(reason) = private_registry_reason(content, npmrc) {
+        return Report::new("npm audit", lockfile, "skipped", format!("npm audit not run: {reason}"));
+    }
     let scratch = match tempfile::Builder::new().prefix("pi-team-audit-").tempdir() {
         Ok(d) => d,
         Err(e) => return Report::new("npm audit", lockfile, "error", e.to_string()),
@@ -262,15 +322,24 @@ pub fn run(argv: &[String]) -> Result<String, String> {
             break;
         }
         clean_path(&repo.root, path)?;
-        let Some(content) = read(path) else {
-            reports.push(Report::new(if is_cargo { "cargo audit" } else { "npm audit" }, path, "error", "cannot read the lock file"));
-            continue;
+        let content = match read(path) {
+            Read::Found(content) => content,
+            other => {
+                let why = match other {
+                    Read::Refused(why) => why,
+                    _ => "cannot read the lock file".to_string(),
+                };
+                reports.push(Report::new(if is_cargo { "cargo audit" } else { "npm audit" }, path, "error", why));
+                continue;
+            }
         };
         if is_cargo {
             reports.push(audit_cargo(path, &content, timeout));
         } else {
             let dir = path.strip_suffix("package-lock.json").unwrap_or("");
-            reports.push(audit_npm(path, &content, read(&format!("{dir}package.json")), timeout));
+            // A `.npmrc` next to the lock file or at the top of the repository changes where npm talks to.
+            let npmrc = [format!("{dir}.npmrc"), ".npmrc".to_string()].into_iter().find(|p| !matches!(read(p), Read::Missing));
+            reports.push(audit_npm(path, &content, read(&format!("{dir}package.json")), npmrc.as_deref(), timeout));
         }
     }
     if args.flag("json") {
@@ -311,6 +380,15 @@ pub fn run(argv: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_registries_and_npmrc_files_keep_npm_audit_from_running() {
+        let public = br#"{"packages":{"node_modules/a":{"resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz"},"":{}}}"#;
+        assert!(private_registry_reason(public, None).is_none());
+        let private = br#"{"packages":{"node_modules/@corp/a":{"resolved":"https://npm.corp.example/@corp/a/-/a-1.0.0.tgz"}}}"#;
+        assert!(private_registry_reason(private, None).unwrap().contains("npm.corp.example"));
+        assert!(private_registry_reason(public, Some("web/.npmrc")).unwrap().contains("web/.npmrc"));
+    }
 
     #[test]
     fn parses_npm_output() {
