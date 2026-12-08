@@ -122,7 +122,8 @@ async def trial(label, cli):
                 def resumed(messages):
                     texts = [json.dumps(m['content']) for m in messages if m.get('role') == 'user']
                     return texts, any(t.count('Continue from the Next line under Resume') for t in texts)
-                deadline = time.monotonic() + (6 if resume else .5)
+                # A heavily loaded host can start the turn late, so the no-resume case also waits generously.
+                deadline = time.monotonic() + (10 if resume else 3)
                 while True:
                     messages = (await request('get_messages'))['messages']
                     state = await request('get_state')

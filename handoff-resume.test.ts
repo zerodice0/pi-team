@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseResume, RESUME_MESSAGE, RESUME_REQUEST, resumes } from './handoff/resume.ts';
+import { parseResume, quiet, RESUME_MESSAGE, RESUME_REQUEST, resumes } from './handoff/resume.ts';
 
 const doc = (resume: string) => `## Goal and user constraints\nShip it.\n\n## Open items and next step\n1. Merge.\n\n${resume}`;
 
@@ -23,6 +23,7 @@ for (const [name, resume] of [
   ['an answer with extra words', '## Resume\nContinue: yes, after checking\nNext: Do it.'],
   ['a missing next action', '## Resume\nContinue: yes\nNext:\nReport: x'],
   ['a missing continue line', '## Resume\nNext: Do it.\nReport: x'],
+  ['a heading level other than ## or ###', '#### Resume\nContinue: yes\nNext: Do it.'],
   ['a section that is not a heading of its own', 'Resume\nContinue: yes\nNext: Do it.'],
   ['a section cut off by another heading', '## Resume\n## Open items and next step\nContinue: yes\nNext: Do it.'],
 ] as const) {
@@ -50,4 +51,27 @@ test('only a threshold switch with a yes continues; an idle switch never does', 
 test('the fixed text stays short and never embeds generated text', () => {
   assert.ok(RESUME_REQUEST.length < 400 && RESUME_MESSAGE.length < 300);
   assert.ok(!RESUME_MESSAGE.includes('${'));
+});
+
+test('the heading is found in any case and at level ## or ###, and a sibling heading ends the section', () => {
+  for (const heading of ['## RESUME', '### Resume', '##  resume  ']) {
+    assert.deepEqual(parseResume(doc(`${heading}\nContinue: yes\nNext: Do it.\nReport: Working.`)), { proceed: true, report: 'Working.' }, heading);
+  }
+  assert.equal(parseResume(doc('### Resume\n## Other\nContinue: yes\nNext: Do it.')).proceed, false);
+  assert.equal(parseResume(doc('## Resume\nContinue: no\nNext: x\n### Detail\nContinue: yes')).proceed, false);
+  // The answer is still only "Continue: yes", whatever the heading looks like.
+  assert.equal(parseResume(doc('### resume\nContinue: Maybe\nNext: Do it.')).proceed, false);
+});
+
+test('a resume turn needs a quiet session: not busy, nothing queued, no draft in the TUI editor', () => {
+  const session = (over: Partial<{ mode: string; idle: boolean; pending: boolean; draft: string }> = {}) => {
+    const v = { mode: 'tui', idle: true, pending: false, draft: '', ...over };
+    return { mode: v.mode, isIdle: () => v.idle, hasPendingMessages: () => v.pending, ui: { getEditorText: () => v.draft } };
+  };
+  assert.equal(quiet(session()), true);
+  assert.equal(quiet(session({ idle: false })), false);
+  assert.equal(quiet(session({ pending: true })), false);
+  assert.equal(quiet(session({ draft: 'half-typed' })), false);
+  // Without a TUI the editor text does not exist and is not consulted.
+  assert.equal(quiet(session({ mode: 'rpc', draft: 'ignored' })), true);
 });

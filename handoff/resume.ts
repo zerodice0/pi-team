@@ -11,15 +11,18 @@ const clean = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').re
 /** Reads the optional resume section of a handoff document. Anything unexpected means "do not resume". */
 export function parseResume(text: string): Resume {
   const lines = text.split('\n').map(line => line.trimEnd());
-  const start = lines.findLastIndex(line => line === `## ${RESUME_HEADING}`);
+  // The title may differ in case, and a model may use ### instead of ##. The answer is still judged only by "Continue: yes".
+  const heading = /^(#{2,3})[ \t]+resume[ \t]*$/i;
+  const start = lines.findLastIndex(line => heading.test(line));
   if (start < 0) return { proceed: false };
+  const level = heading.exec(lines[start]!)![1]!.length;
   const section: string[] = [];
-  for (const line of lines.slice(start + 1)) { if (/^## /.test(line)) break; section.push(line); }
+  for (const line of lines.slice(start + 1)) { if (new RegExp(`^#{1,${level}}[ \\t]`).test(line)) break; section.push(line); }
   const fields: Record<string, string[]> = {};
   let key: string | undefined;
   for (const line of section) {
     const found = /^[\s*_`-]*(Continue|Next|Report)[*_`]*\s*:[*_`]*\s*(.*)$/i.exec(line);
-    if (found) { key = found[1]!.toLowerCase(); fields[key] = [found[2]!]; }
+    if (found) { const name = found[1]!.toLowerCase(); key = name in fields ? undefined : name; if (key) fields[key] = [found[2]!]; } // the first of a repeated key wins
     else if (!line.trim()) key = undefined;
     else if (key === 'report') fields.report!.push(line);
   }
@@ -30,3 +33,7 @@ export function parseResume(text: string): Resume {
 
 /** Only a threshold switch continues work. After an idle switch the agent had stopped to wait for the user. */
 export const resumes = (reason: 'threshold' | 'idle', resume: Resume | undefined) => reason === 'threshold' && resume?.proceed === true;
+
+/** A turn may start only in a quiet session: nothing running or queued and no draft in the TUI editor. */
+export const quiet = (next: { mode?: string; isIdle(): boolean; hasPendingMessages(): boolean; ui: { getEditorText(): string } }) =>
+  next.isIdle() && !next.hasPendingMessages() && (next.mode !== 'tui' || next.ui.getEditorText() === '');

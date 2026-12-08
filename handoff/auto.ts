@@ -4,7 +4,7 @@ import { AUTO_INSTRUCTIONS, compactTurn, settingsOf } from './fallback.ts';
 import { LEAD_EVENT, registerGuards, type LeadClaim, type TeamStatus } from './guards.ts';
 import { registerManual } from './manual.ts';
 import { AttemptState, thresholdAction } from './policy.ts';
-import { parseResume, RESUME_HEADING, RESUME_MESSAGE, RESUME_REQUEST, resumes, type Resume } from './resume.ts';
+import { parseResume, RESUME_HEADING, RESUME_MESSAGE, quiet, RESUME_REQUEST, resumes, type Resume } from './resume.ts';
 import { loadSettings, persistSettings, saveAuto, type Settings } from './storage.ts';
 import { registerWarmer } from './warm.ts';
 import { discardMainHandoff, prepareMainHandoff } from '../main.ts';
@@ -327,8 +327,7 @@ export function registerAutoHandoff(pi: ExtensionAPI, refreshWork: (ctx: Extensi
         // One notice: pi replaces a status line that directly follows another status line.
         tell(next, `Automatic handoff ready: ${doc}${report ? `\n${report}` : ''}`);
         // Start the turn without awaiting it, so the switch command finishes and releases its reservations first.
-        const editorEmpty = next.mode !== 'tui' || next.ui.getEditorText() === '';
-        if (resumes(a.reason, a.resume) && next.isIdle() && !next.hasPendingMessages() && editorEmpty) {
+        if (resumes(a.reason, a.resume) && quiet(next)) {
           next.sendUserMessage(RESUME_MESSAGE).catch(error => console.error(`Automatic handoff could not resume: ${maskSecrets(String(error))}`));
         }
       } });
