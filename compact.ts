@@ -16,7 +16,9 @@ const leadInstructions = 'Keep the team goal and user instructions verbatim, eve
 const memberInstructions = 'Keep the task brief verbatim (Goal, Do, Do not, Done when, Limits, Report), every instruction from the lead, what is done and what is left, files changed, the notes file, checks run with their results, artifact paths and open problems. Drop file contents, command output and image details already summarized.';
 
 type Prepare = (entries: SessionEntry[], settings: CompactionSettings) => Parameters<typeof compact>[0] | undefined;
-// prepareCompaction is not exported; load it from the running pi so the cut follows pi's own rules.
+// prepareCompaction is not in pi's public exports (checked in 1.8.0: the package index and core/compaction/index
+// leave it out, and ctx.compact() aborts the running turn); load it from the running pi so the cut follows pi's
+// own rules. If the file is gone or the export renamed, the warning below shows once and the session just keeps its context.
 let prepare: Promise<Prepare | undefined> | undefined;
 const loadPrepare = () => prepare ??= (async () => {
   const file = join(getPackageDir(), 'dist', 'core', 'compaction', 'compaction.js');
