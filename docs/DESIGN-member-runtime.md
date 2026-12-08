@@ -239,7 +239,7 @@ interface MemberRuntime {
 - **결과**:
   1. 자식의 구성원 확장이 `result.md`와 최종 `status.json`을 쓰고 종료합니다. 소유 세션의 런타임은 팀의 `runs/` 폴더 감시로 이를 알고 `pi.sendMessage({ customType: 'pi-team-run-result', ... }, { triggerTurn: true, deliverAs: 'followUp' })`로 결과를 넣습니다. 내용은 5.17의 예산을 따릅니다. 마지막 응답 앞부분(최대 2,500자, 넘으면 `result.md` 경로와 함께 자름)과 상태·run ID·경로를 담은 한 줄(200자 이하)입니다. 지금 pi-subagents 알림은 한 건이 약 3,000자이고 그중 약 900자가 경로와 고정 안내문입니다.
      - 실제 구현(`delivery.ts` `resultMessage`, `fence.ts`): 메시지는 머리줄(`Member <역할> <상태>: <라벨>`), 빈 줄, 한 줄 데이터 알림(`resultNotice`), `----- begin result <난수 16자리 hex> -----`, 본문, `----- end result <같은 난수> -----`, 잘렸으면 `[cut]`, 빈 줄, run ID·상태·오류·`result.md` 경로를 담은 줄 순서입니다. 본문 상한은 `RESULT_TEXT_MAX` 2,100자이고, 알림과 펜스 줄이 약 190자를 더합니다. 구성원의 답은 다른 에이전트가 쓴 글이므로 펜스 안에 두며, 펜스 ID는 구성원이 미리 알 수 없는 난수입니다. 메시지 전체는 여전히 2,700자 이하이고 `native-runtime.test.ts`가 확인합니다.
-     - 소유 세션은 팀 `runs/` 폴더를 `fs.watch`(하위 폴더 포함)와 3초 폴링으로 보고, 팀장 턴이 끝날 때도 다시 확인합니다. 결과를 보낼 세션은 run이 끝날 때 팀을 이끄는 세션입니다.
+     - 소유 세션은 팀 `runs/` 폴더를 `fs.watch`(하위 폴더 포함)와 3초 폴링으로 보고, 팀장 턴이 끝날 때도 다시 확인합니다. 팀장이 응답하는 중에는 결과를 보내지 않고, 팀장이 쉬면 다음 폴링(3초 안)에 보냅니다. pi는 Esc·abort·대기열 비우기 때 확장이 넣어 둔 followUp 메시지까지 지우므로, 대기열에 미리 넣어 두면 결과가 사라질 수 있기 때문입니다. 결과를 보낼 세션은 run이 끝날 때 팀을 이끄는 세션입니다.
   2. 그 항목이 세션에 실제로 들어간 것을 확인한 뒤에야 `delivery.json`을 `delivered`로 바꿉니다. 팀 우편에서 이미 쓰는 규칙과 같습니다.
      - 새 세션 인스턴스가 `session_start`(`reload`가 아닌 사유)에서 `queued`인데 세션에 항목이 없는 결과를 보면 한 번 다시 보냅니다. pi의 followUp 대기열은 `/reload`에서는 남지만 새 프로세스나 이어 받은 세션에서는 비어 있습니다.
   3. foreground run은 도구 결과로 돌려주므로 별도로 전달하지 않습니다(`inline`). `member_wait`가 기다리는 동안 끝나 그 도구 결과로 돌려준 run도 같습니다.

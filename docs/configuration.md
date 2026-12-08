@@ -140,6 +140,8 @@ export PI_CACHE_RETENTION=long
 - 역할의 `extensions`와 `mcp`
 - 하위 층(기본 preset과 호스트 파일)에서 읽기 전용인 역할을 `readOnly: false`로 풀거나, 통째로 대체하면서 `readOnly`를 빼는 것
 - `tools` 목록에 `bash`, `write`, `edit`을 넣는 것
+- preset을 통째로 대체하거나 상속하면서 역할을 다시 정의할 때, 하위 층에서 그 역할에 없던 `bash`, `write`, `edit`이 생기는 것. 하위 층이 `tools` 목록으로 제한한 역할은 그 제한을 유지합니다
+- 하위 층에 없던 `image` 역할을 추가하는 것. 이 역할은 사용자의 Codex 인증으로 이미지를 만드는 확장을 실으므로 거부합니다
 - 하위 층이나 상속받은 preset에 없는 새 역할을 `tools`와 `readOnly` 없이 추가하는 것. 이런 역할은 기본 도구(write·edit·bash 포함)를 받지 않고 읽기 전용으로 시작하며, 이 경우도 경고로 알립니다. `tools`에 읽기 도구만 적으면 그대로 적용합니다.
 
 무시한 항목은 해당 preset의 경고로 한 번 알려 주며, `/team preset show`와 팀 시작 결과에 나옵니다. 모델, 스킬, `prompt`, `max`, `description`과 새 역할 추가는 적용되지만, 새 역할은 위처럼 읽기 전용으로 시작합니다. 확장, MCP, 권한 확대가 필요하면 `~/.pi/agent/teams/presets.json`에 씁니다. 호스트 파일과 기본 preset에는 이 제한이 없습니다.

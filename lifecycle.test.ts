@@ -43,8 +43,8 @@ const worktrees = (repo: string) => git(repo, 'worktree', 'list', '--porcelain')
 test('a team summary shown as a message carries no terminal control characters', () => {
   const dir = teamDir('summary-team');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'summary.md'), '# Done\x1b[2J\n\x07ok\ttab\n');
-  assert.equal(findSummary('summary-team'), '# Done\uFFFD[2J\n\uFFFDok\ttab\n');
+  writeFileSync(join(dir, 'summary.md'), '# Done\x1b[2J\n\x07ok\ttab\r\nnext\n');
+  assert.equal(findSummary('summary-team'), '# Done\uFFFD[2J\n\uFFFDok\ttab\nnext\n', 'a CRLF line end becomes a plain line feed');
   assert.equal(findSummary('no-such-summary'), undefined);
 });
 
