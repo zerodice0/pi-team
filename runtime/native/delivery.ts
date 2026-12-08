@@ -8,6 +8,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { watch } from 'node:fs';
 import { exists, mkdir, readText, writeJson } from '../../registry.ts';
+import { endRun, overdue, timeoutNote } from './terminate.ts';
 import { currentStatus, finalStates, isLiveState, readDelivery, readSpec, runFile, runIds, runsDir, type Delivery, type RunSpec, type RunStatus } from './store.ts';
 
 export const RESULT_TYPE = 'pi-team-run-result';
@@ -77,7 +78,12 @@ export function runDelivery(pi: ExtensionAPI, owner: Owner) {
       const spec = readSpec(team, runId);
       const status = spec && currentStatus(team, runId);
       if (!spec || !status) continue;
-      if (isLiveState(status.state)) { pending = true; continue; }
+      if (isLiveState(status.state)) {
+        pending = true;
+        // The member enforces its own limit; this is for one whose event loop is stuck. Only the owner acts.
+        if (mine && overdue(spec, status)) void endRun(team, runId, { state: 'timed_out', error: timeoutNote(spec) }).catch(() => {});
+        continue;
+      }
       if (!finalStates.has(status.state) || foreground.has(runId)) continue;
       if (delivery?.state === 'queued' && delivery.sessionId === sessionId()) {
         if (inSession.has(runId)) writeDelivery(spec, { state: 'delivered' });

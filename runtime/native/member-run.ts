@@ -61,6 +61,8 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
     status = { ...status, ...change, at: clock.now() };
     writeJson(statusPath, status, false);
   };
+  // Written to the status so the owner session can apply the time limit the same way if this process stops answering.
+  const waitingSince = () => { const since = [...open.values()].filter(c => WAIT_TOOLS.has(c.tool)).map(c => c.startedAt); return since.length ? since : undefined; };
   const end = (state: RunState, error?: string) => {
     if (!ending) ending = { state, error };
     ctxRef?.abort();
@@ -113,13 +115,15 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
   pi.on('tool_execution_start', e => {
     const now = clock.now();
     open.set(e.toolCallId, { tool: e.toolName, startedAt: now, lastOutput: now });
-    if (now - lastStep >= 5000) { lastStep = now; write({ step: e.toolName }); }
+    const newStep = now - lastStep >= 5000;
+    if (newStep) lastStep = now;
+    if (newStep || WAIT_TOOLS.has(e.toolName)) write({ ...(newStep ? { step: e.toolName } : {}), ...(WAIT_TOOLS.has(e.toolName) ? { waitingSince: waitingSince() } : {}) });
   });
   pi.on('tool_execution_update', e => { const call = open.get(e.toolCallId); if (call) call.lastOutput = clock.now(); });
   pi.on('tool_execution_end', e => {
     const call = open.get(e.toolCallId);
     open.delete(e.toolCallId);
-    if (call && WAIT_TOOLS.has(call.tool)) waited += clock.now() - call.startedAt;
+    if (call && WAIT_TOOLS.has(call.tool)) { waited += clock.now() - call.startedAt; write({ waitedMs: waited, waitingSince: waitingSince() }); }
     if (call?.flagged && status.attention?.callId === e.toolCallId) write({ attention: undefined });
   });
   pi.on('agent_settled', (event, ctx) => {

@@ -29,6 +29,8 @@ export interface RunStatus {
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number };
   /** Peak resident memory of the member process in KB, recorded when it ends. */
   maxRssKB?: number;
+  /** Time the member has spent in team_wait, which does not count toward its time limit, and the start times of waits still open. The owner session needs both to apply the limit when the member cannot. */
+  waitedMs?: number; waitingSince?: number[];
   /** Mail to this member still waiting when it exited, recorded as undelivered by the mailbox. */
   unreadMail?: number;
 }

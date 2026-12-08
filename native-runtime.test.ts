@@ -10,7 +10,7 @@ import { loadNativeRuntime } from './runtime/index.ts';
 import { resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
-import { endRun, killTiming } from './runtime/native/terminate.ts';
+import { endRun, killTiming, overdue, workedMs } from './runtime/native/terminate.ts';
 import { readDelivery, readStatus, runFile, type RunSpec } from './runtime/native/store.ts';
 
 const fakePi = fileURLToPath(new URL('./runtime/native/fixtures/fake-pi.mjs', import.meta.url));
@@ -322,6 +322,47 @@ test('a deadline steers once before it ends the run, and waiting for mail does n
   m.handle.tick();
   assert.equal(m.s.counts().aborted, 1);
   await m.s.emit('session_shutdown');
+});
+
+test('the member records its waits, and the owner counts only work toward the limit', async () => {
+  const m = memberSetup({ timeoutMs: 20 * 60_000 });
+  await m.s.emit('session_start');
+  await m.s.emit('tool_execution_start', { toolCallId: 'w', toolName: 'team_wait' });
+  assert.deepEqual(readStatus(m.id, m.runId)?.waitingSince, [1_000_000]);
+  m.advance(30 * 60_000);
+  await m.s.emit('tool_execution_end', { toolCallId: 'w', toolName: 'team_wait' });
+  const status = readStatus(m.id, m.runId)!;
+  assert.equal(status.waitedMs, 30 * 60_000);
+  assert.equal(status.waitingSince, undefined);
+  const spec = { createdAt: 0, timeoutMs: 20 * 60_000 };
+  const end = 1_000_000 + 30 * 60_000;
+  assert.equal(workedMs(spec, status, end + 5 * 60_000), 5 * 60_000);
+  assert.equal(overdue(spec, status, end + 5 * 60_000), false, 'time spent waiting for mail is not work');
+  assert.equal(overdue(spec, status, end + 20 * 60_000 + killTiming.overdueGraceMs), true);
+  assert.equal(overdue({ createdAt: 0 }, status, end + 100 * 3_600_000), false, 'a run without a limit is never overdue');
+  assert.equal(workedMs(spec, { startedAt: 0, waitingSince: [0] }, 40 * 60_000), 0, 'an open wait is not work either');
+  await m.s.emit('session_shutdown');
+});
+
+test('the owner session ends a run that outlives its limit, and leaves one without a limit alone', async () => {
+  const timing = { ...killTiming };
+  Object.assign(killTiming, { overdueGraceMs: 100, killGraceMs: 300 });
+  try {
+    const id = team();
+    const s = await lead(id);
+    const stuck = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000 IGNORE_STOP IGNORE_TERM', timeoutMinutes: 0.002 }));
+    const free = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 600000' }));
+    await until(() => readStatus(id, stuck)?.state === 'running' && readStatus(id, free)?.state === 'running');
+    const pid = readStatus(id, stuck)!.pid!;
+    await until(() => readStatus(id, stuck)?.state === 'timed_out', 20_000);
+    assert.equal(pidLive(pid), false);
+    assert.match(readStatus(id, stuck)!.error!, /limit/);
+    assert.equal(readStatus(id, free)?.state, 'running');
+    await until(() => s.sent.some(m => /Member coder timed_out/.test(m.message.content)));
+    await s.call('member_stop', { run: free, mode: 'stop' });
+    await until(() => readStatus(id, free)?.state === 'stopped');
+    await s.emit('session_shutdown');
+  } finally { Object.assign(killTiming, timing); }
 });
 
 test('child arguments use an absolute session file on resume', () => {

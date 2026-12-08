@@ -2,7 +2,7 @@
 // if it is still there. A signal goes out only while the pid is certainly still the run's process (same
 // start time and boot as the member recorded), so a recycled pid never takes a signal meant for a member.
 import { identityDiffers, pidLive, processIdentityAsync } from '../../registry.ts';
-import { isLiveState, readStatus, writeStatus, type RunState } from './store.ts';
+import { isLiveState, readStatus, writeStatus, type RunSpec, type RunState, type RunStatus } from './store.ts';
 
 /** Waits between the steps; tests shorten them. */
 export const killTiming = {
@@ -25,6 +25,15 @@ export async function checkProcess(pid: number | undefined, identity: string | u
   if (current === identity) return 'same';
   return identityDiffers(identity, current) ? 'gone' : 'unknown';
 }
+
+/** Time the run has worked: wall time since it started minus the time its member spent waiting for mail. */
+export function workedMs(spec: Pick<RunSpec, 'createdAt'>, status: Pick<RunStatus, 'startedAt' | 'waitedMs' | 'waitingSince'>, now: number) {
+  const waiting = (status.waitingSince ?? []).reduce((sum, since) => sum + Math.max(0, now - since), 0);
+  return now - (status.startedAt ?? spec.createdAt) - (status.waitedMs ?? 0) - waiting;
+}
+/** True once a run with a time limit has outlived it by the owner's grace. Runs without a limit are never overdue. */
+export const overdue = (spec: Pick<RunSpec, 'createdAt' | 'timeoutMs'>, status: RunStatus, now = Date.now()) =>
+  !!spec.timeoutMs && isLiveState(status.state) && workedMs(spec, status, now) >= spec.timeoutMs + killTiming.overdueGraceMs;
 
 export interface Ending { state: Extract<RunState, 'stopped' | 'timed_out'>; error?: string }
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms).unref());
@@ -74,3 +83,5 @@ async function record(team: string, runId: string, how: Ending, signalled: boole
   const { error: _old, ...rest } = status;
   writeStatus(team, runId, { ...rest, state: how.state, endedAt: Date.now(), ...(how.error ? { error: how.error } : {}) });
 }
+export const timeoutNote = (spec: Pick<RunSpec, 'timeoutMs'>) =>
+  `The run passed its ${Math.round((spec.timeoutMs ?? 0) / 60_000)}-minute limit without ending; its owner session ended the process.`;
