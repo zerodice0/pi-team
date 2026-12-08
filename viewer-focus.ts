@@ -3,11 +3,11 @@
 // Text typed here goes to a running member as the user's instruction (as member_steer does), or resumes a
 // member that has ended (as member_resume does); an empty Enter interrupts the turn (as member_stop does).
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { Input, matchesKey, visibleWidth, type TUI } from '@earendil-works/pi-tui';
+import { Input, isKeyRepeat, matchesKey, visibleWidth, type TUI } from '@earendil-works/pi-tui';
 import { watch, type FSWatcher } from 'node:fs';
 import { ago } from './disk.ts';
 import { BG, BG_OFF, edge, elapsedText, fg, glyph, modelName, oneLine, paint, shortTokens, type Segment } from './frame.ts';
-import { readLive, SessionTail, type MemberActions, type RunView } from './runtime/index.ts';
+import { readLive, RUN_ID_PATTERN, SessionTail, type MemberActions, type RunView } from './runtime/index.ts';
 import { money } from './viewer-hub.ts';
 import { Transcript, type Kit } from './viewer-render.ts';
 import { LeftTwice } from './viewer.ts';
@@ -16,7 +16,7 @@ const POLL_MS = 400;
 const WATCH_DEBOUNCE_MS = 40;
 /** The rows the view itself uses: the top edge, the rule above the input, the input and the hint line. */
 const CHROME = 4;
-export const RESUMED = /\brun (r-[0-9a-z]+-[0-9a-f]{6})\b/;
+const RESUMED = new RegExp(`\\brun (${RUN_ID_PATTERN.source.replace(/^\^|\$$/g, '')})\\b`);
 
 /** What Enter does with the line: nothing typed interrupts a running member, text steers it, and text to an ended one resumes it. */
 export async function submitText(run: RunView, text: string, actions: MemberActions, ctx: ExtensionContext): Promise<{ note: string; resumed?: string }> {
@@ -57,6 +57,7 @@ export class FocusView {
   private total = 0;
   private note?: { text: string; tone: 'good' | 'crit' | 'label'; until: number };
   private sending = false;
+  private disposed = false;
   private _focused = false;
   constructor(deps: FocusDeps) {
     this.deps = deps;
@@ -68,18 +69,18 @@ export class FocusView {
   get focused() { return this._focused; }
   set focused(value: boolean) { this._focused = value; this.input.focused = value; }
   private now() { return this.deps.now?.() ?? Date.now(); }
-  dispose() { clearInterval(this.timer); clearTimeout(this.debounce); for (const w of this.watchers) w.close(); this.watchers = []; }
+  dispose() { this.disposed = true; this.transcript.finish(); clearInterval(this.timer); clearTimeout(this.debounce); for (const w of this.watchers) w.close(); this.watchers = []; }
   private say(text: string, tone: 'good' | 'crit' | 'label' = 'label') { this.note = { text, tone, until: this.now() + 5000 }; }
 
   /** Reads what the run wrote since the last look. Called by the timer and by file changes. */
   poll() {
-    const run = this.deps.run();
+    const run = this.disposed ? undefined : this.deps.run();
     if (!run) return;
     this.run = run;
     if (run.sessionFile && this.tail?.file !== run.sessionFile) { this.tail = new SessionTail(run.sessionFile); }
     const { records, reset } = this.tail?.read() ?? { records: [], reset: false };
     this.transcript.apply(records, reset);
-    this.transcript.applyLive(readLive(this.deps.runDir(run)), run.live);
+    this.transcript.applyLive(run.live ? readLive(this.deps.runDir(run)) : undefined, run.live);
     this.watch(run);
     this.deps.tui.requestRender();
   }
@@ -104,7 +105,7 @@ export class FocusView {
     const empty = this.input.getValue() === '';
     if (matchesKey(data, 'escape')) { if (empty) return this.deps.back(); this.input.setValue(''); }
     else if (matchesKey(data, 'enter')) { void this.submit(); return; }
-    else if (matchesKey(data, 'left') && empty) { if (this.leftTwice.tap(this.now())) return this.deps.back(); }
+    else if (matchesKey(data, 'left') && !isKeyRepeat(data) && empty) { if (this.leftTwice.tap(this.now())) return this.deps.back(); }
     else if (this.deps.isExpandKey(data)) this.transcript.toggle();
     else if (matchesKey(data, 'up')) this.scroll(1, rows);
     else if (matchesKey(data, 'down')) this.scroll(-1, rows);
@@ -126,7 +127,7 @@ export class FocusView {
       this.input.setValue('');
       this.fromBottom = 0;
       this.say(note, 'good');
-      if (resumed) this.deps.follow(resumed);
+      if (resumed && !this.disposed) this.deps.follow(resumed);
     } catch (e) { this.say(oneLine(e instanceof Error ? e.message : String(e)), 'crit'); }
     finally { this.sending = false; this.poll(); }
   }
@@ -136,10 +137,10 @@ export class FocusView {
     const s = this.transcript.summary;
     const end = run.live ? now : run.endedAt ?? now;
     const [symbol, tone] = run.live ? glyph.working : run.state === 'done' ? glyph.done : run.state === 'failed' ? glyph.failed : glyph.stopped;
-    const state = run.live ? [run.state, run.step, run.quiet && `quiet ${ago(now - run.quiet.since)}`].filter(Boolean).join(' · ') : run.state;
+    const state = oneLine(run.live ? [run.state, run.step, run.quiet && `quiet ${ago(now - run.quiet.since)}`].filter(Boolean).join(' · ') : run.state);
     const right = [state, s.model && modelName(s.model), s.context ? `ctx ${shortTokens(s.context)}` : '', s.cost ? money(s.cost) : '',
       run.startedAt ? elapsedText(Math.max(0, Math.round((end - run.startedAt) / 1000))) : ''].filter(Boolean).join(' · ');
-    return { left: ` ${fg(tone, symbol)} ${fg('title', run.role, true)} ${fg('label', oneLine(run.label))} `, right: ` ${fg('label', right)} ` };
+    return { left: ` ${fg(tone, symbol)} ${fg('title', oneLine(run.role), true)} ${fg('label', oneLine(run.label))} `, right: ` ${fg('label', right)} ` };
   }
   render(width: number): string[] {
     const rows = this.deps.tui.terminal.rows;

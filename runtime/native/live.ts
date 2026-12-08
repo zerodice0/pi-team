@@ -24,15 +24,17 @@ export interface LiveSnapshot {
 }
 const tail = (text: string, max: number) => text.length > max ? `…${text.slice(text.length - max + 1)}` : text;
 
+/** The arguments of a tool call with long string values cut to their last characters. */
+export const liveArgs = (args: unknown) => args && typeof args === 'object' && !Array.isArray(args)
+  ? Object.fromEntries(Object.entries(args as object).map(([key, value]) => [key, typeof value === 'string' ? tail(value, LIVE_ARG_MAX) : value])) : args;
+
 /** The message without what a viewer never draws (signatures, raw partial JSON) and with long parts cut. */
 export function liveMessage(message: Record<string, any>) {
   const content = Array.isArray(message.content) ? message.content.map((part: any) => {
     if (part?.type === 'text') return { type: 'text', text: tail(String(part.text ?? ''), LIVE_TEXT_MAX) };
     if (part?.type === 'thinking') return { type: 'thinking', thinking: tail(String(part.thinking ?? ''), LIVE_TEXT_MAX) };
     if (part?.type === 'toolCall') {
-      const args = part.arguments && typeof part.arguments === 'object' ? Object.fromEntries(Object.entries(part.arguments as object)
-        .map(([key, value]) => [key, typeof value === 'string' ? tail(value, LIVE_ARG_MAX) : value])) : part.arguments;
-      return { type: 'toolCall', id: part.id, name: part.name, arguments: args };
+      return { type: 'toolCall', id: part.id, name: part.name, arguments: liveArgs(part.arguments) };
     }
     return { type: String(part?.type ?? 'unknown') };
   }) : [];
@@ -46,14 +48,15 @@ export function liveSnapshot(dir: string, options: { throttleMs?: number; now?: 
   const path = join(dir, LIVE_FILE);
   const throttleMs = options.throttleMs ?? LIVE_THROTTLE_MS;
   const now = options.now ?? Date.now;
-  let message: LiveSnapshot['message'];
+  // Kept as pi hands it out and converted when a write happens, so a burst of token updates costs one conversion.
+  let message: Record<string, any> | undefined;
   const tools = new Map<string, LiveTool>();
   let lastWrite = -Infinity;
   let timer: NodeJS.Timeout | undefined;
   const write = () => {
     clearTimeout(timer); timer = undefined;
     lastWrite = now();
-    try { writeJson(path, { v: 1, at: lastWrite, ...(message ? { message } : {}), tools: Object.fromEntries(tools) } satisfies LiveSnapshot, false); }
+    try { writeJson(path, { v: 1, at: lastWrite, ...(message ? { message: liveMessage(message) } : {}), tools: Object.fromEntries(tools) } satisfies LiveSnapshot, false); }
     catch { /* the viewer is a convenience; a write that fails never disturbs the run */ }
   };
   const later = () => {
@@ -62,10 +65,10 @@ export function liveSnapshot(dir: string, options: { throttleMs?: number; now?: 
     if (wait <= 0) write(); else { timer = setTimeout(write, wait); timer.unref(); }
   };
   return {
-    message(value: Record<string, any> | undefined) { message = value && value.role === 'assistant' ? liveMessage(value) : message; if (value?.role === 'assistant') later(); },
+    message(value: Record<string, any> | undefined) { if (value?.role === 'assistant') { message = value; later(); } },
     /** The message ended: its final form is in the session file, so the snapshot drops it at once. */
     messageEnd() { if (message) { message = undefined; write(); } },
-    toolStart(id: string, name: string, args: unknown) { tools.set(id, { name, args, text: '', startedAt: now() }); later(); },
+    toolStart(id: string, name: string, args: unknown) { tools.set(id, { name, args: liveArgs(args), text: '', startedAt: now() }); later(); },
     toolUpdate(id: string, partialResult: unknown) {
       const tool = tools.get(id);
       if (!tool) return;
@@ -79,4 +82,3 @@ export function liveSnapshot(dir: string, options: { throttleMs?: number; now?: 
     close() { message = undefined; tools.clear(); write(); },
   };
 }
-export type LiveWriter = ReturnType<typeof liveSnapshot>;

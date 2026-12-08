@@ -11,28 +11,26 @@ import type { LiveSnapshot } from './native/live.ts';
 
 /** The folder of one run of a team. */
 export const runFolder = (team: string, runId: string) => join(teamDir(team), 'runs', runId);
-export const liveFile = (runDir: string) => join(runDir, LIVE_FILE);
 /** The snapshot of the message and tools being generated now, or undefined when there is none or it is unreadable. */
 export function readLive(runDir: string): LiveSnapshot | undefined {
   try {
-    const value = readJson<LiveSnapshot>(liveFile(runDir));
+    const value = readJson<LiveSnapshot>(join(runDir, LIVE_FILE));
     return value?.v === 1 && value.tools && typeof value.tools === 'object' ? value : undefined;
   } catch { return undefined; }
 }
 
 /** One line of a session file. `message` is set for the entries that carry a conversation message. */
 export interface SessionRecord { type: string; id?: string; timestamp?: string; message?: any; summary?: string }
-/** A file bigger than this is read from its end; what comes before is counted in `skipped`. */
+/** A file bigger than this is read from its end only. */
 export const TAIL_MAX_BYTES = 4_000_000;
 
 /** Reads a growing JSON Lines file in pieces: each call returns the complete lines added since the last one. */
 export class SessionTail {
   private offset = 0;
-  private rest = '';
+  // Bytes of a line still being written; kept as bytes so a multi-byte character cut by the read is not decoded halfway.
+  private rest: Buffer = Buffer.alloc(0);
   private identity = '';
   private fragment = false;
-  /** Bytes of the start of the file that were not read because the file was bigger than the limit. */
-  skipped = 0;
   readonly file: string;
   private readonly maxBytes: number;
   constructor(file: string, maxBytes = TAIL_MAX_BYTES) { this.file = file; this.maxBytes = maxBytes; }
@@ -46,26 +44,26 @@ export class SessionTail {
       const reset = this.identity !== '' && (identity !== this.identity || stat.size < this.offset);
       if (reset || !this.identity) {
         this.offset = Math.max(0, stat.size - this.maxBytes);
-        this.skipped = this.offset;
         this.fragment = this.offset > 0;
-        this.rest = '';
+        this.rest = Buffer.alloc(0);
         this.identity = identity;
       }
       if (stat.size <= this.offset) return { records: [], reset };
       const buffer = Buffer.alloc(stat.size - this.offset);
       const read = readSync(fd, buffer, 0, buffer.length, this.offset);
       this.offset += read;
-      let text = this.rest + buffer.toString('utf8', 0, read);
+      let bytes = Buffer.concat([this.rest, buffer.subarray(0, read)]);
       // After starting in the middle of a file the first line is a fragment: drop it once its end arrives.
       if (this.fragment) {
-        const at = text.indexOf('\n');
-        if (at < 0) { this.rest = text; return { records: [], reset }; }
-        text = text.slice(at + 1); this.fragment = false;
+        const at = bytes.indexOf(0x0a);
+        if (at < 0) { this.rest = bytes; return { records: [], reset }; }
+        bytes = bytes.subarray(at + 1); this.fragment = false;
       }
-      const end = text.lastIndexOf('\n');
-      this.rest = end < 0 ? text : text.slice(end + 1);
+      // Only whole lines are decoded; what follows the last newline waits for the next read.
+      const end = bytes.lastIndexOf(0x0a);
+      this.rest = end < 0 ? bytes : bytes.subarray(end + 1);
       const records: SessionRecord[] = [];
-      for (const line of end < 0 ? [] : text.slice(0, end).split('\n')) {
+      for (const line of end < 0 ? [] : bytes.toString('utf8', 0, end).split('\n')) {
         if (!line.trim()) continue;
         try { const value = JSON.parse(line) as SessionRecord; if (value && typeof value.type === 'string') records.push(value); } catch { /* a damaged line is skipped */ }
       }

@@ -1,6 +1,6 @@
 // The member hub: the runs of this session's team in one list, live ones first, then finished ones, each with
 // what it is doing now, its model, how long it has run, and what it cost. Enter opens a run's conversation.
-import { matchesKey } from '@earendil-works/pi-tui';
+import { isKeyRepeat, matchesKey } from '@earendil-works/pi-tui';
 import { ago } from './disk.ts';
 import { BG, BG_OFF, edge, elapsedText, fg, glyph, modelName, oneLine, row, shortTokens, spin, type Line, type Segment, type Tone } from './frame.ts';
 import { LeftTwice } from './viewer.ts';
@@ -10,9 +10,16 @@ import { SessionTail, summarize, type MemberActions, type RunView, type Summary 
 const MODEL_TAIL_BYTES = 64_000;
 const BLANK: Line = { left: [] };
 
-/** Live runs first (oldest first, so rows stay in place), then finished runs, newest first. */
+/** Finished runs shown in the list; older ones are counted in the header only. */
+export const FINISHED_SHOWN = 20;
+/** Live runs first (oldest first, so rows stay in place), then the latest finished runs, newest first. */
 export const hubOrder = (runs: readonly RunView[]) => [...runs.filter(r => r.live).sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)),
-  ...runs.filter(r => !r.live).sort((a, b) => (b.endedAt ?? b.startedAt ?? 0) - (a.endedAt ?? a.startedAt ?? 0))];
+  ...runs.filter(r => !r.live).sort((a, b) => (b.endedAt ?? b.startedAt ?? 0) - (a.endedAt ?? a.startedAt ?? 0)).slice(0, FINISHED_SHOWN)];
+/** What a run cost: a finished run has its settled usage, a live one is read from its session so far. */
+const usageOf = (run: RunView, summary?: Summary) => {
+  const usage = run.live ? undefined : run.usage;
+  return { cost: usage?.cost ?? summary?.cost ?? 0, tokens: usage ? usage.input + usage.output : summary ? summary.input + summary.output : 0 };
+};
 
 const mark = (run: RunView, now: number): [string, Tone] => run.live ? [spin(0, now), 'ok']
   : run.state === 'done' ? glyph.done : run.state === 'failed' ? glyph.failed : run.state === 'timed_out' || run.state === 'lost' ? glyph.stale : glyph.stopped;
@@ -23,18 +30,17 @@ export function hubLine(run: RunView, summary: Summary | undefined, selected: bo
   const [symbol, tone] = mark(run, now);
   const end = run.live ? now : run.endedAt ?? now;
   const seconds = run.startedAt ? Math.max(0, Math.round((end - run.startedAt) / 1000)) : undefined;
-  const cost = summary?.cost || run.usage?.cost;
-  const tokens = summary ? summary.input + summary.output : run.usage ? run.usage.input + run.usage.output : 0;
-  const doing = run.live ? [run.step, run.quiet && `quiet ${ago(now - run.quiet.since)}`].filter(Boolean).join(' · ') : run.state === 'failed' && run.error ? oneLine(run.error) : '';
+  const { cost, tokens } = usageOf(run, summary);
+  const doing = run.live ? oneLine([run.step, run.quiet && `quiet ${ago(now - run.quiet.since)}`].filter(Boolean).join(' · ')) : run.state === 'failed' && run.error ? oneLine(run.error) : '';
   const right: Segment[] = [
-    [run.state, run.live ? 'ok' : run.state === 'done' ? 'good' : run.state === 'failed' || run.state === 'timed_out' ? 'crit' : 'label'],
+    [oneLine(run.state), run.live ? 'ok' : run.state === 'done' ? 'good' : run.state === 'failed' || run.state === 'timed_out' ? 'crit' : 'label'],
     ...(summary?.model ? [[' · '], [modelName(summary.model), 'label']] as Segment[] : []),
     ...(doing ? [[' · '], [doing, run.quiet ? 'warn' : 'name']] as Segment[] : []),
     ...(seconds !== undefined ? [[' · '], [elapsedText(seconds), 'label']] as Segment[] : []),
     ...(cost ? [[' · '], [money(cost), 'label']] as Segment[] : []),
     ...(tokens ? [[' · '], [shortTokens(tokens), 'label']] as Segment[] : []),
   ];
-  return { left: [[selected ? '❯ ' : '  ', 'title', true], [symbol, tone], [' '], [run.role, selected ? 'title' : 'name', true], [`  ${oneLine(run.label)}`, 'label']], right, keepRight: false };
+  return { left: [[selected ? '❯ ' : '  ', 'title', true], [symbol, tone], [' '], [oneLine(run.role), selected ? 'title' : 'name', true], [`  ${oneLine(run.label)}`, 'label']], right, keepRight: false };
 }
 
 /** Usage per run, read from the session files as they grow: a live run is followed, a finished one is read once. */
@@ -68,6 +74,7 @@ export interface HubDeps {
 }
 export class HubView {
   private runs: RunView[] = [];
+  private older = 0;
   private selected?: string;
   private note?: { text: string; tone: Tone; until: number };
   private confirm?: { run: string; until: number };
@@ -77,7 +84,9 @@ export class HubView {
   constructor(deps: HubDeps) { this.deps = deps; this.refresh(); }
   private now() { return this.deps.now?.() ?? Date.now(); }
   refresh() {
-    this.runs = hubOrder(this.deps.runs());
+    const all = this.deps.runs();
+    this.runs = hubOrder(all);
+    this.older = all.length - this.runs.length;
     if (!this.runs.some(r => r.runId === this.selected)) this.selected = this.runs[0]?.runId;
   }
   get current() { return this.runs.find(r => r.runId === this.selected); }
@@ -88,7 +97,7 @@ export class HubView {
   }
   handleInput(data: string) {
     if (matchesKey(data, 'escape') || data === 'q') return this.deps.close();
-    if (matchesKey(data, 'left')) { if (this.leftTwice.tap(this.now())) return this.deps.close(); return; }
+    if (matchesKey(data, 'left')) { if (!isKeyRepeat(data) && this.leftTwice.tap(this.now())) return this.deps.close(); return; }
     if (matchesKey(data, 'up') || data === 'k') this.move(-1);
     else if (matchesKey(data, 'down') || data === 'j') this.move(1);
     else if (matchesKey(data, 'home')) this.move(-this.runs.length);
@@ -115,7 +124,7 @@ export class HubView {
     const now = this.now();
     if (this.note && this.note.until < now) this.note = undefined;
     const live = this.runs.filter(r => r.live).length;
-    const total = this.runs.reduce((sum, r) => sum + (this.summaries.get(r)?.cost || r.usage?.cost || 0), 0);
+    const total = this.runs.reduce((sum, r) => sum + usageOf(r, this.summaries.get(r)).cost, 0);
     const room = Math.max(1, height - 5);
     const at = Math.max(0, this.runs.findIndex(r => r.runId === this.selected));
     const first = Math.max(0, Math.min(at - Math.floor(room / 2), this.runs.length - room));
@@ -124,7 +133,7 @@ export class HubView {
       : [{ left: [['  '], ['No members yet: runs started with member_run show here.', 'label']] }];
     const hint = this.note ? [this.note.text, this.note.tone] as Segment : ['↑↓ select · enter open · x stop · esc close', 'dim'] as Segment;
     const lines = [
-      edge(width, ['╭', '╮'], ` ${fg('title', 'Members', true)} ${fg('label', this.deps.title)} `, ` ${fg('label', `${live} live · ${this.runs.length - live} finished${total ? ` · ${money(total)}` : ''}`)} `),
+      edge(width, ['╭', '╮'], ` ${fg('title', 'Members', true)} ${fg('label', this.deps.title)} `, ` ${fg('label', `${live} live · ${this.runs.length - live} finished${this.older ? ` (+${this.older} older)` : ''}${total ? ` · ${money(total)}` : ''}`)} `),
       row(BLANK, width),
       ...body.map(line => row(line, width)),
     ];

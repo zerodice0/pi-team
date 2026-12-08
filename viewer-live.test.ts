@@ -98,7 +98,7 @@ test('a session file that is replaced or cut starts over, and a big file is read
   writeFileSync(big, Array.from({ length: 200 }, (_, i) => line(`m${i}`)).join('\n') + '\n');
   const small = new SessionTail(big, 600);
   const records = small.read().records;
-  assert.ok(small.skipped > 0 && records.length > 0 && records.length < 200);
+  assert.ok(records.length > 0 && records.length < 200);
   assert.equal(records.at(-1)?.id, 'm199');
   assert.ok(records.every(r => /^m\d+$/.test(String(r.id))), 'the cut first line is not parsed');
   assert.equal(new SessionTail(join(dir, 'missing')).read().records.length, 0);
@@ -110,4 +110,43 @@ test('summarize adds cost and tokens over assistant messages and keeps the last 
   const m = (cost: number, input: number, output: number, total: number, model = 'anthropic/x') => ({ type: 'message', message: { role: 'assistant', model, usage: { input, output, cacheRead: 100, cacheWrite: 5, totalTokens: total, cost: { total: cost } } } });
   const summary = summarize([m(0.01, 10, 20, 135), { type: 'message', message: { role: 'user' } }, m(0.02, 30, 40, 175, 'anthropic/y')]);
   assert.deepEqual(summary, { cost: 0.03, input: 50, output: 60, turns: 2, context: 175, model: 'anthropic/y' });
+});
+
+test('the arguments of a started tool are capped like those of a streaming call', () => {
+  const dir = folder();
+  const live = liveSnapshot(dir, { throttleMs: 0 });
+  live.toolStart('t1', 'write', { path: 'a.ts', content: 'z'.repeat(50_000) });
+  const args = readLive(dir)?.tools.t1.args as { path: string; content: string };
+  assert.equal(args.path, 'a.ts');
+  assert.ok(args.content.length < 10_000 && args.content.startsWith('…'));
+  rmSync(dir, { recursive: true });
+});
+
+test('a multi-byte character cut by a read is decoded whole once the rest arrives', () => {
+  const dir = folder();
+  const file = join(dir, 's.jsonl');
+  const bytes = Buffer.from(`${JSON.stringify({ type: 'message', id: '한글', message: { role: 'user', content: '가나다' } })}\n`);
+  const cut = bytes.indexOf(Buffer.from('나')) + 1;
+  writeFileSync(file, bytes.subarray(0, cut));
+  const tail = new SessionTail(file);
+  assert.deepEqual(tail.read().records, []);
+  appendFileSync(file, bytes.subarray(cut));
+  const [record] = tail.read().records;
+  assert.equal(record.message.content, '가나다');
+  assert.equal(record.id, '한글');
+  rmSync(dir, { recursive: true });
+});
+
+test('the live message is converted when the snapshot is written, from the latest state', async () => {
+  const dir = folder();
+  let now = 1000;
+  const live = liveSnapshot(dir, { throttleMs: 50, now: () => now });
+  const message: any = assistant('a');
+  live.message(message);
+  message.content[0].text = 'abc';
+  live.message(message);
+  await wait(80);
+  assert.equal((readLive(dir)?.message as any).content[0].text, 'abc');
+  live.close();
+  rmSync(dir, { recursive: true });
 });

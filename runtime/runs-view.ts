@@ -45,9 +45,10 @@ function runViews(team: string, now: number, delivered: boolean, only?: string):
       const spec = readJson<Spec>(join(dir, runId, 'spec.json'));
       const status = readJson<Status>(join(dir, runId, 'status.json'));
       if (!spec?.role || !status?.state) continue;
-      const alive = status.pid ? processAlive(status.pid, status.identity) : status.state === 'starting' && now - (status.at ?? 0) < STARTING_GRACE_MS;
-      const live = LIVE.has(status.state) && alive;
-      rows.push({ runId, role: spec.role, label: spec.label ?? '', state: LIVE.has(status.state) && !alive ? 'lost' : status.state, live,
+      // A run that has ended has no process to look for (its pid may belong to another program by now).
+      const running = LIVE.has(status.state);
+      const live = running && (status.pid ? processAlive(status.pid, status.identity) : status.state === 'starting' && now - (status.at ?? 0) < STARTING_GRACE_MS);
+      rows.push({ runId, role: spec.role, label: spec.label ?? '', state: running && !live ? 'lost' : status.state, live,
         startedAt: status.startedAt ?? spec.createdAt, ...(live && status.step ? { step: status.step } : {}),
         ...(live && status.attention ? { quiet: { tool: status.attention.tool, since: status.attention.since } } : {}),
         ...(delivered ? { endedAt: status.endedAt, sessionFile: status.sessionFile, usage: status.usage, error: status.error, cwd: spec.cwd } : {}) });

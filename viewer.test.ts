@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { FocusView, submitText } from './viewer-focus.ts';
-import { hubLine, hubOrder, HubView } from './viewer-hub.ts';
+import { FINISHED_SHOWN, hubLine, hubOrder, HubView } from './viewer-hub.ts';
 import { piKit, plainKit, Transcript, type Kit, type PiParts, type Piece } from './viewer-render.ts';
-import { LeftTwice, TAP_MAX_MS, TAP_MIN_MS } from './viewer.ts';
+import { isKeyRelease, isKeyRepeat } from '@earendil-works/pi-tui';
+import { LeftTwice, memberViewer, TAP_MAX_MS, TAP_MIN_MS } from './viewer.ts';
 import type { MemberActions, RunView } from './runtime/index.ts';
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '');
@@ -133,8 +134,6 @@ test('drawing the same width twice returns the same lines without drawing again;
   t.apply([rec({ role: 'user', content: 'more' })]);
   t.render(60);
   assert.equal(drawn.n, after + 1, 'only the new piece is drawn');
-  t.toggle();
-  assert.equal(t.isExpanded, true);
 });
 
 test('a tool call is one piece from streaming to result, and the streaming message is replaced by the finished one', () => {
@@ -157,7 +156,7 @@ test('when pi components cannot be built or draw, the viewer draws plain text in
   const broken = (build: boolean): PiParts => {
     const boom = () => { throw new Error('pi changed'); };
     const C = (render: boolean) => class { constructor() { if (build) boom(); } render() { if (render) boom(); return ['pi']; } updateContent() {} updateArgs() {} markExecutionStarted() {} setArgsComplete() {} updateResult() {} setExpanded() {} setHideThinkingBlock() {} };
-    return { mod: { AssistantMessageComponent: C(!build), ToolExecutionComponent: C(!build), UserMessageComponent: C(!build), getMarkdownTheme: () => ({}) } as any, renderers: {} };
+    return { AssistantMessageComponent: C(!build), ToolExecutionComponent: C(!build), UserMessageComponent: C(!build), getMarkdownTheme: () => ({}) } as any;
   };
   for (const build of [true, false]) {
     const t = new Transcript(piKit(broken(build), {} as any, '/'));
@@ -170,9 +169,109 @@ test('when pi components cannot be built or draw, the viewer draws plain text in
 });
 
 test('pi components that draw are used', () => {
-  const ok: PiParts = { mod: { AssistantMessageComponent: class { render() { return ['PI-ASSISTANT']; } updateContent() {} setHideThinkingBlock() {} }, ToolExecutionComponent: class { render() { return ['PI-TOOL']; } updateArgs() {} markExecutionStarted() {} setArgsComplete() {} updateResult() {} setExpanded() {} },
-    UserMessageComponent: class { render() { return ['PI-USER']; } }, getMarkdownTheme: () => ({}) } as any, renderers: {} };
+  const ok: PiParts = { AssistantMessageComponent: class { render() { return ['PI-ASSISTANT']; } updateContent() {} setHideThinkingBlock() {} }, ToolExecutionComponent: class { render() { return ['PI-TOOL']; } updateArgs() {} markExecutionStarted() {} setArgsComplete() {} updateResult() {} setExpanded() {} },
+    UserMessageComponent: class { render() { return ['PI-USER']; } }, getMarkdownTheme: () => ({}) } as any;
   const t = new Transcript(piKit(ok, {} as any, '/'));
   t.apply([rec({ role: 'user', content: 'q' }), rec({ role: 'assistant', timestamp: 1, content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: {} }] })]);
   assert.deepEqual(t.render(60), ['PI-USER', 'PI-ASSISTANT', 'PI-TOOL']);
+});
+
+// A pi session start as the viewer sees it: the terminal input listener, the editor text, and the focused component.
+function sessionStart(focused: unknown = { getText: () => '' }) {
+  const handlers: Record<string, (...a: any[]) => any> = {};
+  const pi = { on: (name: string, fn: any) => { handlers[name] = fn; }, registerShortcut: () => {} } as any;
+  const opened: string[] = [];
+  let listener: ((data: string) => { consume?: boolean } | undefined) | undefined;
+  let editor = '';
+  const state = { focused };
+  const ui = { onTerminalInput: (fn: any) => { listener = fn; return () => { listener = undefined; }; }, getEditorText: () => editor, notify: (m: string) => opened.push(`notify ${m}`),
+    setWidget: (_k: string, factory: any) => { factory({ getFocusedComponent: () => state.focused }, {}); }, setWorkingVisible: () => {},
+    custom: async () => { opened.push('custom'); } };
+  memberViewer(pi, { team: () => 'team-1' });
+  handlers.session_start({}, { hasUI: true, ui, cwd: '/' });
+  return { press: (data: string) => listener?.(data), opened, setEditor: (t: string) => { editor = t; }, state };
+}
+const LEFT_PRESS = '\x1b[1;1:1D', LEFT_REPEAT = '\x1b[1;1:2D', LEFT_RELEASE = '\x1b[1;1:3D';
+const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+
+test('the key release and repeat events a kitty-protocol terminal sends do not count as taps', async () => {
+  assert.ok(isKeyRelease(LEFT_RELEASE) && isKeyRepeat(LEFT_REPEAT));
+  const s = sessionStart();
+  const realNow = Date.now; let now = 100_000; Date.now = () => now;
+  try {
+    // one physical press: press, a repeat, release 100 ms later
+    assert.equal(s.press(LEFT_PRESS), undefined);
+    now += 100; assert.equal(s.press(LEFT_REPEAT), undefined);
+    now += 100; assert.equal(s.press(LEFT_RELEASE), undefined);
+    await settle();
+    assert.deepEqual(s.opened, [], 'one press does not open the viewer');
+    // two presses, each followed by its release
+    now += 1000;
+    s.press(LEFT_PRESS); now += 60; s.press(LEFT_RELEASE); now += 100;
+    assert.deepEqual(s.press(LEFT_PRESS), { consume: true });
+    await settle();
+    assert.deepEqual(s.opened, ['custom']);
+  } finally { Date.now = realNow; }
+});
+
+test('the left arrow does not open the viewer over text in the prompt or another focused selector', async () => {
+  const realNow = Date.now; let now = 100_000; Date.now = () => now;
+  try {
+    const typed = sessionStart();
+    typed.setEditor('draft');
+    typed.press('\x1b[D'); now += 100; assert.equal(typed.press('\x1b[D'), undefined);
+    const selector = sessionStart({ getValue: () => '' });
+    now += 2000; selector.press('\x1b[D'); now += 100; assert.equal(selector.press('\x1b[D'), undefined);
+    const older = sessionStart(undefined);
+    now += 2000; older.press('\x1b[D'); now += 100; assert.deepEqual(older.press('\x1b[D'), { consume: true }, 'a pi that does not report focus is not gated');
+    await settle();
+    assert.deepEqual([typed.opened, selector.opened], [[], []]);
+  } finally { Date.now = realNow; }
+});
+
+test('a tool still running when the view goes away is finished, so its redraw timer cannot outlive the view', () => {
+  const log: string[] = [];
+  const kit: Kit = { ...plainKit, tool: () => ({ render: () => ['tool'], updateArgs() {}, started: () => log.push('started'), argsDone() {}, setExpanded() {},
+    result: (_r: any, partial: boolean) => log.push(partial ? 'partial' : 'final') }) };
+  const t = new Transcript(kit, () => 1000);
+  const call = { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'sleep 9' } };
+  t.apply([rec({ role: 'assistant', timestamp: 1, content: [call] })]);
+  assert.deepEqual(log, [], 'a recorded call is not started');
+  t.applyLive({ v: 1, at: 1, tools: { c1: { name: 'bash', args: call.arguments, text: 'out', startedAt: 1 } } }, true);
+  t.applyLive({ v: 1, at: 2, tools: { c1: { name: 'bash', args: call.arguments, text: 'out more', startedAt: 1 } } }, true);
+  assert.deepEqual(log, ['started', 'partial', 'partial'], 'started once');
+  t.applyLive({ v: 1, at: 2, tools: { c1: { name: 'bash', args: call.arguments, text: 'changed?', startedAt: 1 } } }, true);
+  assert.equal(log.length, 3, 'a snapshot with the same time is not read again');
+  t.finish();
+  assert.equal(log.at(-1), 'final');
+  t.finish(); t.applyLive({ v: 1, at: 3, tools: { c1: { name: 'bash', args: {}, text: 'late', startedAt: 1 } } }, true);
+  assert.equal(log.length, 4, 'a finished tool is not reopened by a stale snapshot');
+});
+
+test('a run that is no longer live finishes its running tools and drops the stream', () => {
+  const log: string[] = [];
+  const kit: Kit = { ...plainKit, tool: () => ({ render: () => ['tool'], updateArgs() {}, started() {}, argsDone() {}, setExpanded() {}, result: (_r: any, partial: boolean) => log.push(partial ? 'partial' : 'final') }) };
+  const t = new Transcript(kit, () => 1000);
+  t.applyLive({ v: 1, at: 1, tools: { c1: { name: 'bash', args: {}, text: 'x', startedAt: 1 } } }, true);
+  t.applyLive(undefined, false);
+  assert.deepEqual(log, ['partial', 'final']);
+});
+
+test('a finished run shows its settled usage, and only the latest finished runs are listed', () => {
+  const summary = { model: 'anthropic/claude-haiku-5-5', cost: 9, input: 9000, output: 9000, turns: 3, context: 1 };
+  const done = run({ live: false, state: 'done', endedAt: 5, usage: { input: 100, output: 50, cost: 0.25 } });
+  const text = strip([...hubLine(done, summary, false, 10_000).left, ...(hubLine(done, summary, false, 10_000).right ?? [])].map(([t]) => t).join(''));
+  assert.ok(text.includes('$0.25') && text.includes('150') && text.includes('haiku-5-5'), text);
+  assert.equal(text.includes('$9.0'), false);
+  const many = Array.from({ length: 25 }, (_, i) => run({ runId: `d${i}`, live: false, state: 'done', endedAt: i }));
+  const listed = hubOrder([...many, run({ runId: 'live' })]);
+  assert.equal(listed.length, 1 + FINISHED_SHOWN);
+  assert.equal(listed[0].runId, 'live');
+  assert.equal(listed[1].runId, 'd24');
+});
+
+test('text from run files is cleaned of control characters before it is drawn', () => {
+  const line = hubLine(run({ role: 'sc\x1b[2Jout', state: 'run\x07ning', step: 'a\x1b]0;x\x07b' }), undefined, false, 5000);
+  const text = [...line.left, ...(line.right ?? [])].map(([t]) => t).join('');
+  assert.equal(/[\x00-\x08\x0b-\x1f\x7f]/.test(text.replace(/\x1b\[[0-9;]*m/g, '')), false, JSON.stringify(text));
 });

@@ -6,9 +6,6 @@
 // The drawn lines are kept per piece and per width and only recomputed when the piece or the width changes.
 import type { TUI } from '@earendil-works/pi-tui';
 import { wrapTextWithAnsi } from '@earendil-works/pi-tui';
-import { realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { plainText } from './fence.ts';
 import { fg, oneLine } from './frame.ts';
 import { summarize, type LiveSnapshot, type SessionRecord, type Summary } from './runtime/index.ts';
@@ -51,7 +48,7 @@ const PREVIEW_LINES = 8;
 class PlainTool implements ToolPiece {
   private args: unknown; private expanded = false; private partial = false; private output?: ToolResultState;
   private readonly name: string;
-  constructor(name: string, args: unknown) { this.name = name; this.args = args; }
+  constructor(name: string, args: unknown) { this.name = oneLine(name); this.args = args; }
   updateArgs(args: unknown) { this.args = args; }
   started() {}
   argsDone() {}
@@ -98,27 +95,26 @@ export const plainKit: Kit = {
   tool: (name, _id, args) => new PlainTool(name, args),
 };
 
-/** Built-in tool drawing (read, bash, edit...), which pi keeps outside its package exports; empty when it cannot be found. */
-async function builtInRenderers(): Promise<Record<string, unknown>> {
-  const spots: string[] = [];
-  try { spots.push(new URL('./core/tools/renderers/index.js', import.meta.resolve('@earendil-works/pi-coding-agent')).href); } catch { /* not resolvable here */ }
-  try { if (process.argv[1]) spots.push(pathToFileURL(join(dirname(realpathSync(process.argv[1])), 'core/tools/renderers/index.js')).href); } catch { /* no script path */ }
-  for (const spot of spots) {
-    try { const mod = await import(spot); if (typeof mod.createAllToolRenderers === 'function') return mod.createAllToolRenderers(); } catch { /* try the next place */ }
-  }
-  return {};
-}
 type PiModule = typeof import('@earendil-works/pi-coding-agent');
-export interface PiParts { mod: Pick<PiModule, 'AssistantMessageComponent' | 'ToolExecutionComponent' | 'UserMessageComponent' | 'getMarkdownTheme'>; renderers: Record<string, unknown> }
-/** Loads pi's components and tool drawing. Throws when pi does not offer them; the caller then uses `plainKit`. */
+export type PiParts = Partial<PiModule> & Pick<PiModule, 'AssistantMessageComponent' | 'ToolExecutionComponent' | 'UserMessageComponent' | 'getMarkdownTheme'>;
+/** The built-in tools by name. Their definitions carry the drawing of a call and its result, the same that pi's main screen uses. */
+function toolDefinitions(mod: PiParts, cwd: string): Record<string, unknown> {
+  const makers = { read: mod.createReadToolDefinition, bash: mod.createBashToolDefinition, edit: mod.createEditToolDefinition, write: mod.createWriteToolDefinition,
+    find: mod.createFindToolDefinition, grep: mod.createGrepToolDefinition, ls: mod.createLsToolDefinition, powershell: mod.createPowerShellToolDefinition };
+  const out: Record<string, unknown> = {};
+  for (const [name, make] of Object.entries(makers)) { try { if (typeof make === 'function') out[name] = make(cwd); } catch { /* that tool is drawn as text */ } }
+  return out;
+}
+/** Loads pi's components. Throws when pi does not offer them; the caller then uses `plainKit`. */
 export async function loadPiParts(): Promise<PiParts> {
   const mod = await import('@earendil-works/pi-coding-agent');
   if (!mod.AssistantMessageComponent || !mod.ToolExecutionComponent || !mod.UserMessageComponent || !mod.getMarkdownTheme) throw new Error('pi does not export its message components');
-  return { mod, renderers: await builtInRenderers() };
+  return mod as PiParts;
 }
 /** The kit made of pi's components; each piece still falls back to text if its component fails. */
-export function piKit({ mod, renderers }: PiParts, ui: TUI, cwd: string): Kit {
+export function piKit(mod: PiParts, ui: TUI, cwd: string): Kit {
   const { AssistantMessageComponent, ToolExecutionComponent, UserMessageComponent, getMarkdownTheme } = mod;
+  const definitions = toolDefinitions(mod, cwd);
   const theme = () => getMarkdownTheme();
   const OUTPUT_PAD = 1;
   return {
@@ -128,7 +124,7 @@ export function piKit({ mod, renderers }: PiParts, ui: TUI, cwd: string): Kit {
       return { render: w => c.render(w), update: (m, streaming) => c.updateContent(m, streaming), setHideThinking: h => c.setHideThinkingBlock(h) };
     }),
     tool: (name, id, args) => dual(plainKit.tool(name, id, args), () => {
-      const c = new ToolExecutionComponent(name, id, args, { outputPad: OUTPUT_PAD }, renderers[name] as any, ui, cwd);
+      const c = new ToolExecutionComponent(name, id, args, { outputPad: OUTPUT_PAD }, definitions[name] as any, ui, cwd);
       return { render: w => c.render(w), updateArgs: a => c.updateArgs(a), started: () => c.markExecutionStarted(), argsDone: () => c.setArgsComplete(),
         result: (r, partial) => c.updateResult(r as any, partial), setExpanded: e => c.setExpanded(e) };
     }),
@@ -158,7 +154,9 @@ const STREAM_GRACE_MS = 3000;
  */
 export class Transcript {
   private blocks: Block[] = [];
-  private tools = new Map<string, { block: Block; piece: ToolPiece }>();
+  // `open`: the tool is running now (from the live snapshot) and has no final result; `last` is its latest partial output.
+  private tools = new Map<string, { block: Block; piece: ToolPiece; open: boolean; done: boolean; last?: ToolResultState }>();
+  private liveAt = 0;
   private stream?: { ts: unknown; block: Block; piece: AssistantPiece; ids: string[]; seen: number };
   private lastDone = 0;
   private expanded = false;
@@ -167,20 +165,19 @@ export class Transcript {
   private readonly kit: Kit;
   private readonly now: () => number;
   constructor(kit: Kit, now: () => number = Date.now) { this.kit = kit; this.now = now; }
-  get isExpanded() { return this.expanded; }
 
   private tool(call: { id: string; name: string; arguments?: unknown }) {
     let entry = this.tools.get(call.id);
     if (entry) { entry.piece.updateArgs(call.arguments); entry.block.touch(); return entry; }
     const piece = this.kit.tool(call.name, call.id, call.arguments ?? {});
     piece.setExpanded(this.expanded);
-    entry = { block: new Block(piece), piece };
+    entry = { block: new Block(piece), piece, open: false, done: false };
     this.tools.set(call.id, entry);
     return entry;
   }
   /** Adds the lines a session file grew by; `reset` starts over (the file was replaced or cut). */
   apply(records: readonly SessionRecord[], reset = false) {
-    if (reset) { this.blocks = []; this.tools.clear(); this.stream = undefined; this.lastDone = 0; this.summary = { cost: 0, input: 0, output: 0, turns: 0, context: 0 }; }
+    if (reset) { this.finish(); this.blocks = []; this.tools.clear(); this.stream = undefined; this.lastDone = 0; this.summary = { cost: 0, input: 0, output: 0, turns: 0, context: 0 }; }
     if (!records.length && !reset) return;
     summarize(records, this.summary);
     for (const r of records) {
@@ -202,22 +199,30 @@ export class Transcript {
           const entry = this.tool(call);
           entry.piece.argsDone();
           if (failed) entry.piece.result({ content: [{ type: 'text', text: m.errorMessage || (m.stopReason === 'aborted' ? 'Operation aborted' : 'Error') }], isError: true }, false);
-          else entry.piece.started();
+          // A recorded call is not marked as started: its tool is not known to be running (the live snapshot says so), as in pi's main screen.
           entry.block.touch();
           this.blocks.push(entry.block);
         }
       } else if (m.role === 'toolResult') {
         const entry = this.tools.get(m.toolCallId);
-        if (entry) { entry.piece.result({ content: m.content ?? [], details: m.details, isError: !!m.isError }, false); entry.block.touch(); }
+        if (entry) { entry.piece.result({ content: m.content ?? [], details: m.details, isError: !!m.isError }, false); entry.open = false; entry.done = true; entry.block.touch(); }
       }
     }
     this.version++;
   }
   /** Shows the message and tool output being generated now; without a snapshot, drops a stale streaming message. */
   applyLive(live: LiveSnapshot | undefined, running: boolean) {
-    const message = live?.message as any;
     const now = this.now();
+    if (!running) { this.finish(); if (this.stream) { this.stream = undefined; this.version++; } return; }
+    // The same snapshot as the last look has nothing new to draw; only the wait for the session file can run out.
+    const fresh = !!live && live.at !== this.liveAt;
+    if (live) this.liveAt = live.at;
+    const message = fresh ? live?.message as any : undefined;
     let changed = false;
+    if (!fresh) {
+      if (this.stream && now - this.stream.seen > STREAM_GRACE_MS) { this.stream = undefined; this.version++; }
+      return;
+    }
     if (message && message.role === 'assistant' && !(typeof message.timestamp === 'number' && message.timestamp <= this.lastDone)) {
       if (!this.stream || this.stream.ts !== message.timestamp) {
         const piece = this.kit.assistant(message, !this.expanded);
@@ -225,15 +230,30 @@ export class Transcript {
       } else { this.stream.piece.update(message, true); this.stream.block.touch(); this.stream.seen = now; }
       this.stream.ids = toolCalls(message).map(call => { this.tool(call); return call.id as string; });
       changed = true;
-    } else if (this.stream && (!running || now - this.stream.seen > STREAM_GRACE_MS)) { this.stream = undefined; changed = true; }
+    } else if (this.stream && now - this.stream.seen > STREAM_GRACE_MS) { this.stream = undefined; changed = true; }
     for (const [id, tool] of Object.entries(live?.tools ?? {})) {
       const entry = this.tools.get(id) ?? this.tool({ id, name: tool.name, arguments: tool.args });
-      entry.piece.started();
-      if (tool.text) entry.piece.result({ content: [{ type: 'text', text: tool.text }], isError: false }, true);
+      if (entry.done) continue;
+      if (!entry.open) { entry.open = true; entry.piece.started(); }
+      if (tool.text) { entry.last = { content: [{ type: 'text', text: tool.text }], isError: false }; entry.piece.result(entry.last, true); }
       entry.block.touch();
       changed = true;
     }
     if (changed) this.version++;
+  }
+  /**
+   * Gives every tool still shown as running its final state. pi's bash drawing keeps a timer that redraws
+   * the whole screen every second until its result is final, so a view that goes away (or a run that ended)
+   * must not leave one running.
+   */
+  finish() {
+    for (const entry of this.tools.values()) {
+      if (!entry.open) continue;
+      entry.open = false; entry.done = true;
+      entry.piece.result(entry.last ?? { content: [], isError: false }, false);
+      entry.block.touch();
+    }
+    this.version++;
   }
   /** `ctrl+o`: tool output and thinking open or closed together. */
   toggle() {
