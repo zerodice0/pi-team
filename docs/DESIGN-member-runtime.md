@@ -1,12 +1,13 @@
 # pi-team 구성원 런타임 설계: pi-subagents 대체
 
-- 상태: 초안(2026-12-08). Q1~Q4는 결정했습니다(11절). P0는 모두 확인했습니다(9절).
+- 상태: 초안(2026-12-08). Q1~Q4는 결정했고 Q5는 결정을 기다립니다(11절). P0는 모두 확인했습니다(9절). 1단계(경계 정리)를 마쳤습니다.
+- 개정(2026-12-08): 「세션이나 run마다 서버를 띄워 자원을 과하게 쓰지 않는다」는 요구에 맞춰, run마다 두던 host 프로세스와 유닉스 소켓을 없앴습니다(5.15, P0-8, P0-9).
 - 기준: pi 1.8.0, pi-team `main`(`63dc055`), pi-subagents 0.90.0
 - 범위: 팀장과 메인 모드가 구성원을 실행하고 제어하는 부분입니다. preset, 라우팅, 우편, 결정 페이지, worktree 관리는 지금 구조를 그대로 씁니다.
 
 ## 1. 결론
 
-- pi-team 저장소 안에 하위 프로젝트 `runtime/`을 두고, 구성원 실행을 직접 맡습니다. 구성원 하나는 **분리된 host 프로세스 하나와 그 host가 띄운 `pi --mode rpc` 자식 하나**로 돕니다.
+- pi-team 저장소 안에 하위 프로젝트 `runtime/`을 두고, 구성원 실행을 직접 맡습니다. 구성원 하나는 **분리해서 띄운 `pi --mode json` 프로세스 하나**로만 돕니다. 상주 서버, run별 host, 소켓은 두지 않습니다. 제어는 run 폴더의 파일로, 상태 확인은 파일 읽기로 합니다.
 - 모델이 쓰는 도구는 범용 `subagent` 대신 범위가 좁은 `member_*` 도구로 바꿉니다. 질문, 진행 보고, 결과는 모두 팀 우편 한 경로로 다닙니다.
 - 언어는 TypeScript입니다. 런타임이 하는 일은 대부분 프로세스와 파일 입출력이고, 걸리는 시간은 LLM 응답과 pi 시작 시간이 차지합니다. Rust는 지금처럼 `tools/`의 일괄 분석 명령에만 씁니다.
 - 전환은 단계적으로 합니다. 먼저 접점을 `runtime/` 인터페이스 뒤로 모으고, 같은 인터페이스에 자체 백엔드를 붙여 비교한 뒤 기본값을 바꿉니다.
@@ -39,13 +40,13 @@ pi-subagents 0.90.0은 JS 약 10만 2천 줄이고, 그중 실행 코드(`src/ru
 | R1 | 남은 작업(실행 중, 미전달 결과, 미응답 질문)을 알려 주는 공개 API가 없어서 handoff가 추정합니다(`handoff/work.ts`, `handoff/subagent-status.ts`). | 런타임이 실행 목록과 전달 상태를 직접 갖고, 함수 하나로 남은 작업을 정확히 돌려줍니다. |
 | R2 | 범용 `subagent` 도구의 옵션이 많아서 팀장 가드가 옵션 14개를 막고, `toolActivation: auto`가 도구를 숨겨 메인 모드가 다시 켭니다. | 모델에게는 pi-team에 필요한 인자만 받는 도구를 줍니다. 막을 옵션이 처음부터 없습니다. |
 | R3 | async widget을 끌 방법이 없어 `ctx.ui.setWidget`을 감쌉니다. | 런타임에는 화면이 없고, pi-team 패널과 보드만 그립니다. |
-| R4 | resume할 때 모델을 바꿀 수 없습니다. | 같은 세션 파일을 다시 열고, 필요하면 `set_model`로 모델을 바꿉니다. |
+| R4 | resume할 때 모델을 바꿀 수 없습니다. | 같은 세션 파일로 자식을 새로 띄우고, 필요하면 `--model`로 모델을 바꿉니다. |
 | R5 | `contact_supervisor` 진행 보고가 부모에게 가지 않아 `child.ts`가 우편으로 다시 보냅니다. 질문과 우편이 두 경로로 갈라져 있습니다. | 질문, 진행 보고, 결과를 팀 우편 한 경로로 보냅니다. |
 | R6 | 지시문 앞의 `Task: `, 재개 문구, `before_agent_start`에 정해지는 세션 이름을 걸러 내야 합니다. | 지시문과 라벨은 구조화된 기록으로 남기고, 자식은 시작할 때 환경 변수로 자기 정체를 압니다. |
-| R7 | 비용과 압축 횟수를 알려면 세션 파일을 따로 읽어야 합니다. | 자식의 `get_session_stats`를 run 기록에 남깁니다. |
+| R7 | 비용과 압축 횟수를 알려면 세션 파일을 따로 읽어야 합니다. | 구성원 확장이 사용량과 문맥 크기를 `status.json`에 남깁니다. |
 | R8 | `mcp:`는 부모가 연결한 서버만 찾아서 별도 확장을 만들었습니다. 원격 실행은 정의를 이름으로만 찾고 확장과 환경 변수를 넘기지 않습니다. | 실행 명세에 정의 전체(확장, 스킬 경로, 환경 변수)를 담습니다. 같은 명세를 원격에서도 쓸 수 있게 합니다. |
 | R9 | `pi -p` 같은 headless 세션에서는 RPC가 `no_active_session`으로 실패합니다. | 런타임은 UI 유무와 상관없이 동작합니다. |
-| R10 | 0.x라서 `0.90.x`로 고정했고, 업데이트마다 내부 구조 추정이 깨질 수 있습니다. | pi의 공개 인터페이스(CLI, RPC 모드, 확장 API)에만 기댑니다. |
+| R10 | 0.x라서 `0.90.x`로 고정했고, 업데이트마다 내부 구조 추정이 깨질 수 있습니다. | pi의 공개 인터페이스(CLI, JSON 모드, 확장 API)에만 기댑니다. |
 | R11 | 역할별 동시 실행 수(`max`)를 pi-team이 기록을 세어 지킵니다. | 런타임이 실행 시점에 잠금 아래에서 지킵니다. |
 | R12 | 구성원 대화를 보려면 pi-subagents inspector에 기대야 합니다. | 보드에서 구성원 대화를 보고, 지시를 보내고, 멈출 수 있게 합니다. |
 
@@ -56,7 +57,7 @@ pi-subagents 0.90.0은 JS 약 10만 2천 줄이고, 그중 실행 코드(`src/ru
 | A. 그대로 쓰고 upstream에 기능 요청 | #3464 같은 PR을 계속 냅니다. | R1만 일부 풀립니다. 받아들여질지와 시점을 알 수 없고, R2~R12는 그대로 남습니다. |
 | B. 포크 | pi-subagents를 저장소로 가져와 고칩니다. | 쓰지 않는 코드 9만 줄 이상을 계속 유지해야 하고, upstream을 따라가는 부담이 생깁니다. |
 | C. 자체 런타임, in-process SDK | 자식을 `createAgentSession`으로 같은 프로세스에서 돌립니다. pi-subagents가 이 방식입니다. | 시작이 빠르지만 환경 변수, cwd, 확장 등록을 부모와 나눠 써서 격리 코드가 많이 필요합니다. 부모가 끝나면 자식도 끝나므로, 백그라운드 실행을 살리려면 결국 별도 프로세스가 필요합니다. |
-| **D. 자체 런타임, `pi --mode rpc` 자식** | 공식 RPC 모드로 자식 프로세스를 띄우고, 분리된 host가 소유합니다. | **선택합니다.** 격리가 프로세스 단위로 끝나고, pi의 문서화된 인터페이스만 씁니다. 시작 비용은 구성원마다 0.5초 안팎이며 LLM 응답 시간에 비하면 작습니다. |
+| **D. 자체 런타임, 분리된 pi 자식 프로세스** | 공식 JSON 모드로 자식을 띄우고, 제어와 상태는 run 폴더의 파일로 주고받습니다. | **선택합니다.** 격리가 프로세스 단위로 끝나고, pi의 문서화된 인터페이스만 씁니다. 추가 프로세스는 일하는 구성원 수만큼만 생깁니다. 시작 비용은 구성원마다 0.5초 안팎이며 LLM 응답 시간에 비하면 작습니다. |
 
 ## 5. 구조
 
@@ -69,19 +70,22 @@ flowchart LR
     P[패널·보드] --> R
     H[handoff] --> R
   end
-  R -- spawn detached --> HO[host.mjs]
-  R <-- unix socket JSONL --> HO
-  HO -- stdin/stdout JSONL --> C["pi --mode rpc<br/>-ne -e member.ts ..."]
-  HO --> S
+  R -- spawn detached<br/>stdin=brief.md --> C["pi --mode json<br/>-ne -e member.ts ..."]
+  R -- control/*.json --> S
+  C -- events.jsonl, status.json, result.md --> S
+  S -- control/*.json --> C
   C -- team_send / team_wait --> M[(팀 우편)]
 ```
 
 ### 5.1 실행 단위
 
 - **run**: 구성원에게 맡긴 일 하나입니다. ID는 `r-<시각>-<난수>` 형태이고, 같은 ID로 세션 파일을 만듭니다.
-- **host**: run마다 하나씩 뜨는 작은 Node 프로세스입니다. 부모와 분리(`detached`, 새 프로세스 그룹)되어 부모 pi가 끝나거나 `/reload`해도 남습니다. 자식의 stdin/stdout을 쥐고, 이벤트를 파일에 남기고, 유닉스 소켓으로 명령을 받습니다. 자식이 끝나면 최종 상태를 쓰고 함께 끝납니다.
-- **자식**: `pi --mode rpc`입니다. 지시문을 `prompt` 명령으로 받고, `agent_settled`가 오면 host가 결과를 받은 뒤 stdin을 닫아 정상 종료시킵니다. 일이 끝난 자식을 쉬게 두지 않으므로 메모리를 차지하지 않습니다.
-- **resume**: 같은 세션 파일로 host와 자식을 새로 띄웁니다(`--session <파일>`). 대화 앞부분이 같으므로 캐시 보존 시간 안이면 프롬프트 캐시가 그대로 맞습니다.
+- **자식**: `pi --mode json` 프로세스 하나입니다. 소유 세션의 런타임이 부모와 분리(`detached`, 새 프로세스 그룹)해 띄우고 `unref()`하므로, 부모 pi가 끝나거나 `/reload`해도 남습니다(P0-9).
+  - stdin에는 `runs/<runId>/brief.md`를 연 파일을 넘깁니다. pi는 piped stdin을 첫 지시문으로 씁니다. 지시문이 인수에 드러나지 않고 길이 제한도 없습니다.
+  - stdout은 `events.jsonl`, stderr는 `stderr.log`에 바로 붙입니다. 중간에 출력을 옮기는 프로세스가 없습니다.
+  - JSON 모드는 할 일이 모두 끝나면(`agent_settled` 뒤 대기열이 비면) 스스로 종료합니다. 일이 끝난 구성원이 메모리를 붙잡고 쉬는 일이 없습니다.
+- **구성원 확장(`member.ts`)**: 자식 안에서 run을 관리합니다. `control/`의 명령 파일을 읽어 처리하고, `status.json`과 `result.md`를 쓰고, 멈춤 감지와 선택 제한 시간을 맡습니다(5.5, 5.9). 지금의 `child.ts`가 하던 일에 이 일을 더합니다.
+- **resume**: 같은 세션 파일로 자식을 새로 띄웁니다(`--session <파일>`, 새 지시문은 stdin). 대화 앞부분이 같으므로 캐시 보존 시간 안이면 프롬프트 캐시가 그대로 맞습니다(P0-3). 모델을 바꿀 때는 새 프로세스의 `--model`로 바꿉니다.
 - **foreground**: 별도 경로를 두지 않습니다. background와 똑같이 띄우고, 도구 호출이 완료를 기다렸다가 결과를 도구 결과로 돌려줍니다. 도구 호출이 취소되면 run을 멈춥니다.
 
 ### 5.2 실행 명세(LaunchSpec)
@@ -131,7 +135,7 @@ interface LaunchSpec {
 | 세션 위치 | `--session-dir teams/<team>/sessions --session-id <runId>`. 팀을 닫으면 archive로 함께 옮겨집니다. |
 | 프로젝트 신뢰 | 부모가 신뢰한 프로젝트면 `-a`, 아니면 `-na`(결정 Q3). 부모의 신뢰 상태를 읽을 수 없으면 `-na` |
 
-pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 node나 bun이면 `realpath(process.argv[1])`(pi CLI 스크립트)과 함께 쓰고, 단일 실행 파일로 설치된 pi이면 `execPath`만 씁니다(P0-5). 셸 런처를 거치지 않으므로, 런처가 하던 Herdr 환경 변수 정리는 host가 대신합니다. 구성원은 Herdr pane이 아니므로 `HERDR_*`를 넘기지 않습니다.
+pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 node나 bun이면 `realpath(process.argv[1])`(pi CLI 스크립트)과 함께 쓰고, 단일 실행 파일로 설치된 pi이면 `execPath`만 씁니다(P0-5). 셸 런처를 거치지 않으므로, 런처가 하던 Herdr 환경 변수 정리는 런타임이 자식을 띄울 때 대신합니다. 구성원은 Herdr pane이 아니므로 `HERDR_*`를 넘기지 않습니다.
 
 ### 5.4 저장 구조
 
@@ -139,32 +143,36 @@ pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 
 ~/.pi/agent/teams/<team>/
   runs/<runId>/
     spec.json        # 실행 명세(위 5.2)
-    status.json      # 상태, pid, 현재 단계, 통계. host만 쓴다
-    events.jsonl     # 자식 이벤트. 스트리밍 조각(message_update)은 빼고 남긴다
+    brief.md         # 첫 지시문. 자식의 stdin
+    status.json      # 상태, pid, 시작 시각, 현재 단계, 통계. 자식의 구성원 확장만 쓴다
+    events.jsonl     # 자식의 JSON 이벤트(stdout)
+    control/         # 소유 세션이 넣는 명령 파일(5.5)
     result.md        # 마지막 assistant 응답
     delivery.json    # 결과 전달 상태. 소유 세션의 런타임만 쓴다
-    host.log         # host와 자식의 stderr
+    stderr.log       # 자식의 stderr
   sessions/          # 구성원 세션 파일
 ```
 
 - `status.json`의 상태: `starting` → `running` → `done` | `failed` | `timed_out` | `stopped` | `lost`
-  - `lost`는 host가 기록 없이 사라진 경우입니다. pid와 부팅 ID로 판정합니다.
-- 소켓은 경로 길이 제한(macOS 104바이트) 때문에 run 폴더가 아니라 `$TMPDIR/pi-team-<uid>/<runId>.sock`에 둡니다. 경로가 길면 `/tmp/pi-team-<uid>/`를 씁니다.
+  - `lost`는 자식이 최종 상태를 쓰지 못하고 사라진 경우입니다(강제 종료, 장애). pid와 프로세스 시작 시각, 부팅 ID로 판정합니다.
+- `events.jsonl`은 스트리밍 조각(`message_update`)까지 담아 커질 수 있습니다. run이 끝나면 구성원 확장이 조각을 뺀 사본으로 바꿉니다. 화면은 끝부분만 읽습니다.
 - 기존 `members/<role>-<n>.json`, `teams/stats/` 기록은 그대로 쓰고, run ID로 연결합니다.
 
-### 5.5 host 프로토콜
+### 5.5 제어 파일
 
-소켓 위의 JSONL입니다. pi RPC 명령은 그대로 자식에게 넘기고, host 명령은 `host.` 접두어를 씁니다.
+소유 세션은 자식에게 소켓이나 stdin으로 말하지 않고, `runs/<runId>/control/<순번>-<난수>.json` 파일을 만듭니다. 자식의 구성원 확장이 `fs.watch`로 폴더를 보고(1초 폴링으로 보완), 파일 이름을 `.done`으로 바꿔 한 번만 처리합니다.
 
-| 방향 | 기록 | 뜻 |
-|---|---|---|
-| → host | `prompt`, `steer`, `follow_up`, `abort`, `set_model`, `get_session_stats`, `get_last_assistant_text` | pi RPC 명령을 그대로 전달 |
-| → host | `host.subscribe {from}` | `events.jsonl`의 `from` 위치부터 이벤트를 다시 보내고 이어서 실시간으로 보냄. 다시 연결할 때 씀 |
-| → host | `host.stop {graceMs}` | `abort` 뒤 stdin을 닫고, 시간이 지나면 프로세스 그룹에 SIGTERM |
-| host → | 자식의 `response`와 이벤트 | 그대로 전달 |
-| host → | `host.status` | 상태가 바뀔 때마다 보냄(`status.json`과 같은 내용) |
+| 명령 | 구성원 확장이 하는 일 |
+|---|---|
+| `steer {message}` | `pi.sendUserMessage(message, { deliverAs: 'steer' })` |
+| `follow_up {message}` | `pi.sendUserMessage(message, { deliverAs: 'followUp' })` |
+| `interrupt` | `ctx.abort()`. 지금 턴을 멈추고, 대기열이 비면 자식이 종료합니다. 상태는 `interrupted`이고 `member_resume`으로 이어 갑니다. |
+| `stop` | `ctx.abort()` 뒤 `ctx.shutdown()`. 정해진 시간 안에 끝나지 않으면 소유 세션의 런타임이 프로세스 그룹에 SIGTERM을 보냅니다. |
 
-자식이 확장 UI 대화상자(`extension_ui_request`의 select, confirm, input, editor)를 요청하면 host가 취소로 답하고 로그에 남깁니다. 지금 구성원 확장에는 대화상자를 여는 코드가 없습니다.
+- 파일을 쓰는 쪽은 임시 이름으로 쓴 뒤 이름을 바꿔, 반쯤 쓴 파일을 읽지 않게 합니다.
+- 자식이 이미 끝났으면 명령은 처리되지 않습니다. 런타임은 명령을 넣기 전에 pid를 확인하고, 끝난 run에는 `member_resume`을 안내합니다.
+- JSON 모드에는 UI가 없으므로 확장 대화상자는 열리지 않습니다(`ctx.hasUI`가 거짓). 지금 구성원 확장에는 대화상자를 여는 코드가 없습니다.
+- RPC 모드의 stdin을 FIFO로 이어 제어하는 방법은 쓰지 않습니다. Node가 FIFO stdin을 큰 입력에서 끝까지 읽지 않아 쓰는 쪽이 멈췄습니다(P0-8).
 
 ### 5.6 런타임 API(`runtime/index.ts`)
 
@@ -176,7 +184,7 @@ interface MemberRuntime {
   resume(runId: string, message: string, opts?: { model?: string; timeoutMs?: number }): Promise<RunHandle>;
   steer(runId: string, message: string): Promise<void>;
   followUp(runId: string, message: string): Promise<void>;
-  interrupt(runId: string): Promise<void>;          // 지금 턴만 중단
+  interrupt(runId: string): Promise<void>;          // 지금 턴을 멈추고 resume할 수 있게 남김
   stop(runId: string, opts?: { graceMs?: number }): Promise<void>;
   wait(runIds: string[], opts: { timeoutMs: number; signal?: AbortSignal }): Promise<RunRecord[]>;
   list(filter?: { team?: string; owner?: string; live?: boolean }): RunRecord[];
@@ -208,7 +216,7 @@ interface MemberRuntime {
 ### 5.8 결과, 질문, 진행 보고
 
 - **결과**:
-  1. run이 끝나면 소유 세션의 런타임이 `pi.sendMessage({ customType: 'pi-team-run-result', ... }, { triggerTurn: true, deliverAs: 'followUp' })`로 결과를 넣습니다. 내용은 결과 요약, `result.md` 경로, 상태, 비용입니다.
+  1. 자식의 구성원 확장이 `result.md`와 최종 `status.json`을 쓰고 종료합니다. 소유 세션의 런타임은 팀의 `runs/` 폴더 감시로 이를 알고 `pi.sendMessage({ customType: 'pi-team-run-result', ... }, { triggerTurn: true, deliverAs: 'followUp' })`로 결과를 넣습니다. 내용은 결과 요약, `result.md` 경로, 상태, 비용입니다.
   2. 그 항목이 세션에 실제로 들어간 것을 확인한 뒤에야 `delivery.json`을 `delivered`로 바꿉니다. 팀 우편에서 이미 쓰는 규칙과 같습니다.
   3. foreground run은 도구 결과로 돌려주므로 별도로 전달하지 않습니다(`inline`).
 - **받는 쪽**: 결과는 세션 파일이 아니라 팀 주소(`lead@<team>`)로 보냅니다. 메인 모드 handoff는 새 세션이 메인 팀 ID를 넘겨받으므로, 전환 뒤에 끝난 run의 결과도 새 세션이 받습니다.
@@ -229,21 +237,21 @@ interface MemberRuntime {
     - 모델 응답이 멈춘 경우: pi의 `httpIdleTimeoutMs`(기본 5분)와 재시도가 막습니다.
     - 도구가 끝나지 않는 경우: pi의 `bash` 도구에는 기본 제한 시간이 없어서 `tail -f`나 포그라운드 서버가 언제까지나 기다릴 수 있습니다. 이 경우는 아래 멈춤 감지가 다룹니다. 도구가 멈춰 있는 동안에는 토큰도 쓰지 않습니다.
 - **멈춤 감지**:
-  - 도구 실행 중 출력과 이벤트가 10분 동안 없으면 `needs-attention` 알림을 한 번 보냅니다. 지금 팀장 지침(`attentionGuide`)이 이 알림을 다룹니다.
+  - 도구 실행 중 출력과 이벤트가 10분 동안 없으면 `needs-attention` 알림을 한 번 보냅니다. 감지는 자식 안의 구성원 확장이 하므로 소유 세션에 run별 타이머가 없습니다. 지금 팀장 지침(`attentionGuide`)이 이 알림을 다룹니다.
   - 팀장은 알림을 보고 `member_steer`나 `member_stop`(interrupt 또는 stop)을 고릅니다.
 - **소유자 부재 정리**: 팀이 닫히면 그 팀의 run을 모두 멈춥니다. 팀장이 24시간 넘게 없고(지금 `staleTeams` 기준) run이 멈춤 상태이면, 그 run을 멈추고 `stopped`로 기록합니다.
-- **선택 제한 시간**: 팀장이 `timeoutMinutes`를 주면 그 run에만 적용합니다. 시간이 다 되면 host가 `abort` 뒤 종료하고 `timed_out`으로 기록합니다. 작업 트리 변경은 그대로 남습니다. preset과 `main.json`에는 기본값을 두지 않습니다.
+- **선택 제한 시간**: 팀장이 `timeoutMinutes`를 주면 그 run에만 적용합니다. 시간이 다 되면 구성원 확장이 `abort` 뒤 종료하고 `timed_out`으로 기록합니다. 자식이 응답하지 않으면, 소유 세션의 런타임이 다음 확인 때 기한이 지난 것을 보고 프로세스 그룹을 끝냅니다. 작업 트리 변경은 그대로 남습니다. preset과 `main.json`에는 기본값을 두지 않습니다.
 - **비용 폭주**: 구성원이 토큰을 쓰며 같은 일을 반복하는 경우는 시간보다 비용으로 재는 편이 맞습니다. 이번 범위에는 넣지 않고, 필요하면 역할별 비용 알림을 따로 설계합니다.
-- **동시 실행**: 역할의 `max`는 `launch` 안에서 팀 잠금을 잡고 살아 있는 run을 세어 지킵니다.
+- **동시 실행**: 역할의 `max`는 `launch` 안에서 팀 잠금을 잡고 살아 있는 run을 세어 지킵니다. 기기 전체 상한은 5.15에서 다룹니다.
 
 ### 5.10 수명과 정리
 
 | 상황 | 동작 |
 |---|---|
-| 팀장 `/reload` | 런타임 인스턴스는 `Symbol.for` 공유 상태로 넘깁니다. host는 영향이 없고, 새 인스턴스가 소켓에 다시 연결합니다(`host.subscribe`). |
+| 팀장 `/reload` | 자식은 영향이 없습니다. 새 런타임 인스턴스는 run 폴더를 다시 읽기만 하면 되므로 다시 연결할 것이 없습니다. |
 | 팀장 종료나 비정상 종료 | background run은 계속 돕니다. 팀장이 다시 열리면 미전달 결과를 전달합니다. |
 | `/team close` | 그 팀의 살아 있는 run을 모두 `stop`한 뒤 닫습니다. |
-| host가 사라짐 | 다음 조회 때 pid와 부팅 ID로 확인하고 `lost`로 기록한 뒤 알립니다. 세션 파일이 남아 있으면 `member_resume`으로 이어 갈 수 있습니다. |
+| 자식이 기록 없이 사라짐 | 다음 조회 때 pid, 프로세스 시작 시각, 부팅 ID로 확인하고 `lost`로 기록한 뒤 알립니다. 세션 파일이 남아 있으면 `member_resume`으로 이어 갈 수 있습니다. |
 | 자식의 하위 프로세스 | `stop`은 자식의 프로세스 그룹 전체에 신호를 보냅니다. 구성원이 띄운 개발 서버가 남는 문제를 줄입니다. |
 
 ### 5.11 화면
@@ -256,7 +264,7 @@ interface MemberRuntime {
 
 ### 5.12 통계와 회고
 
-- host는 `agent_settled`와 종료 때 `get_session_stats`를 불러 토큰, 비용, 문맥 사용량을 `status.json`에 남깁니다. `stats.ts`는 이 값을 먼저 쓰고, 없을 때만 지금처럼 세션 파일을 읽습니다.
+- 구성원 확장은 `agent_settled`와 종료 때 세션 항목의 사용량과 `ctx.getContextUsage()`로 토큰, 비용, 문맥 사용량을 `status.json`에 남깁니다. `stats.ts`는 이 값을 먼저 쓰고, 없을 때만 지금처럼 세션 파일을 읽습니다.
 - 지시문은 `spec.json`의 `brief`, `label` 원문을 읽습니다. `Task: ` 접두어와 재개 문구를 걸러 내는 코드(`stats.ts`, `step.ts`)는 옛 기록을 읽을 때만 씁니다.
 
 ### 5.13 handoff
@@ -271,6 +279,21 @@ interface MemberRuntime {
 - 메인 모드는 `subagent` 도구를 강제로 켜지 않습니다. 사용자가 일반 위임에 쓰는 pi-subagents는 원래 설정대로 동작합니다.
 - 팀장 스킬 목록(`skills.ts` `leadSkills`)에서 `pi-subagents`를 빼고, 대신 `member_*` 사용법을 팀장 프롬프트에 넣습니다.
 
+### 5.15 자원 사용 원칙
+
+요구사항: 세션이나 run마다 서버를 띄워 자원을 과하게 쓰지 않습니다.
+
+| 항목 | 설계 |
+|---|---|
+| 상주 서버 | 두지 않습니다. 런타임은 팀장·메인 세션 안의 라이브러리이고, 소켓이나 포트를 열지 않습니다. |
+| run별 추가 프로세스 | 일하는 구성원의 pi 자식 하나뿐입니다. 처음 설계의 host(빈 Node 약 38MB)를 없앴습니다. 구성원 pi 자식은 시작할 때 약 100~115MB입니다(macOS, `-ne`로 구성원 확장만 실음). |
+| 일이 끝난 구성원 | JSON 모드가 스스로 종료합니다(P0-9). 이어서 맡길 때만 resume으로 새로 띄우고, 캐시 덕분에 대화를 다시 읽는 비용은 작습니다. |
+| 소유 세션의 감시 | 세션마다 팀 `runs/` 폴더에 `fs.watch` 하나만 둡니다. 살아 있는 run이 없으면 감시를 풉니다. run별 타이머나 폴링은 없습니다. 멈춤 감지와 제한 시간은 자식 안에서 합니다. |
+| 구성원 안의 공유 서버 | 구성원은 공유 서버를 새로 만들지 않습니다. 임베딩 서버는 쓰기만 하고(`embedding.ts`의 구성원 검사), 결정 서버는 지금처럼 기기에 하나만 두고 유휴 30초 뒤 끝납니다. 역할 MCP 서버(`mcp/client.ts`)는 첫 호출 때 띄우고 구성원과 함께, 또는 유휴 시간 뒤 끝납니다. |
+| 확장 로드 | 구성원은 `-ne`로 사용자 전역 확장을 싣지 않고 구성원 확장과 역할 확장만 싣습니다. |
+| 기기 전체 상한 | 역할별 `max`와 별도로, 한 기기에서 동시에 도는 구성원 수의 상한을 둡니다. 런타임은 기기 공용 잠금 아래에서 모든 팀의 살아 있는 run을 세고, 상한을 넘으면 실행을 거절하며 `member_wait`를 안내합니다. 기본값은 Q5에서 정합니다. |
+| 남은 프로세스 | `stop`과 `/team close`는 자식의 프로세스 그룹 전체를 끝내 구성원이 띄운 개발 서버까지 정리합니다. 소유자가 없는 멈춘 run은 5.9의 소유자 부재 정리가 끝냅니다. |
+
 ## 6. 하위 프로젝트 구성
 
 ```text
@@ -278,16 +301,16 @@ runtime/
   README.md                 # 범위, 공개 API, 저장 구조, 프로토콜
   index.ts                  # MemberRuntime. pi-team이 가져다 쓰는 유일한 파일
   spec.ts                   # preset 역할 → LaunchSpec → 자식 실행 인수와 환경 변수
-  host.mjs                  # 분리된 host. 의존성 없음, TS 변환 없이 바로 실행
-  client.ts                 # 소켓 연결, 재연결, 이벤트 정리
-  store.ts                  # run 폴더 기록, 잠금, lost 판정
+  launch.ts                 # 자식 실행(실행 파일 찾기, 환경 변수 정리, 분리), 기기 전체 상한
+  control.ts                # 제어 파일 쓰기(소유 세션 쪽)와 처리(자식 쪽)
+  member-run.ts             # 자식 안의 run 관리: status.json, result.md, 멈춤 감지, 제한 시간
+  store.ts                  # run 폴더 기록, 잠금, 폴더 감시, lost 판정
   delivery.ts               # 결과 전달과 전달 확인
   tools.ts                  # member_* 도구
   pi-subagents/             # 1~3단계 동안만 둠(names, agents, runs, blockers)
   *.test.ts
 ```
 
-- host는 구성원마다 뜨므로 `.mjs`로 두어 TS 변환 비용을 없앱니다.
 - `runtime/`은 pi-team 코드(`registry.ts`, `mailbox.ts` 등)를 가져다 쓰지 않습니다. 우편과 팀 기록은 인터페이스로 넘겨받습니다. 나중에 별도 패키지로 나눌 수 있게 하려는 것입니다.
 - 규모는 기능 목록만 보고 잡으면 테스트를 빼고 3천~4천 줄로 추정합니다. 실측한 값은 아닙니다.
 
@@ -307,7 +330,8 @@ runtime/
 | `skills.ts`, `skill-gate.ts` | 팀장 스킬과 열린 도구 목록에서 pi-subagents 항목을 빼고 `member_*`를 넣습니다. |
 | `lead-bash.ts` | 산출물 경로 판정에 `teams/<team>/runs/`를 더합니다. |
 | `panel.ts`, `board.ts`, `frame.ts` | 구성원 상세, `s`/`x` 동작, 도구 이름 표시를 추가합니다. |
-| `embedding.ts`, `retro-hosts.ts` | `PI_SUBAGENT_CHILD` 검사를 `PI_TEAM_MEMBER`로 바꿉니다. |
+| `retro-hosts.ts` | `PI_SUBAGENT_CHILD` 검사를 `PI_TEAM_MEMBER`로 바꿉니다. |
+| `embedding.ts` | pi-autolearn과 같은 내용으로 복사하는 파일이므로 여기서 고치지 않습니다. 원본을 고쳐 다시 복사할 때까지 자식에게 `PI_SUBAGENT_CHILD=1`도 넘깁니다. JSON 모드 자식은 UI가 없어 임베딩 설정 질문을 띄우지 않습니다. |
 | `mcp/client.ts`, `handoff/manual.ts` | 주석만 고칩니다. |
 | `README.md`, `docs/*` | 설치 요구사항에서 pi-subagents를 빼고, 구성원 보기 안내를 바꿉니다. |
 
@@ -317,10 +341,10 @@ runtime/
 |---|---|---|
 | 0. P0 확인 | 아래 9절의 남은 항목을 격리 환경에서 확인합니다. | 모든 항목이 통과하거나 대안이 정해짐 |
 | 1. 경계 정리(완료) | `runtime/index.ts` 인터페이스와 pi-subagents 백엔드를 만들고, 25개 파일의 접점을 그 뒤로 옮깁니다. 동작은 바꾸지 않습니다. | 기존 테스트와 격리 RPC 시나리오가 그대로 통과. `runtime/` 밖에서 pi-subagents 이름을 찾으면 옛 기록 읽기만 남음 |
-| 2. 자체 백엔드 | `host.mjs`, `client.ts`, `store.ts`, `delivery.ts`, `member_*` 도구를 만듭니다. `main.json`의 `runtime: "native"`일 때만 씁니다. | 실행, resume(모델 교체 포함), steer, interrupt, stop, wait, 선택 제한 시간, 멈춤 알림, 소유자 부재 정리, lost 판정, `/reload` 뒤 재연결, 결과 전달 확인을 격리 시험으로 통과 |
+| 2. 자체 백엔드 | `launch.ts`, `control.ts`, `member-run.ts`, `store.ts`, `delivery.ts`, `member_*` 도구를 만듭니다. `main.json`의 `runtime: "native"`일 때만 씁니다. | 실행, resume(모델 교체 포함), steer, interrupt, stop, wait, 선택 제한 시간, 멈춤 알림, 소유자 부재 정리, lost 판정, `/reload` 뒤 다시 읽기, 결과 전달 확인, 기기 전체 상한, 일이 끝난 자식의 종료를 격리 시험으로 통과 |
 | 3. 화면과 기록 | 패널, 보드 구성원 상세, 통계와 회고를 새 기록으로 바꿉니다. | 가짜 팀과 실제 run으로 화면 폭과 동작 확인. 옛 팀 기록도 읽힘 |
 | 4. 비교와 전환 | 같은 과제를 두 백엔드로 돌려 비용, 시간, 실패율을 비교한 뒤 기본값을 바꿉니다. 한 릴리스 뒤 pi-subagents 백엔드를 지웁니다. | 비교 결과를 사용자가 승인. README와 `docs/`의 설치 안내에서 pi-subagents를 언급하지 않음(결정 Q4) |
-| 5. 확장(선택) | 원격 기기 실행(같은 명세와 소켓 전달), pi-team 번들로 로드 시간 줄이기 | 각각 별도 설계와 승인 |
+| 5. 확장(선택) | 원격 기기 실행(같은 명세로 ssh 실행, run 폴더 동기화), pi-team 번들로 로드 시간 줄이기 | 각각 별도 설계와 승인 |
 
 1단계는 동작을 바꾸지 않으므로, 2단계를 미루더라도 그 자체로 접점 정리 효과가 있습니다.
 
@@ -329,18 +353,22 @@ runtime/
 | # | 질문 | 결과 |
 |---|---|---|
 | P0-1 | `-ne -e <확장>`으로 실은 확장이 등록한 가상 모델을 `--model team/<x>.<y>`로 RPC 모드에서 고를 수 있는가 | **예**(macOS, pi 1.8.0). `get_state`가 `team/probe.task`를 돌려줬고, 자식은 환경 변수를 받았습니다. 실행부터 응답 뒤 종료까지 0.48초였습니다. |
-| P0-2 | 분리된 host가 부모 종료 뒤에도 살아 있고, 소켓으로 자식에게 RPC 명령을 넘길 수 있는가 | **예**(macOS와 Linux). 부모가 끝난 뒤 host의 부모 pid가 1이 되었고, `get_state`와 `get_session_stats`가 소켓으로 동작했습니다. 자식이 끝나자 host도 끝났습니다. |
+| P0-2 | 분리된 host가 부모 종료 뒤에도 살아 있고, 소켓으로 자식에게 RPC 명령을 넘길 수 있는가 | **예**(macOS와 Linux). 다만 개정 설계는 host를 쓰지 않습니다(P0-9). |
 | P0-3 | `--session <파일>`로 다시 열고 `set_model`로 모델을 바꾼 뒤 이어 갈 수 있는가. 캐시 보존 시간 안이면 캐시가 맞는가 | **예**(macOS). 다시 연 세션이 이전 대화를 기억했고, 다시 연 첫 요청에서 캐시 읽기가 14,491토큰이었습니다. `set_model`로 haiku 4.5에서 haiku 5.5로 바꾼 뒤에도 앞 대화를 이어 답했습니다. `--session-id`로 새 세션을 만들면 stderr에 「No project session found」 경고가 나오지만 동작에는 문제가 없습니다. |
 | P0-4 | `--tools` 허용 목록과 `-ne -e` 확장 도구, MCP 도구가 함께 동작하는가 | **예**(확장 도구). 허용 목록에 이름을 적은 확장 도구만 켜집니다(`read,skill_skip,probe_tool` → 셋 다 켜짐, `read` → read만). 그래서 허용 목록에 `member.ts`와 역할 확장의 도구 이름을 반드시 더해야 합니다. pi 내장 MCP는 쓰지 않으므로(팀원 MCP는 확장 도구로 등록) 따로 확인하지 않았습니다. |
-| P0-5 | 부모 pi의 실행 방식마다 같은 pi로 자식을 띄울 수 있는가 | **예**(관리 설치). `pi` 명령은 셸 런처이고, 확장 안의 `process.execPath`는 node, `process.argv[1]`은 설치 버전의 pi CLI입니다. 자식은 `[execPath, realpath(argv[1])]`로 띄워 같은 버전을 씁니다. 런처가 하는 Herdr 환경 변수 정리(`herdr-guard.sh`)는 host가 대신해 `HERDR_*`를 지웁니다. `execPath`가 node나 bun이 아니면(단일 실행 파일) `execPath`만 씁니다. |
+| P0-5 | 부모 pi의 실행 방식마다 같은 pi로 자식을 띄울 수 있는가 | **예**(관리 설치). `pi` 명령은 셸 런처이고, 확장 안의 `process.execPath`는 node, `process.argv[1]`은 설치 버전의 pi CLI입니다. 자식은 `[execPath, realpath(argv[1])]`로 띄워 같은 버전을 씁니다. 런처가 하는 Herdr 환경 변수 정리(`herdr-guard.sh`)는 런타임이 자식을 띄울 때 대신해 `HERDR_*`를 지웁니다. `execPath`가 node나 bun이 아니면(단일 실행 파일) `execPath`만 씁니다. |
 | P0-6 | 프로젝트 신뢰를 부모와 같게 넘길 수 있는가 | **예**. 확장 context에 `ctx.isProjectTrusted()`가 있습니다. 참이면 `-a`, 아니면 `-na`를 넘깁니다. |
 | P0-7 | 구성원 확장의 로드 시간 | `-ne -e models.ts`는 확장 없이 실행할 때보다 약 0.33초 더 걸립니다(0.54초 대 0.21초, 첫 실행은 1.4초). 번들은 5단계에서 다룹니다. |
+| P0-8 | host 없이 RPC 자식의 stdin을 FIFO로 두고 여러 세션이 명령을 쓸 수 있는가 | **아니요**(macOS). 작은 명령은 동작했지만, 한 번에 수십 KB를 쓰면 자식이 더 읽지 않아 쓰는 쪽이 멈췄습니다. pi 대신 단순한 Node 읽기 프로그램과 `cat`으로 써도 같았으므로 Node의 FIFO stdin 처리 문제입니다. 쓰지 않습니다. |
+| P0-9 | host 없이 `pi --mode json` 자식을 분리해 띄우고, 파일로 제어하고, 일이 끝나면 스스로 끝나는가 | **예**(macOS, haiku 4.5). 실행기는 자식을 띄우고 바로 끝났습니다. stdin으로 넘긴 `brief.md`가 첫 지시문이 되었고, 실행 중 `control/001.json`에 넣은 steer를 구성원 확장이 `sendUserMessage`로 넣어 답에 반영됐습니다. `agent_settled` 직후 `session_shutdown`이 오고 프로세스가 스스로 끝났으며, 세션 파일이 `--session-dir`에 남았습니다. 같은 방식으로 `--session <세션 파일>`과 새 `brief.md`로 다시 띄우면 앞 대화를 이어 답했습니다. 자식의 작업 폴더가 run 폴더와 다르므로 세션 경로는 반드시 절대 경로로 넘깁니다(상대 경로를 넘기자 자식 작업 폴더 기준으로 새 세션이 생겼습니다). |
 
 ## 10. 위험
 
 - **잃는 기능**: 1~3단계 동안에는 pi-subagents의 FleetView, inspector, Herdr `H` 대시보드를 쓸 수 있지만, 4단계 뒤 팀 구성원에는 쓸 수 없습니다. 3단계의 보드 구성원 상세가 대신합니다.
 - **결과 전달**: 결과를 넣는 동안 팀장 세션이 바뀌거나 꺼지는 경우가 가장 까다롭습니다. 「세션 항목 확인 뒤 delivered」 규칙과 팀 주소 기반 전달로 두 번 전달되거나 사라지는 일을 막고, 격리 시험으로 전환 직전, 도중, 직후를 확인합니다.
-- **프로세스 수**: 구성원마다 host(Node)와 자식(pi)이 하나씩 떠 프로세스가 두 개 생깁니다. host는 의존성이 없어 메모리가 작고, 일이 끝나면 둘 다 끝납니다.
+- **프로세스 수**: 일하는 구성원마다 pi 자식 하나가 생깁니다. 일이 끝나면 스스로 끝나고, 기기 전체 상한(5.15)이 동시 수를 묶습니다.
+- **파일 제어의 지연**: `fs.watch`가 놓친 명령은 1초 폴링이 잡으므로 steer가 최대 1초쯤 늦을 수 있습니다. 모델 턴 길이에 비하면 작습니다.
+- **JSON 모드 제약**: 실행 중 모델 교체(`set_model`)는 없습니다. 모델은 resume 때 바꿉니다. interrupt 뒤에는 자식이 끝나므로 이어 갈 때 resume으로 새로 띄웁니다.
 
 ## 11. 결정(2026-12-08)
 
@@ -350,3 +378,5 @@ runtime/
 | Q2 | 병렬 실행 방식 | `member_run`을 한 턴에 여러 번 부르는 방식만 둡니다. 묶음 호출(`tasks`)은 두지 않습니다. |
 | Q3 | 구성원의 프로젝트 신뢰 | 부모를 따릅니다. 부모의 신뢰 상태를 읽을 수 없으면 거부(`-na`)합니다(P0-6에서 확인). |
 | Q4 | 설치 안내의 pi-subagents | 언급하지 않습니다. 지금 코드는 pi-subagents가 있어야 돌아가므로, 안내는 기본 백엔드를 바꾸는 4단계에서 지웁니다. |
+| Q5 | 기기 전체 동시 구성원 상한(5.15) | **결정 필요.** 제안은 기본 6입니다. 구성원 하나가 시작할 때 약 100~115MB이고 긴 세션에서는 수백 MB까지 커지므로, 6개면 1~2GB 안팎입니다. `main.json`의 `maxMembersPerHost`로 바꾸고, 0은 상한 없음입니다. |
+| D1 | run별 host와 소켓 | 두지 않습니다(2026-12-08 개정). 사용자 요구 「세션별로 서버를 띄워서 과도하게 리소스를 점유하지 않도록」에 따라 JSON 모드 자식과 제어 파일로 바꿨습니다(5.15, P0-9). |

@@ -25,7 +25,6 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { isMemberProcess } from './runtime/index.ts';
 
 // ---------------------------------------------------------------- constants
 
@@ -829,7 +828,7 @@ export function ensureEmbeddingChoice(ctx: EmbeddingPromptContext, name?: string
 	const owner = promptOwner();
 	if (owner !== undefined && owner !== name) return Promise.resolve();
 	if (s.prompt) return s.prompt;
-	if (s.promptDone || !ctx.hasUI || isMemberProcess()) return Promise.resolve();
+	if (s.promptDone || !ctx.hasUI || process.env.PI_SUBAGENT_CHILD === "1") return Promise.resolve();
 	const { config, invalid } = loadEmbeddingConfig();
 	if (invalid || config.mode !== "on" || config.url || (config.snoozeUntil !== undefined && config.snoozeUntil > Date.now())) return Promise.resolve();
 	const run = (async () => {

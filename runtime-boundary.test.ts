@@ -15,7 +15,8 @@ function sources(dir: string): string[] {
     const path = join(dir, name);
     if (['node_modules', 'runtime', 'tests', 'tools', 'role-skills', 'vendor', '.git'].includes(name)) return [];
     if (statSync(path).isDirectory()) return sources(path);
-    return name.endsWith('.ts') && !name.endsWith('.test.ts') ? [path] : [];
+    // embedding.ts is copied byte for byte from pi-autolearn and keeps its own environment check.
+    return name.endsWith('.ts') && !name.endsWith('.test.ts') && name !== 'embedding.ts' ? [path] : [];
   });
 }
 // Line comments may still mention backend names when they explain old records.
