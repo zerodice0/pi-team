@@ -20,6 +20,9 @@ const failedPath = join(targetDir, '.build-failed.json');
 const logPath = join(targetDir, 'build.log');
 const buildLimitMs = Number(process.env.PI_TEAM_TOOLS_BUILD_TIMEOUT_MS ?? 20 * 60_000);
 const staleLockMs = buildLimitMs + 60_000;
+// A build that failed for a reason that may pass (no network, a registry that did not answer, a timeout) is
+// tried again after this long, even though the sources did not change.
+const retryAfterMs = Number(process.env.PI_TEAM_TOOLS_RETRY_MS ?? 10 * 60_000);
 
 export type Ready = { ok: true; bin: string } | { ok: false; reason: string };
 
@@ -31,9 +34,10 @@ function sourceFiles(dir: string): string[] {
     return statSync(path).isDirectory() ? sourceFiles(path) : name.endsWith('.rs') ? [path] : [];
   });
 }
-// A digest of everything cargo reads to build the binary.
+// A digest of everything cargo reads to build the binary, and of the platform it is built for, so a binary
+// that another operating system or architecture built in a shared folder is never taken for this one's.
 export function sourceHash(root = crate) {
-  const hash = createHash('sha256');
+  const hash = createHash('sha256').update(`${process.platform}-${process.arch}\0`);
   for (const path of [join(root, 'Cargo.toml'), join(root, 'Cargo.lock'), ...sourceFiles(join(root, 'src'))]) {
     try { hash.update(`${path.slice(root.length)}\0`).update(readFileSync(path)).update('\0'); } catch { /* a missing file changes the digest anyway */ }
   }
@@ -47,12 +51,19 @@ function builtFor(hash: string) {
 function recordedFailure(hash: string) {
   if (process.env.PI_TEAM_TOOLS_REBUILD === '1') return;
   try {
-    const failure = JSON.parse(read(failedPath) ?? '') as { hash?: string; reason?: string };
-    return failure.hash === hash && typeof failure.reason === 'string' ? failure.reason : undefined;
+    const failure = JSON.parse(read(failedPath) ?? '') as { hash?: string; reason?: string; transient?: boolean; at?: number };
+    if (failure.hash !== hash || typeof failure.reason !== 'string') return undefined;
+    if (failure.transient && !(typeof failure.at === 'number' && Date.now() - failure.at < retryAfterMs)) return undefined;
+    return failure.reason;
   } catch { return undefined; }
 }
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+// True when the build log shows a failure that is about the network or a timeout and not about the sources.
+export function transientBuildFailure(log: string) {
+  return /failed to download|unable to update|spurious network error|could not resolve host|couldn't resolve host|temporary failure in name resolution|network is unreachable|connection (?:refused|reset|timed out|closed)|operation timed out|timed out|failed to connect|ssl (?:error|connect)|offline mode/i.test(log);
+}
 
 function cargoAvailable() {
   return new Promise<boolean>(resolve => execFile('cargo', ['--version'], { timeout: 20_000 }, error => resolve(!error)));
@@ -121,7 +132,8 @@ async function build(): Promise<Ready> {
       const detail = lines.slice(-12).join('\n').slice(-900);
       const reason = timedOut ? `cargo build did not finish within ${Math.round(buildLimitMs / 60_000)} minutes`
         : `cargo build --release failed (exit ${code ?? 'unknown'}); see ${logPath}\n${detail}`;
-      writeFileSync(failedPath, JSON.stringify({ hash, reason, at: Date.now() }));
+      const transient = timedOut || transientBuildFailure(read(logPath) ?? '');
+      writeFileSync(failedPath, JSON.stringify({ hash, reason, at: Date.now(), ...(transient ? { transient: true } : {}) }));
       return { ok: false, reason };
     } finally { release(); }
   }

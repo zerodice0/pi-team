@@ -1,7 +1,7 @@
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -27,7 +27,7 @@ process.env.PI_TEAM_TOOLS_BUILD_TIMEOUT_MS = '120000';
 const manifest = '[package]\nname = "pi-team-tools"\nversion = "0.0.0"\nedition = "2021"\n\n[workspace]\n';
 const program = (text: string) => `fn main() { println!("${text}"); }\n`;
 const write = (path: string, text: string) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text); };
-const { ensureTools, binaryPath, sourceHash, runCli } = await import('./repo-tools/build.ts');
+const { ensureTools, binaryPath, sourceHash, runCli, transientBuildFailure } = await import('./repo-tools/build.ts');
 const build = join(crate, 'target');
 
 test('the first use builds the crate, an unchanged crate is not rebuilt and a changed one is', { skip: !cargo }, async () => {
@@ -90,4 +90,41 @@ test('without cargo the tools are reported off with an install hint', async () =
     assert.equal(result.ok, false);
     assert.match(result.ok ? '' : result.reason, /cargo is not installed.*rustup/);
   } finally { process.env.PATH = path; }
+});
+
+test('the source digest depends on the platform, so another platform\'s binary is rebuilt', () => {
+  const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
+  const here = sourceHash(crate);
+  try {
+    Object.defineProperty(process, 'arch', { value: process.arch === 'arm64' ? 'x64' : 'arm64', configurable: true });
+    assert.notEqual(sourceHash(crate), here);
+  } finally { Object.defineProperty(process, 'arch', arch); }
+  assert.equal(sourceHash(crate), here);
+});
+
+test('network and timeout failures are told apart from source errors', () => {
+  for (const log of ['error: failed to download from `https://index.crates.io/x`', 'warning: spurious network error (3 tries remaining): Could not resolve host: index.crates.io',
+    'error: failed to get `serde` as a dependency\nCaused by: Connection timed out', 'error: no matching package found\nCargo is in offline mode'])
+    assert.equal(transientBuildFailure(log), true, log);
+  for (const log of ['error[E0425]: cannot find value `x` in this scope', 'error: the lock file needs to be updated but --locked was passed']) assert.equal(transientBuildFailure(log), false, log);
+});
+
+test('a failure that may be temporary is tried again after a while, a lasting one is not', { skip: !cargo }, async () => {
+  write(join(crate, 'src', 'main.rs'), 'fn main() { let = ; }\n');
+  assert.equal((await ensureTools()).ok, false);
+  const log = join(build, 'build.log');
+  const record = JSON.parse(readFileSync(join(build, '.build-failed.json'), 'utf8')) as { hash: string; reason: string; at: number };
+  assert.equal((record as { transient?: boolean }).transient, undefined, 'a compile error is a lasting failure');
+  const stamp = () => statSync(log).mtimeMs;
+  const failedAt = (at: number, transient: boolean) => writeFileSync(join(build, '.build-failed.json'), JSON.stringify({ ...record, at, transient }));
+  const before = stamp();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  failedAt(Date.now(), true);
+  assert.equal((await ensureTools()).ok, false);
+  assert.equal(stamp(), before, 'a recent temporary failure is not retried at once');
+  failedAt(Date.now() - 60 * 60_000, true);
+  assert.equal((await ensureTools()).ok, false);
+  assert.notEqual(stamp(), before, 'an old temporary failure is built again');
+  write(join(crate, 'src', 'main.rs'), program('six'));
+  assert.deepEqual(await ensureTools(), { ok: true, bin: binaryPath });
 });

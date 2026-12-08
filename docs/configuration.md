@@ -68,14 +68,15 @@ export PI_CACHE_RETENTION=long
 읽기 전용 검토 도구(`repo_*`)와 `/team ops`는 저장소의 `tools/` 크레이트가 만드는 `pi-team-tools` 프로그램을 씁니다. 전체 설명은 [검토 도구와 운영 명령](roles-and-skills.md#읽기-전용-검토-도구와-운영-명령)에 있습니다. 설정할 것은 없고, 다음 사항만 알면 됩니다.
 
 - `cargo`(Rust 툴체인)가 PATH에 있어야 합니다. 없으면 `https://rustup.rs`의 안내로 설치합니다. 설치하지 않아도 pi-team의 나머지 기능은 그대로 동작합니다.
-- 프로그램은 도구가 처음 필요할 때 `cargo build --release --locked`로 빌드합니다. 결과물은 git이 무시하는 `tools/target/`에 생기므로 `pi update`가 설치 폴더를 갱신해도 충돌하지 않습니다. 소스(`tools/Cargo.toml`, `Cargo.lock`, `src/*.rs`)의 해시가 바뀌면, 예를 들어 `pi update` 뒤에는 다음에 필요할 때 다시 빌드합니다.
+- 프로그램은 도구가 처음 필요할 때 `cargo build --release --locked`로 빌드합니다. 결과물은 git이 무시하는 `tools/target/`에 생기므로 `pi update`가 설치 폴더를 갱신해도 충돌하지 않습니다. 소스(`tools/Cargo.toml`, `Cargo.lock`, `src/*.rs`)의 해시가 바뀌면, 예를 들어 `pi update` 뒤에는 다음에 필요할 때 다시 빌드합니다. 이 해시에는 운영체제와 CPU 아키텍처도 들어가므로, 다른 플랫폼에서 만든 바이너리가 같은 폴더에 있어도 그대로 쓰지 않고 다시 빌드합니다.
 - 빌드는 세션을 시작할 때 백그라운드에서 시작하므로 입력을 막지 않습니다. 여러 세션이 동시에 시작해도 `tools/target/.build.lock`을 잡은 하나만 빌드하고 나머지는 결과를 기다립니다. 잠금을 쥔 프로세스가 죽었거나 빌드 제한 시간을 넘긴 잠금은 다음 세션이 넘겨받습니다.
-- `cargo`가 없거나 빌드가 실패하거나 제한 시간(기본 20분)을 넘기면 그 세션의 `repo_*` 도구가 꺼지고, 도구를 처음 호출할 때 이유를 한 번 알립니다. 같은 소스로 이미 실패했다면 다시 빌드하지 않고 기록한 이유(`tools/target/.build-failed.json`)를 돌려줍니다. 빌드 로그는 `tools/target/build.log`입니다. 소스를 고치거나 `PI_TEAM_TOOLS_REBUILD=1`을 지정하면 다시 시도합니다.
+- `cargo`가 없거나 빌드가 실패하거나 제한 시간(기본 20분)을 넘기면 그 세션의 `repo_*` 도구가 꺼지고, 도구를 처음 호출할 때 이유를 한 번 알립니다. 같은 소스로 이미 실패했다면 다시 빌드하지 않고 기록한 이유(`tools/target/.build-failed.json`)를 돌려줍니다. 다만 네트워크 오류나 제한 시간 초과처럼 일시적일 수 있는 실패는 10분이 지나면 소스가 같아도 다시 빌드합니다(`PI_TEAM_TOOLS_RETRY_MS`로 바꿉니다). 빌드 로그는 `tools/target/build.log`입니다. 소스를 고치거나 `PI_TEAM_TOOLS_REBUILD=1`을 지정하면 다시 시도합니다.
 
 | 환경 변수 | 설명 |
 |---|---|
 | `PI_TEAM_TOOLS_BUILD_TIMEOUT_MS` | 빌드 제한 시간(기본 1200000, 20분) |
 | `PI_TEAM_TOOLS_REBUILD=1` | 실패한 소스도 다시 빌드합니다. |
+| `PI_TEAM_TOOLS_RETRY_MS` | 일시적일 수 있는 빌드 실패를 다시 시도하기까지의 시간(밀리초, 기본 600000)입니다. |
 | `PI_TEAM_TOOLS_DIR` | 다른 크레이트 경로. 빌드 테스트가 작은 크레이트를 빌드하는 데 씁니다. |
 
 ## 임베딩 검색 설정
