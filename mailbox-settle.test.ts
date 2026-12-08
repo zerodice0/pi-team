@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { mailboxReceiver, send } from './mailbox.ts';
@@ -78,4 +79,49 @@ test('progress-only mail does not buy a member another turn, and leads are uncha
   leadSide.receiver.drain();
   assert.equal(leadSide.sent.length, 1);
   leadSide.receiver.stop();
+});
+
+// The send path writes the inbox file first and the ledger entry second. A sender that dies between the two
+// leaves the file only; these tests build that state by removing the entry the send wrote.
+function dropLedgerEntry(team: string, id?: string) {
+  const path = join(teamDir(team), 'ledger.jsonl');
+  writeFileSync(path, readFileSync(path, 'utf8').split('\n').filter(line => line && !line.includes(`"id":"${id}"`)).map(line => `${line}\n`).join(''));
+}
+test('mail whose sender died before the ledger entry is still delivered, and recorded', () => {
+  setup('settle-crash');
+  const h = harness('settle-crash', 'coder-1');
+  h.setIdle(false);
+  const [result] = send(lead('settle-crash'), { to: 'coder-1', body: 'do not lose me' });
+  h.receiver.stop();
+  dropLedgerEntry('settle-crash', result.id);
+  assert.equal(stateOf('settle-crash', result.id), undefined);
+  const again = harness('settle-crash', 'coder-1');
+  again.receiver.drain();
+  assert.deepEqual(again.sent.map(m => m.details.id), [result.id]);
+  assert.equal(stateOf('settle-crash', result.id), 'sent');
+  assert.equal(ledger('settle-crash').find(e => e.id === result.id)?.body, 'do not lose me');
+  again.entries.push({ type: 'custom_message', customType: 'pi-team-mail', details: { id: result.id! } });
+  again.receiver.drain();
+  assert.equal(stateOf('settle-crash', result.id), 'delivered');
+  again.receiver.stop();
+});
+
+test('unrecorded mail is adopted before a handoff check, so it blocks the handoff instead of being skipped', () => {
+  setup('settle-crash-handoff');
+  const h = harness('settle-crash-handoff', 'lead');
+  const [result] = send(undefined, { to: 'lead@settle-crash-handoff', body: 'from the main session' });
+  assert.equal(result.state, 'sent');
+  dropLedgerEntry('settle-crash-handoff', result.id);
+  assert.equal(h.receiver.handoff('check'), false);
+  assert.equal(stateOf('settle-crash-handoff', result.id), 'sent');
+  h.receiver.stop();
+});
+
+test('a failed inbox write leaves no file and a sent-then-undelivered record', () => {
+  setup('settle-nowrite');
+  // A file where the inbox directory should be makes every write to it fail.
+  writeFileSync(join(teamDir('settle-nowrite'), 'inbox'), 'x');
+  const [result] = send(lead('settle-nowrite'), { to: 'coder-1', body: 'cannot be stored' });
+  assert.equal(result.state, 'undelivered');
+  assert.deepEqual(ledger('settle-nowrite').filter(e => e.id === result.id).map(e => e.event), ['sent', 'undelivered']);
 });

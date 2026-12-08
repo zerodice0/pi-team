@@ -85,6 +85,20 @@ function history(team: string) {
   }
   return { events, states, delivered };
 }
+// Mail whose inbox file has no ledger entry: its sender died between writing the file and recording it.
+// Callers hold the mail lock, which a send holds from its first write to its last, so no send is in
+// progress. The entry is written from the file, and the mail is then delivered like any other.
+function adoptUnrecorded(owner: Address) {
+  const dir = mailbox(owner.team, owner.key);
+  const files = names(dir).filter(n => n.endsWith('.json') && idPattern.test(n.slice(0, -5)));
+  if (!files.length) return;
+  const { states } = history(owner.team);
+  for (const name of files) {
+    if (states.has(name.slice(0, -5))) continue;
+    const m = readJson<Message>(join(dir, name));
+    if (m && m.id === name.slice(0, -5) && m.team === owner.team) transition(m, 'sent');
+  }
+}
 const MAIN_WINDOW_MS = 24 * 60 * 60_000;
 export function teamMailCount(events: readonly Pick<LedgerEntry, 'event' | 'at'>[], main: boolean, now: number) {
   return events.filter(e => e.event === 'sent' && (!main || e.at > now - MAIN_WINDOW_MS)).length;
@@ -134,6 +148,7 @@ export function send(sender: Address | undefined, p: Send, passive: true | undef
     const hops = parent ? parent.hops + 1 : 1;
     if (hops > 5) throw new Error('Message hop limit is 5.');
     const now = Date.now();
+    if (p.checkpoint && sender) adoptUnrecorded({ team: sender.team, key: 'lead' });
     const scope = new Map([...new Set([...dest.map(d => d.team), ...(src ? [src] : [])])].map(team => [team, history(team)]));
     const from = address(sender);
     if (p.checkpoint && src && targets.length === 1 && targets[0].key === 'lead' && targets[0].team === src) {
@@ -147,7 +162,8 @@ export function send(sender: Address | undefined, p: Send, passive: true | undef
         const { id, checkpoint } = event;
         if (event.event !== 'sent' || !id || event.from !== from || event.to !== to || checkpoint?.sessionId !== sessionId ||
             checkpoint.level < level || (prior && checkpoint.level <= prior.checkpoint.level)) continue;
-        // The sent entry is appended before the inbox write; verify the delivery or mailbox entry.
+        // The sent entry follows the inbox write, and mail from a sender that died between the two was
+        // adopted above; mail from older versions has the entry first. Verify the delivery or mailbox entry.
         if (delivered.has(id) || (states.get(id)?.event !== 'undelivered' && idPattern.test(id) && exists(join(mailbox(src, 'lead'), `${id}.json`)))) {
           prior = { ...event, id, checkpoint };
         }
@@ -176,16 +192,14 @@ export function send(sender: Address | undefined, p: Send, passive: true | undef
       const mainLeads = [sender, d].flatMap(a => a?.key === 'lead' && getTeam(a.team)?.kind === 'main' ? [a.team] : []);
       const message: Message = { v: 1, id: ulid(now), team: d.team, from, to: address(d), replyTo: p.replyTo, subject: p.subject, body: p.body,
         refs: p.refs, hops, sentAt: now, checkpoint: p.checkpoint, listener: listeners.get(d)?.token, passive, ...(p.kind === 'question' ? { question: true as const } : {}), ...(mainLeads.length ? { mainLeads } : {}) };
-      transition(message, 'sent');
-      if (d.key !== 'lead' && !members(d.team).some(m => m.key === d.key && isLive(m))) {
-        transition(message, 'undelivered', 'Member is not live.');
-        return { id: message.id, to: message.to, state: 'undelivered' };
-      }
+      // The inbox file is written before the ledger says 'sent', so a sender that dies between the two
+      // leaves mail a receiver can still find (see adoptUnrecorded), and never a ledger entry for mail
+      // that does not exist.
+      const refused = (reason: string) => { transition(message, 'sent'); transition(message, 'undelivered', reason); return { id: message.id, to: message.to, state: 'undelivered' }; };
+      if (d.key !== 'lead' && !members(d.team).some(m => m.key === d.key && isLive(m))) return refused('Member is not live.');
       try { writeJson(join(mailbox(d.team, d.key), `${message.id}.json`), message); }
-      catch (e) {
-        transition(message, 'undelivered', `Mailbox write failed: ${String(e)}`);
-        return { id: message.id, to: message.to, state: 'undelivered' };
-      }
+      catch (e) { return refused(`Mailbox write failed: ${String(e)}`); }
+      transition(message, 'sent');
       if (parent) transition(parent, 'replied');
       return { id: message.id, to: message.to, state: 'sent' };
     });
@@ -292,6 +306,7 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
         // across the session tree also prevents redelivery after navigating off an entered branch.
         const entered = new Set(ctx.sessionManager.getEntries().flatMap(e => e.type === 'custom_message' && e.customType === 'pi-team-mail'
           ? [(e.details as { id?: string } | undefined)?.id] : []));
+        adoptUnrecorded(a);
         const { states, delivered } = history(a.team);
         for (const filename of pending) {
           const m = readJson<Message>(join(dir, filename));
@@ -335,6 +350,7 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
       return locked(mailLock, () => {
         const entered = new Set(ctx.sessionManager.getEntries().flatMap(e => e.type === 'custom_message' && e.customType === 'pi-team-mail'
           ? [(e.details as { id?: string } | undefined)?.id] : []));
+        adoptUnrecorded(a);
         const { states, delivered } = history(a.team);
         const waiting = names(dir).sort().filter(n => n.endsWith('.json') && idPattern.test(n.slice(0, -5)))
           .map(n => readJson<Message>(join(dir, n)))
@@ -384,6 +400,7 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
     }
     if (!a || !drain) return false;
     return locked(mailLock, () => {
+      adoptUnrecorded(a);
       const { states, delivered } = history(a.team);
       // Validate each filename, not just successfully parsed records. An absent or unrecognized
       // ledger transition is not clearance to move the receiving session.
@@ -476,6 +493,7 @@ export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | unde
     const a = getOwner();
     if (!a || a.key === 'lead') return;
     locked(join(root, '.mail.lock'), () => {
+      adoptUnrecorded(a);
       const { states } = history(a.team);
       for (const m of storedMessages(a)) if (states.get(m.id)?.event === 'sent') transition(m, 'undelivered', 'Member exited before delivery.');
     });
@@ -486,6 +504,7 @@ export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | unde
     async execute(_id, p) {
       const a = owner();
       if (p.close) locked(join(root, '.mail.lock'), () => {
+        adoptUnrecorded(a);
         const m = storedMessages(a).find(m => m.id === p.close);
         if (!m) throw new Error('Message not found.');
         const state = history(a.team).states.get(m.id)?.event;
