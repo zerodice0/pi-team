@@ -173,4 +173,4 @@ export PI_CACHE_RETENTION=long
 }
 ```
 
-위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 핵심 스킬 외에 Blender 묶음의 나머지 스킬 27개, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, 그리고 `reference-to-3d`를 비롯한 [`cc-blender` 재현 스킬](../role-skills/cc-blender/PROVENANCE.md) 21개를 `skills` 목록에 넣습니다.
+위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 핵심 스킬 외에 Blender 묶음의 나머지 스킬 27개, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, 그리고 `reference-to-3d`를 비롯한 [`cc-blender` 재현 스킬](../role-skills/cc-blender/PROVENANCE.md) 21개를 `skills` 목록에 넣습니다.

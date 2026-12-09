@@ -4,7 +4,7 @@
 
 ## 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `video-edit-process`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `video-edit-process`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
 기준 이미지에서 에셋을 재현하는 `cc-blender` 묶음에는 [RobLe3/cc-blender-skill](https://github.com/RobLe3/cc-blender-skill)의 스킬 21개가 들어 있습니다. [MIT 라이선스](../role-skills/cc-blender/LICENSE)를 따릅니다. 가져온 커밋과 pi-team에 맞게 바꾼 내용은 [출처 및 갱신 안내](../role-skills/cc-blender/PROVENANCE.md)에 기록했습니다.
 
@@ -59,11 +59,12 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 
 기준 이미지나 여러 방향의 도면으로 에셋을 재현할 때는 [`reference-to-3d`](../role-skills/cc-blender/skills/reference-to-3d/SKILL.md)부터 읽습니다. 이 스킬은 기준 자료 분석, 뷰 정합, 윤곽을 따른 메시 제작, 아틀라스 UV 맞춤과 검증에 필요한 스킬을 안내합니다. [`cc-blender`의 재현 스킬](../role-skills/cc-blender/PROVENANCE.md)은 기본 preset에서 `modeler`의 `skills` 목록에만 들어가며, 핵심 스킬처럼 프롬프트에 본문을 넣지 않습니다. pi-team과 함께 갱신되므로 호스트에 같은 스킬을 따로 설치할 필요가 없습니다. 이미지 분석 스크립트에는 스킬에 명시한 로컬 Python 패키지가 필요합니다.
 
-다음 세 절차는 핵심 스킬이 아니라 `skills` 목록에 있으므로 작업에 해당할 때 읽습니다.
+다음 네 절차는 핵심 스킬이 아니라 `skills` 목록에 있으므로 작업에 해당할 때 읽습니다.
 
 - [`character-modeling-process`](../role-skills/character-modeling-process/SKILL.md): 그림이나 캐릭터 설정 문서를 바탕으로 캐릭터나 마스코트를 만들고, 외형을 검증하거나 리깅과 반복 애니메이션을 작업할 때 씁니다.
 - [`mech-modeling-process`](../role-skills/mech-modeling-process/SKILL.md): 관절이 있는 하드서피스 기계나 메카를 만들고, 부품이 맞물리는지, 틈이 충분한지, 의도한 범위로 움직이는지 확인할 때 씁니다.
 - [`environment-shot-stages`](../role-skills/environment-shot-stages/SKILL.md): 골목, 거리, 방 같은 환경 장면을 밤·비·안개 같은 분위기까지 만들 때 씁니다. 형태(클레이) → 단색 → 텍스처 → 셰이딩 → 조명 → 안개 → 날씨 → 후처리의 여덟 단계로 쌓고, 단계마다 같은 카메라로 렌더를 남겨 단계별 분해 이미지로 보여 줍니다.
+- [`cinematic-camera-move`](../role-skills/cinematic-camera-move/SKILL.md): 피사체를 드러내거나 따라가는 등 영상용 카메라 움직임을 만들 때 씁니다. 샷의 시작과 끝 구도를 정하고, 프리뷰로 움직임과 컷 사이의 연속성을 확인한 뒤 최종 프레임 시퀀스를 편집에 넘깁니다.
 
 캐릭터처럼 생긴 메카를 만들 때는 외형과 캐릭터를 알아볼 수 있게 하는 특징에 캐릭터 절차를 적용하고, 부품의 결합과 동작에 기계 절차를 적용합니다.
 

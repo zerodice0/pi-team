@@ -23,7 +23,7 @@ const reconstruction = [
 ];
 
 test('modeler lists Blender procedures, parts and reconstruction skills without inlining them', () => {
-  const procedures = ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages'];
+  const procedures = ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages', 'cinematic-camera-move'];
   const bundled = readdirSync(blenderSkillsDir).filter(name => name !== 'blender-core');
   assert.equal(bundled.length, 27);
   assert.deepEqual(item.core, ['blender-core', 'model-delivery-checks']);

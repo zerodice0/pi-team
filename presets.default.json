@@ -112,6 +112,7 @@
             "character-modeling-process",
             "mech-modeling-process",
             "environment-shot-stages",
+            "cinematic-camera-move",
             "reference-to-3d",
             "animation-quality-gate",
             "atlas-uv-fitting",
