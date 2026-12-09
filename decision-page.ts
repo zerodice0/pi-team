@@ -133,17 +133,28 @@ const galleryCss = `
   grid-auto-flow:column;grid-auto-columns:100%;grid-template-rows:minmax(0,1fr);overflow-x:auto;overflow-y:hidden;
   overscroll-behavior:contain;scroll-snap-type:x mandatory;scrollbar-width:none}
 .gallery[data-open]{display:grid}
-.gallery:not([data-enhanced]):has(.gallery-slide:target){display:grid}
-main:has(+.gallery:not([data-enhanced]) .gallery-slide:target){visibility:hidden}
+.gallery:not([data-enhanced]):has(:is(.gallery-slide,.gallery-zoom-point):target){display:grid}
+main:has(+.gallery:not([data-enhanced]) :is(.gallery-slide,.gallery-zoom-point):target){visibility:hidden}
 html:has(.gallery[data-open]){overflow:hidden}
-html:has(.gallery:not([data-enhanced]) .gallery-slide:target){overflow:hidden}
-.gallery-slide{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;scroll-snap-align:start;scroll-snap-stop:always;
+html:has(.gallery:not([data-enhanced]) :is(.gallery-slide,.gallery-zoom-point):target){overflow:hidden}
+.gallery-slide{position:relative;display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;scroll-snap-align:start;scroll-snap-stop:always;
   gap:.5rem;overflow:auto;overflow-wrap:anywhere;
+  --image-content:100%;--image-width:100%;--image-overflow:clip;--image-overscroll:auto;--zoom-link:inline-flex;--fit-link:none;
   padding:max(.5rem,env(safe-area-inset-top)) max(.5rem,env(safe-area-inset-right)) max(.5rem,env(safe-area-inset-bottom)) max(.5rem,env(safe-area-inset-left))}
 .gallery-header,.gallery-nav{display:grid;align-items:center;gap:.5rem}
-.gallery-header{grid-template-columns:minmax(0,1fr) auto;border-bottom:1px solid var(--line);padding-bottom:.35rem}
+.gallery-header{grid-template-columns:minmax(0,1fr) auto auto;border-bottom:1px solid var(--line);padding-bottom:.35rem}
 .gallery-title{font-size:1rem;line-height:1.3;margin:0;max-height:20dvh;overflow:auto}
-.gallery-slide img{width:100%;height:100%;object-fit:contain;border-radius:0}
+.gallery-zoom-point{position:absolute;top:0;left:0}
+.gallery-image{min-width:0;min-height:0}
+.gallery-slide[data-zoomed]{--image-content:max-content;--image-width:auto;--image-overflow:auto;
+  --image-overscroll:contain;--zoom-link:none;--fit-link:inline-flex}
+.gallery:not([data-enhanced]) .gallery-zoom-point:target ~ :is(.gallery-header,.gallery-image){--image-content:max-content;
+  --image-width:auto;--image-overflow:auto;--image-overscroll:contain;--zoom-link:none;--fit-link:inline-flex}
+.gallery-image-scroll{width:100%;height:100%;overflow:var(--image-overflow);overscroll-behavior:var(--image-overscroll)}
+.gallery-image-content{position:relative;width:var(--image-content);min-width:100%;height:100%}
+.gallery-image img{width:var(--image-width);min-width:100%;height:100%;object-fit:contain;border-radius:0}
+.gallery-zoom-hit{position:absolute;inset:0}
+.gallery-image-scroll[data-dragging] .gallery-zoom-hit{cursor:grabbing;user-select:none}
 .gallery-footer{border-top:1px solid var(--line);padding-top:.35rem}
 .gallery-copy{max-height:32dvh;overflow:auto;padding:.2rem .25rem}
 .gallery-source{display:inline-flex;align-items:center;min-height:44px}
@@ -151,15 +162,17 @@ html:has(.gallery:not([data-enhanced]) .gallery-slide:target){overflow:hidden}
 .gallery-control{display:inline-flex;align-items:center;justify-content:center;gap:.25em;min-height:44px;min-width:44px;
   padding:.25rem .5rem;border:1px solid var(--line);border-radius:.4rem;text-decoration:none;color:CanvasText}
 .gallery-control:hover{text-decoration:underline}
+.gallery-zoom-in{display:var(--zoom-link);cursor:zoom-in}
+.gallery-zoom-out{display:var(--fit-link);cursor:zoom-out}
 .gallery-prev{grid-column:1;justify-self:start}.gallery-position{grid-column:2;font-variant-numeric:tabular-nums}
 .gallery-next{grid-column:3;justify-self:end}
 .gallery-thumb:focus-visible,.gallery a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .gallery-slide:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
 `;
 const galleryLocales = {
-  en: { gallery: 'Image gallery', open: 'View image', close: 'Close', previous: 'Previous', next: 'Next', original: 'Open original (new tab)' },
-  ko: { gallery: '이미지 갤러리', open: '이미지 크게 보기', close: '닫기', previous: '이전', next: '다음', original: '원본 열기 (새 탭)' },
-  ja: { gallery: '画像ギャラリー', open: '画像を拡大', close: '閉じる', previous: '前へ', next: '次へ', original: '元の画像を開く（新しいタブ）' },
+  en: { gallery: 'Image gallery', open: 'View image', close: 'Close', previous: 'Previous', next: 'Next', original: 'Open original (new tab)', zoom: 'Zoom in', fit: 'Fit image' },
+  ko: { gallery: '이미지 갤러리', open: '이미지 크게 보기', close: '닫기', previous: '이전', next: '다음', original: '원본 열기 (새 탭)', zoom: '확대', fit: '맞춤' },
+  ja: { gallery: '画像ギャラリー', open: '画像を拡大', close: '閉じる', previous: '前へ', next: '次へ', original: '元の画像を開く（新しいタブ）', zoom: '拡大', fit: '全体表示' },
 };
 
 // The fragment links and scroll snap also work when a portal blocks JavaScript. Enhance them with
@@ -172,12 +185,23 @@ const galleryScript = `(() => {
   let active = -1;
   let opener;
   let closing = false;
+  let drag;
   gallery.dataset.enhanced = '';
+
+  function zoom(slide, expanded, focus = false) {
+    if (expanded) slide.dataset.zoomed = '';
+    else if (slide.hasAttribute('data-zoomed')) {
+      slide.querySelector('.gallery-image-scroll').scrollTo(0, 0);
+      delete slide.dataset.zoomed;
+    }
+    if (focus) slide.querySelector(expanded ? '.gallery-header .gallery-zoom-out' : '.gallery-header .gallery-zoom-in').focus({ preventScroll: true });
+  }
 
   function show(index, align, focus) {
     const previous = slides[active];
     const slide = slides[index];
     const moveFocus = focus || previous?.contains(document.activeElement);
+    if (previous) zoom(previous, false);
     active = index;
     gallery.dataset.open = '';
     main.inert = true;
@@ -187,11 +211,15 @@ const galleryScript = `(() => {
   }
 
   function sync() {
-    const index = slides.findIndex(slide => '#' + slide.id === location.hash);
+    const hash = location.hash;
+    const zoomed = hash.endsWith('-zoom');
+    const index = slides.findIndex(slide => '#' + slide.id + (zoomed ? '-zoom' : '') === hash);
     if (index >= 0) {
       opener = opener ?? triggers[index];
       if (index !== active) show(index, true, true);
+      if (zoomed) zoom(slides[index], true, true);
     } else if (active >= 0) {
+      zoom(slides[active], false);
       active = -1;
       closing = false;
       delete gallery.dataset.open;
@@ -221,7 +249,7 @@ const galleryScript = `(() => {
 
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const link = event.target.closest('.gallery-thumb, .gallery-close, .gallery-prev, .gallery-next');
+    const link = event.target.closest('.gallery-thumb, .gallery-close, .gallery-prev, .gallery-next, .gallery-zoom-action');
     if (!link) return;
     event.preventDefault();
     if (link.classList.contains('gallery-thumb')) {
@@ -229,17 +257,49 @@ const galleryScript = `(() => {
       history.pushState({ decisionGallery: true }, '', link.hash);
       sync();
     } else if (link.classList.contains('gallery-close')) close();
-    else go(slides.findIndex(slide => '#' + slide.id === link.hash), true, true);
+    else if (link.classList.contains('gallery-zoom-action')) {
+      if (location.hash.endsWith('-zoom')) history.replaceState(history.state, '', '#' + slides[active].id);
+      zoom(slides[active], link.classList.contains('gallery-zoom-in'), true);
+    } else go(slides.findIndex(slide => '#' + slide.id === link.hash), true, true);
   });
   gallery.addEventListener('scroll', () => {
     if (active >= 0) go(Math.round(gallery.scrollLeft / gallery.clientWidth), false, false);
   });
+  // Touch and trackpad panning stay native. Give a mouse the same drag gesture without changing touch-action.
+  gallery.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'mouse' || event.button !== 0) return;
+    const area = event.target.closest('.gallery-slide[data-zoomed] .gallery-image-scroll');
+    if (!area || (area.scrollWidth <= area.clientWidth && area.scrollHeight <= area.clientHeight)) return;
+    drag = { area, id: event.pointerId, x: event.clientX, y: event.clientY, left: area.scrollLeft, top: area.scrollTop };
+  });
+  gallery.addEventListener('pointermove', event => {
+    if (!drag || drag.id !== event.pointerId || !(event.buttons & 1)) return;
+    const x = event.clientX - drag.x, y = event.clientY - drag.y;
+    if (!drag.area.hasPointerCapture(drag.id)) {
+      if (Math.hypot(x, y) < 5) return;
+      drag.area.setPointerCapture(drag.id);
+      drag.area.dataset.dragging = '';
+    }
+    drag.area.scrollTo(drag.left - x, drag.top - y);
+  });
+  function endDrag(event) {
+    if (drag?.id !== event.pointerId) return;
+    delete drag.area.dataset.dragging;
+    drag = undefined;
+  }
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
   document.addEventListener('keydown', event => {
     if (active < 0 || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'Escape') { event.preventDefault(); close(); }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault();
-      go(active + (event.key === 'ArrowLeft' ? -1 : 1), true, true);
+      const direction = event.key === 'ArrowLeft' ? -1 : 1;
+      const slide = slides[active];
+      if (slide.hasAttribute('data-zoomed') && document.activeElement?.closest('.gallery-zoom-out, .gallery-image')) {
+        const area = slide.querySelector('.gallery-image-scroll');
+        area.scrollBy(direction * (area.clientWidth / 4), 0);
+      } else go(active + direction, true, true);
     }
     if (event.key === 'Tab') {
       const links = slides[active].querySelectorAll('a');
@@ -285,10 +345,18 @@ ${choices}
 ${q.note ? `<label for="${field}_note">${note}</label><textarea id="${field}_note" name="${field}_note" maxlength="${fieldLimit}"></textarea>` : ''}
 </fieldset>`;
   }).join('\n');
-  const { gallery, close, previous, next, original } = galleryLabels;
+  const { gallery, close, previous, next, original, zoom, fit } = galleryLabels;
   const slides = images.map((image, i) => `<figure class="gallery-slide" id="${galleryId(i)}" tabindex="-1" aria-labelledby="${galleryId(i)}-title ${galleryId(i)}-caption ${galleryId(i)}-position">
-<div class="gallery-header"><h2 class="gallery-title" id="${galleryId(i)}-title" dir="auto">${e(image.title)}</h2><a class="gallery-control gallery-close" href="#${thumbId(i)}">${close}</a></div>
-<img src="${e(image.name)}" alt="${e(image.caption)}" loading="lazy">
+<span class="gallery-zoom-point" id="${galleryId(i)}-zoom" aria-hidden="true"></span>
+<div class="gallery-header"><h2 class="gallery-title" id="${galleryId(i)}-title" dir="auto">${e(image.title)}</h2>
+<a class="gallery-control gallery-zoom-action gallery-zoom-in" href="#${galleryId(i)}-zoom">${zoom}</a>
+<a class="gallery-control gallery-zoom-action gallery-zoom-out" href="#${galleryId(i)}">${fit}</a>
+<a class="gallery-control gallery-close" href="#${thumbId(i)}">${close}</a></div>
+<div class="gallery-image"><div class="gallery-image-scroll"><div class="gallery-image-content">
+<img src="${e(image.name)}" alt="${e(image.caption)}" loading="lazy" draggable="false">
+<a class="gallery-zoom-hit gallery-zoom-action gallery-zoom-in" href="#${galleryId(i)}-zoom" aria-label="${zoom}" tabindex="-1" draggable="false"></a>
+<a class="gallery-zoom-hit gallery-zoom-action gallery-zoom-out" href="#${galleryId(i)}" aria-label="${fit}" tabindex="-1" draggable="false"></a>
+</div></div></div>
 <figcaption class="gallery-footer"><div class="gallery-copy"><div id="${galleryId(i)}-caption" dir="auto">${e(image.caption)}</div><a class="gallery-source" href="${e(image.name)}" target="_blank" rel="noopener">${original}</a></div>
 <div class="gallery-nav">${i > 0 ? `<a class="gallery-control gallery-prev" href="#${galleryId(i - 1)}"><span aria-hidden="true">←</span>${previous}</a>` : ''}<span class="gallery-position" id="${galleryId(i)}-position">${i + 1} / ${images.length}</span>${i + 1 < images.length ? `<a class="gallery-control gallery-next" href="#${galleryId(i + 1)}">${next}<span aria-hidden="true">→</span></a>` : ''}</div></figcaption>
 </figure>`).join('\n');

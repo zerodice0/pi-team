@@ -114,14 +114,24 @@ test('links every thumbnail to one gallery slide across decisions, skipping vide
     ['gallery-thumb-2', '#gallery-2', '이미지 크게 보기: 배치 / 두 번째 시안', 'media-3.png'],
     ['gallery-thumb-3', '#gallery-3', '이미지 크게 보기: 문구 &amp; 설명 / 세 번째 시안', 'media-4.png'],
   ]);
-  assert.match(html, /<section class="gallery" role="dialog" aria-modal="true" aria-label="이미지 갤러리">/);
+  assert.match(html, /<\/form><\/main>\s*<section class="gallery" role="dialog" aria-modal="true" aria-label="이미지 갤러리">/);
+  assert.doesNotMatch(html.match(/<form\b[\s\S]*?<\/form>/)![0], /gallery-zoom/);
   const slides = [...html.matchAll(/<figure class="gallery-slide" id="([^"]+)"[\s\S]*?<\/figure>/g)];
   assert.deepEqual(slides.map(m => '#' + m[1]), thumbnails.map(m => m[2]));
   const links = (slide: string) => [...slide.matchAll(/class="gallery-control gallery-(prev|next)" href="([^"]+)"/g)].map(m => m.slice(1));
   assert.deepEqual(slides.map(m => links(m[0])), [
     [['next', '#gallery-2']], [['prev', '#gallery-1'], ['next', '#gallery-3']], [['prev', '#gallery-2']],
   ]);
-  for (const [i, [slide]] of slides.entries()) {
+  for (const [i, [slide, id]] of slides.entries()) {
+    assert.ok(slide.includes(`class="gallery-zoom-point" id="${id}-zoom"`));
+    const header = slide.match(/<div class="gallery-header">([\s\S]*?)<\/div>/)![1];
+    const image = slide.match(/<div class="gallery-image">([\s\S]*?)<\/div>/)![1];
+    const zoomLinks = [...header.matchAll(/class="gallery-control gallery-zoom-action gallery-zoom-(in|out)" href="([^"]+)">([^<]+)<\/a>/g)];
+    const imageLinks = [...image.matchAll(/class="gallery-zoom-hit gallery-zoom-action gallery-zoom-(in|out)" href="([^"]+)" aria-label="([^"]+)" tabindex="-1" draggable="false"><\/a>/g)];
+    const zoomActions = [['in', `#${id}-zoom`, '확대'], ['out', `#${id}`, '맞춤']];
+    assert.deepEqual(zoomLinks.map(m => m.slice(1)), zoomActions);
+    assert.deepEqual(imageLinks.map(m => m.slice(1)), zoomActions);
+    assert.doesNotMatch(image, /gallery-control/);
     assert.ok(slide.includes(`class="gallery-control gallery-close" href="#${thumbnails[i][1]}">닫기</a>`));
     assert.ok(slide.includes(`class="gallery-source" href="${thumbnails[i][4]}" target="_blank" rel="noopener"`));
     const [title, caption] = thumbnails[i][3].split(': ')[1].split(' / ');
@@ -129,6 +139,7 @@ test('links every thumbnail to one gallery slide across decisions, skipping vide
     assert.ok(slide.includes(`-caption" dir="auto">${caption}</div>`));
   }
   assert.doesNotMatch(slides.map(m => m[0]).join(''), /media-2\.mp4/);
+  checkGalleryPolicy(html);
   assert.doesNotMatch(renderDecisionPage(preparePage(sample([{ path: 'video.mp4', caption: 'Video' }]), dir).page, 'form'), /gallery|<script\b/);
 });
 
