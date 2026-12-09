@@ -1,25 +1,21 @@
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import type { ExtensionAPI, Skill } from '@earendil-works/pi-coding-agent';
-import type { SkillVectors } from './skill-search.ts';
+import { EMBEDDING_CONNECT, EMBEDDING_MISSING, type EmbeddingApi, type EmbeddingConnect, type EmbeddingStatus, type EmbedOptions } from './embedding-link.ts';
+import { searchSkills, pendingSkillIndex, type SkillVectors } from './skill-search.ts';
 
-// Isolated home and agent directory: the real embedding.json and skills are never read or written.
+// Do not load the user's skills or team registry.
 const temp = mkdtempSync(join(tmpdir(), 'pi-team-skill-search-'));
 const project = join(temp, 'project');
 const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
 process.env.HOME = process.env.USERPROFILE = temp;
 process.env.PI_CODING_AGENT_DIR = join(temp, 'agent');
 mkdirSync(project);
-
-const servers: Server[] = [];
-after(async () => {
-  for (const server of servers) { server.closeAllConnections(); await new Promise(done => server.close(done)); }
+after(() => {
   for (const [name, value] of Object.entries(original)) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -29,46 +25,46 @@ after(async () => {
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { presetCatalog } = await import('./presets.ts');
 const { registerTeamSkills } = await import('./index.ts');
-const { searchSkills, pendingSkillIndex } = await import('./skill-search.ts');
-const { resetEmbeddingState, embeddingConfigPath, embedDocuments, embedQueries, embeddingStatus } = await import('./embedding.ts');
 
-// The fake server knows a few concepts; a text's vector has a 1 in the dimension of every concept it names,
-// so "puppy" and "dog" are the same direction although they share no letters.
-const concepts: Record<string, number> = { puppy: 0, dog: 0, hound: 0, cat: 1, kitten: 1, render: 2, mesh: 3, zebra: 4, owl: 5 };
-function vectorOf(text: string): Buffer {
-  const out = new Float32Array(768);
-  for (const word of text.toLowerCase().split(/[^a-z]+/)) if (word in concepts) out[concepts[word]] += 1;
-  return Buffer.from(out.buffer);
+// "Puppy" matches "dog" without sharing a keyword. A document with both a dog and a cat ranks lower.
+const concepts = new Map([['puppy', 0], ['dog', 0], ['cat', 1], ['kitten', 1], ['zebra', 2], ['owl', 3]]);
+function vectorOf(text: string): Float32Array {
+  const out = new Float32Array(4);
+  for (const word of text.toLowerCase().split(/[^a-z]+/)) {
+    const index = concepts.get(word);
+    if (index !== undefined) out[index] += 1;
+  }
+  return out;
 }
-interface Fake { url: string; embeds: { kind: string; count: number }[]; mode: 'ok' | 'hang'; docDelayMs: number }
-async function fakeServer(): Promise<Fake & { server: Server }> {
-  const fake = { url: '', embeds: [] as { kind: string; count: number }[], mode: 'ok' as 'ok' | 'hang', docDelayMs: 0 };
-  const server = createServer((req, res) => {
-    if (fake.mode === 'hang') return; // never answers
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
-      res.setHeader('content-type', 'application/json');
-      if (req.url === '/health') return void res.end(JSON.stringify({ name: 'eg-embed', model: 'fake-model', dim: 768, doc_format: 'title: {title} | text: {text}', query_prompt: 'SearchQuery', ready: true }));
-      const parsed = JSON.parse(body);
-      const texts: string[] = parsed.kind === 'query' ? parsed.texts : parsed.docs.map((d: { title: string; text: string }) => `${d.title} ${d.text}`);
-      fake.embeds.push({ kind: parsed.kind, count: texts.length });
-      const answer = () => res.end(JSON.stringify({ encoding: 'f32-b64', dim: 768, model: 'fake-model', vectors: texts.map(t => vectorOf(t).toString('base64')) }));
-      if (parsed.kind === 'document' && fake.docDelayMs) setTimeout(answer, fake.docDelayMs); else answer();
-    });
-  });
-  servers.push(server);
-  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
-  fake.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return Object.assign(fake, { server });
+
+function fakeApi(overrides: Partial<EmbeddingApi> = {}) {
+  const queries: string[][] = [];
+  const docs: { titles: string[]; options?: EmbedOptions }[] = [];
+  const makeResult = (texts: string[], model = 'fake-model') => ({ vectors: texts.map(vectorOf), info: { model, dim: 4, docFormat: 'title: {title} | text: {text}', queryPrompt: 'SearchQuery' }, ms: 0 });
+  const status = (): EmbeddingStatus => ({ state: 'ok' });
+  const cosine: EmbeddingApi['cosine'] = (a, b) => {
+    const vector = Array.from(a);
+    const norm = Math.hypot(...vector) * Math.hypot(...Array.from(b));
+    return norm ? vector.reduce((sum, v, i) => sum + v * b[i], 0) / norm : 0;
+  };
+  const api: EmbeddingApi = {
+    version: 1, provider: 'test', dim: 4, maxBatch: 64,
+    settings: () => ({ mode: 'on', url: 'fake', timeoutMs: 2_000 }),
+    status,
+    statusLine: st => st?.error ?? 'no details',
+    async probe() { return this.status(); },
+    async embedQueries(texts) { queries.push(texts); return makeResult(texts); },
+    async embedDocuments(documents, options) {
+      docs.push({ titles: documents.map(d => d.title), options });
+      return makeResult(documents.map(d => `${d.title} ${d.text}`));
+    },
+    cosine,
+    topK: (query, vectors, k) => vectors.map((v, index) => ({ index, score: cosine(query, v) }))
+      .sort((a, b) => b.score - a.score || a.index - b.index).slice(0, k),
+    ...overrides,
+  };
+  return { api, queries, docs, makeResult };
 }
-const configure = (config: object | undefined) => {
-  resetEmbeddingState();
-  const path = embeddingConfigPath();
-  mkdirSync(join(temp, 'agent'), { recursive: true });
-  if (config === undefined) rmSync(path, { force: true });
-  else writeFileSync(path, JSON.stringify(config));
-};
 
 function skill(name: string, description: string) {
   const folder = join(temp, '.agents', 'skills', name);
@@ -78,245 +74,169 @@ function skill(name: string, description: string) {
 skill('zz-dog-only', 'Teach a dog new commands.');
 skill('zz-dog-and-cat', 'Teach a dog and a cat to share a home.');
 skill('zz-cat-only', 'Feed a kitten.');
-skill('zz-render', 'Speed up a render of a mesh.');
 skill('zz-zebra', 'Paint stripes on a zebra.');
 
 const { presets } = presetCatalog(project);
-function tool(roles = presets.mix) {
-  let execute!: (_id: string, params: { query?: string; role?: string; limit?: number }) => Promise<{ content: { text: string }[] }>;
-  const pi = { registerTool: (t: { execute: typeof execute }) => { execute = t.execute; } } as unknown as ExtensionAPI;
-  registerTeamSkills(pi, roles, project);
-  return async (params: { query?: string; role?: string; limit?: number }) => (await execute('t', params)).content[0].text;
+type SearchParams = { query?: string; role?: string; limit?: number };
+function tool(provider?: EmbeddingApi) {
+  let execute!: (_id: string, params: SearchParams) => Promise<{
+    content: { text: string }[];
+    details: { skillSearch: Record<string, unknown> };
+  }>;
+  let connects = 0;
+  const pi = {
+    registerTool: (t: { execute: typeof execute }) => { execute = t.execute; },
+    events: { emit(channel: string, data: EmbeddingConnect) {
+      assert.equal(channel, EMBEDDING_CONNECT);
+      assert.equal(data.want, 1);
+      connects += 1;
+      if (provider) data.reply(provider);
+    } },
+  } as unknown as ExtensionAPI;
+  registerTeamSkills(pi, presets.mix, project);
+  return {
+    search: async (params: SearchParams) => {
+      const result = await execute('t', params);
+      return { output: result.content[0].text, record: result.details.skillSearch };
+    },
+    setProvider: (api?: EmbeddingApi) => { provider = api; },
+    connections: () => connects,
+  };
 }
 const names = (output: string) => output.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(' ')[0]);
-const methodLine = (output: string) => output.split('\n').find(l => l.startsWith('Search method:')) ?? '';
 
-test('a query without shared words is ranked by meaning when the server answers', async () => {
-  const fake = await fakeServer();
-  configure({ mode: 'on', url: fake.url });
-  const search = tool();
-  const output = await search({ query: 'puppy', limit: 3 });
-  assert.match(methodLine(output), /^Search method: semantic ranking/);
-  assert.match(output, /\d+ installed skills ranked \(showing 3\)\./);
-  // The dog skill (cosine 1) comes before the dog-and-cat skill (cosine 0.71); the AND filter would find neither.
-  assert.deepEqual(names(output).slice(0, 2), ['zz-dog-only', 'zz-dog-and-cat']);
-  assert.equal(names(output).length, 3);
-  assert.match(output, /- zz-dog-only \(0k chars\): Teach a dog new commands\./);
-  assert.match(output, /To add skills for one member, pass member_run skills: \[extra skills...\]; they are added to the role defaults\./);
-  const first = fake.embeds.filter(e => e.kind === 'document').length;
-  assert.equal(fake.embeds.filter(e => e.kind === 'query').length, 1);
-  // The second search reuses the skill vectors from this session and embeds only the query.
-  assert.deepEqual(names(await search({ query: 'kitten', limit: 1 })), ['zz-cat-only']);
-  assert.equal(fake.embeds.filter(e => e.kind === 'document').length, first);
-  assert.equal(fake.embeds.filter(e => e.kind === 'query').length, 2);
-});
-
-test('a skill whose description changed is embedded again, the rest stay cached', async () => {
-  const fake = await fakeServer();
-  configure({ mode: 'on', url: fake.url });
-  const entry = (name: string, description: string) => ({ name, description }) as Skill;
-  const cache: SkillVectors = new Map();
-  const docs = () => fake.embeds.filter(e => e.kind === 'document').map(e => e.count);
-  const catalog = [entry('a', 'Feed a kitten.'), entry('b', 'Teach a dog.')];
-  assert.deepEqual((await searchSkills(catalog, 'puppy', cache)).skills.map(s => s.name), ['b', 'a']);
-  assert.deepEqual(docs(), [2]);
-  assert.deepEqual((await searchSkills(catalog, 'puppy', cache)).skills.map(s => s.name), ['b', 'a']);
-  assert.deepEqual(docs(), [2]);
-  const edited = [entry('a', 'Feed an owl.'), catalog[1], entry('c', 'Ride a zebra.')];
-  assert.deepEqual((await searchSkills(edited, 'owl', cache)).skills.map(s => s.name)[0], 'a');
-  assert.deepEqual(docs(), [2, 2]);
-});
-
-test('the role filter and role lines stay in the semantic result', async () => {
-  const fake = await fakeServer();
-  configure({ mode: 'on', url: fake.url });
-  const output = await tool()({ query: 'zebra', role: 'video-editor', limit: 2 });
-  const lines = output.split('\n');
-  assert.match(lines[0], /^video-editor default skills: /);
-  assert.match(lines[1], /^Search method: semantic ranking/);
-  assert.equal(names(output)[0], 'zz-zebra');
-  await assert.rejects(tool()({ query: 'zebra', role: 'no-such-role' }), /Unknown role no-such-role/);
-});
-
-test('an empty query lists the catalog without asking the server', async () => {
-  const fake = await fakeServer();
-  configure({ mode: 'on', url: fake.url });
-  const output = await tool()({ limit: 2 });
-  assert.equal(methodLine(output), '');
-  assert.match(output, /\d+ installed skills match \(showing 2\)\./);
-  assert.deepEqual(fake.embeds, []);
-});
-
-const keywordFallback = /^Search method: keyword filter, every word must appear in the name or description \(/;
-async function fallsBack(config: object | undefined, reason: RegExp) {
-  configure(config);
-  const output = await tool()({ query: 'teach dog', limit: 5 });
-  assert.match(methodLine(output), keywordFallback);
-  assert.match(methodLine(output), reason);
-  // The word filter still runs unchanged: both words must be present.
-  assert.deepEqual(names(output).sort(), ['zz-dog-and-cat', 'zz-dog-only']);
-  assert.match(output, /2 installed skills match\./);
-  return output;
-}
-
-test('embedding turned off falls back to the AND filter and says why', async () => {
-  await fallsBack({ mode: 'off', url: 'http://127.0.0.1:1' }, /turned off/);
-});
-
-test('no server address falls back to the AND filter and says why', async () => {
-  await fallsBack(undefined, /no embedding server is set/);
-  await fallsBack({ mode: 'on', url: '' }, /no embedding server is set/);
-});
-
-test('a closed port falls back quickly', async () => {
-  const fake = await fakeServer();
-  fake.server.closeAllConnections();
-  await new Promise(done => fake.server.close(done));
-  const started = Date.now();
-  await fallsBack({ mode: 'on', url: fake.url, timeoutMs: 1500 }, /embedding server unavailable/);
-  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started}ms`);
-});
-
-test('a server that does not answer falls back after the configured timeout', async () => {
-  const fake = await fakeServer();
-  fake.mode = 'hang';
-  const started = Date.now();
-  await fallsBack({ mode: 'on', url: fake.url, timeoutMs: 400 }, /embedding server unavailable/);
-  const took = Date.now() - started;
-  assert.ok(took >= 350 && took < 2000, `took ${took}ms`);
-  // The server is then left alone for a while, so the next search does not wait again.
-  const again = Date.now();
-  const output = await tool()({ query: 'teach dog' });
-  assert.match(methodLine(output), keywordFallback);
-  assert.ok(Date.now() - again < 300);
-});
-
-test('an invalid embedding.json falls back with the reason', async () => {
-  configure(undefined);
-  writeFileSync(embeddingConfigPath(), '{ not json');
-  try {
-    const output = await tool()({ query: 'teach dog' });
-    assert.match(methodLine(output), keywordFallback);
-    assert.match(methodLine(output), /embedding server unavailable/);
-  } finally { rmSync(embeddingConfigPath(), { force: true }); }
-});
-
-// A server whose documents take longer than the whole budget: the call must still end near timeoutMs.
 const entry = (name: string, description: string) => ({ name, description }) as Skill;
-const slowCatalog = () => [entry('a', 'Feed a kitten.'), entry('b', 'Teach a dog.')];
-const documentRequests = (fake: Fake) => fake.embeds.filter(e => e.kind === 'document').length;
+const catalog = [entry('a', 'Feed a kitten.'), entry('b', 'Teach a dog.')];
 
-test('slow skill vectors do not hold the call past timeoutMs; the next call after the background fill is semantic', async () => {
-  const fake = await fakeServer();
-  fake.docDelayMs = 1500;
-  configure({ mode: 'on', url: fake.url, timeoutMs: 500 });
-  const cache: SkillVectors = new Map();
-  const started = Date.now();
-  const first = await searchSkills(slowCatalog(), 'puppy', cache);
-  const took = Date.now() - started;
-  assert.ok(took >= 400 && took < 800, `took ${took}ms`);
-  assert.match(first.method, /^keyword filter, every word must appear in the name or description \(building the skill index/);
-  assert.ok(pendingSkillIndex(cache), 'a background fill started');
-  await pendingSkillIndex(cache);
-  assert.equal(pendingSkillIndex(cache), undefined);
-  assert.equal(cache.size, 2);
-  // The fill finished, so the next call embeds only the query and ranks by meaning.
-  const before = documentRequests(fake);
-  const again = Date.now();
-  const second = await searchSkills(slowCatalog(), 'puppy', cache);
-  assert.match(second.method, /^semantic ranking/);
-  assert.deepEqual(second.skills.map(s => s.name), ['b', 'a']);
-  assert.equal(documentRequests(fake), before);
-  assert.ok(Date.now() - again < 300);
+test('team_skills ranks by meaning, records the shown order, and reuses its session cache', async () => {
+  const { api, docs, queries } = fakeApi();
+  const { search, connections } = tool(api);
+  const { output, record } = await search({ query: 'puppy', role: 'video-editor', limit: 3 });
+  assert.match(output, /^video-editor default skills: /);
+  assert.match(output, /^Search method: semantic ranking/m);
+  assert.match(output, /\d+ installed skills ranked \(showing 3\)\./);
+  assert.deepEqual(names(output).slice(0, 2), ['zz-dog-only', 'zz-dog-and-cat']);
+  assert.match(output, /- zz-dog-only \(0k chars\): Teach a dog new commands\./);
+  assert.equal(record.method, 'semantic');
+  assert.deepEqual([record.query, record.role, record.limit], ['puppy', 'video-editor', 3]);
+  assert.deepEqual(record.shown, names(output));
+  assert.equal(record.reason, undefined);
+  assert.equal(docs.length, 1);
+  assert.deepEqual(names((await search({ query: 'kitten', limit: 1 })).output), ['zz-cat-only']);
+  assert.equal(docs.length, 1);
+  assert.deepEqual(queries, [['puppy'], ['kitten']]);
+  await assert.rejects(search({ query: 'zebra', role: 'no-such-role' }), /Unknown role no-such-role/);
+  assert.equal(connections(), 2);
 });
 
-test('concurrent searches start one background fill', async () => {
-  const fake = await fakeServer();
-  fake.docDelayMs = 1500;
-  configure({ mode: 'on', url: fake.url, timeoutMs: 400 });
+test('the tool reconnects on each search, falls back when the provider is absent, and skips the bus without a query', async () => {
+  const { api } = fakeApi();
+  const { search, setProvider, connections } = tool(api);
+  const { output: listing, record: listed } = await search({ limit: 2 });
+  assert.doesNotMatch(listing, /Search method:/);
+  assert.match(listing, /\d+ installed skills match \(showing 2\)\./);
+  assert.equal(listed.method, 'no-query');
+  assert.equal(connections(), 0);
+
+  assert.match((await search({ query: 'puppy' })).output, /semantic ranking/);
+  setProvider(undefined);
+  const { output, record } = await search({ query: 'teach dog', limit: 5 });
+  assert.match(output, /Search method: keyword filter/);
+  assert.ok(output.includes(EMBEDDING_MISSING));
+  assert.deepEqual(names(output).sort(), ['zz-dog-and-cat', 'zz-dog-only']);
+  assert.equal(record.method, 'fallback');
+  assert.equal(record.reason, EMBEDDING_MISSING);
+  assert.deepEqual(record.shown, names(output));
+  setProvider(api);
+  assert.match((await search({ query: 'puppy' })).output, /semantic ranking/);
+  assert.equal(connections(), 3);
+});
+
+test('only changed skill text is embedded again, unless the model changes', async () => {
+  const fake = fakeApi();
   const cache: SkillVectors = new Map();
-  const results = await Promise.all([1, 2, 3].map(() => searchSkills(slowCatalog(), 'puppy', cache)));
-  for (const r of results) assert.match(r.method, /building the skill index/);
+  assert.deepEqual((await searchSkills(catalog, 'puppy', cache, fake.api)).skills.map(s => s.name), ['b', 'a']);
+  const edited = [entry('a', 'Feed an owl.'), catalog[1]];
+  assert.equal((await searchSkills(edited, 'owl', cache, fake.api)).skills[0].name, 'a');
+  assert.deepEqual(fake.docs.map(call => call.titles), [['a', 'b'], ['a']]);
+
+  const differentModel = fakeApi({
+    async embedQueries(texts) { return fake.makeResult(texts, 'another-model'); },
+    async embedDocuments(documents) {
+      assert.deepEqual(documents.map(d => d.title), ['a', 'b']);
+      return fake.makeResult(documents.map(d => d.text), 'another-model');
+    },
+  });
+  assert.match((await searchSkills(edited, 'owl', cache, differentModel.api)).method, /semantic ranking.*another-model/);
+  assert.equal(cache.size, 5);
+});
+
+test('provider status explains why the query fell back', async () => {
+  const cases = [
+    [{ state: 'off' }, /turned off \(change it with \/embedding setup\)/],
+    [{ state: 'unset' }, /no embedding server is set \(set one with \/embedding setup\)/],
+    [{ state: 'invalid', error: 'bad settings' }, /embedding server unavailable: bad settings/],
+    [{ state: 'unreachable', error: 'timed out' }, /embedding server unavailable: timed out/],
+    [{ state: 'ok' }, /did not give usable vectors/],
+  ] as const;
+  for (const [status, reason] of cases) {
+    const { api } = fakeApi({ status: () => status, async embedQueries() { return undefined; } });
+    const search = await searchSkills(catalog, 'teach dog', new Map(), api);
+    assert.equal(search.semantic, false);
+    assert.match(search.reason ?? '', reason);
+    assert.deepEqual(search.skills.map(s => s.name), ['b']);
+  }
+});
+
+test('the query and documents share one budget; overlapping searches share a background fill', async t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const { api, docs, makeResult } = fakeApi({ maxBatch: 1, settings: () => ({ mode: 'on', url: 'fake', timeoutMs: 400 }) });
+  const held = Promise.withResolvers<void>();
+  api.embedQueries = async texts => { now += 150; return makeResult(texts); };
+  api.embedDocuments = async (documents, options) => {
+    docs.push({ titles: documents.map(d => d.title), options });
+    if (options?.deadlineMs !== undefined) return undefined;
+    await held.promise;
+    return makeResult(documents.map(d => d.text));
+  };
+  const cache: SkillVectors = new Map();
+  const first = await searchSkills(catalog, 'puppy', cache, api);
+  assert.match(first.reason ?? '', /building the skill index/);
   const fill = pendingSkillIndex(cache);
   assert.ok(fill);
-  await new Promise(done => setTimeout(done, 100)); // the fill's request reaches the server
-  // Each of the three calls tried its own short attempt; the fill is the one request on top of those.
-  assert.equal(documentRequests(fake), 3 + 1);
-  // A call made while the fill runs does not ask for the documents again and does not start another fill.
-  const during = await searchSkills(slowCatalog(), 'puppy', cache);
-  assert.match(during.method, /building the skill index/);
-  assert.equal(pendingSkillIndex(cache), fill);
-  assert.equal(documentRequests(fake), 3 + 1);
-  await fill;
-  assert.equal(documentRequests(fake), 3 + 1);
-  assert.match((await searchSkills(slowCatalog(), 'puppy', cache)).method, /^semantic ranking/);
-});
-
-test('while document embedding is paused the reason says so and no fill starts; a later call fills', async () => {
-  const fake = await fakeServer();
-  fake.docDelayMs = 700;
-  configure({ mode: 'on', url: fake.url, timeoutMs: 400 });
-  assert.ok(await embedQueries(['dog']));
-  // A document request that exceeds its own timeout pauses document embedding only.
-  assert.equal(await embedDocuments([{ title: 'x', text: 'dog' }], { timeoutMs: 150 }), undefined);
-  assert.ok(embeddingStatus().docRetryAt! > Date.now());
-  const cache: SkillVectors = new Map();
-  const before = documentRequests(fake);
-  const paused = await searchSkills(slowCatalog(), 'puppy', cache);
-  assert.match(paused.method, /\(document embedding is paused, it retries in \d+ s\)$/);
-  assert.doesNotMatch(paused.method, /building the skill index/);
+  try {
+    assert.match((await searchSkills(catalog, 'puppy', cache, api)).reason ?? '', /building the skill index/);
+    assert.equal(pendingSkillIndex(cache), fill);
+    assert.deepEqual(docs, [
+      { titles: ['a', 'b'], options: { deadlineMs: 250 } },
+      { titles: ['a'], options: { timeoutMs: 15_000 } },
+    ]);
+  } finally {
+    held.resolve();
+    await fill;
+  }
   assert.equal(pendingSkillIndex(cache), undefined);
-  assert.equal(documentRequests(fake), before);
-  // Once the pause is over, the next call starts the fill again.
-  resetEmbeddingState();
-  fake.docDelayMs = 0;
-  const retry = await searchSkills(slowCatalog(), 'puppy', cache);
-  assert.match(retry.method, /^semantic ranking/);
+  assert.deepEqual(docs[2], { titles: ['b'], options: { timeoutMs: 15_000 } });
+  assert.equal(cache.size, 2);
+  const ranked = await searchSkills(catalog, 'puppy', cache, api);
+  assert.equal(ranked.semantic, true);
+  assert.deepEqual(ranked.skills.map(s => s.name), ['b', 'a']);
+  assert.equal(docs.length, 3);
 });
 
-test('the unavailable hint points at /team setup in a main session', async () => {
-  configure({ mode: 'on', url: '', timeoutMs: 400 });
-  const result = await searchSkills(slowCatalog(), 'puppy', new Map());
-  assert.match(result.method, /no embedding server is set \(set one with \/team setup in a main session\)/);
-});
-
-// What the lead's run record keeps about each call: the method and the names in the order shown.
-function toolDetails(roles = presets.mix) {
-  let execute!: (_id: string, params: object) => Promise<{ details?: { skillSearch?: Record<string, unknown> } }>;
-  const pi = { registerTool: (t: { execute: typeof execute }) => { execute = t.execute; } } as unknown as ExtensionAPI;
-  registerTeamSkills(pi, roles, project);
-  return async (params: object) => (await execute('t', params)).details?.skillSearch;
-}
-
-test('a call records the semantic order that was shown, with its query, role and limit', async () => {
-  const fake = await fakeServer();
-  configure({ mode: 'on', url: fake.url });
-  const record = await toolDetails()({ query: 'puppy', role: 'video-editor', limit: 3 });
-  assert.equal(record?.method, 'semantic');
-  assert.deepEqual([record?.query, record?.role, record?.limit], ['puppy', 'video-editor', 3]);
-  assert.deepEqual((record?.shown as string[]).slice(0, 2), ['zz-dog-only', 'zz-dog-and-cat']);
-  assert.equal((record?.shown as string[]).length, 3);
-  assert.equal(record?.reason, undefined);
-});
-
-test('a query that holds a secret is masked in the recorded details', async () => {
-  configure({ mode: 'off', url: 'http://127.0.0.1:1' });
-  // Assembled at run time so that secret scanners do not flag this fake token in the source.
-  const fakeToken = 'sk-' + 'abc123DEF456' + 'ghi789JKL012' + 'mno345';
-  const record = await toolDetails()({ query: `deploy token=${fakeToken} now` });
-  assert.match(String(record?.query), /^deploy .* now$/);
-  assert.doesNotMatch(JSON.stringify(record), /sk-abc123|DEF456/);
-});
-
-test('a fallback call records the reason and an empty query records no-query', async () => {
-  configure({ mode: 'off', url: 'http://127.0.0.1:1' });
-  const search = toolDetails();
-  const fallback = await search({ query: 'teach dog', limit: 5 });
-  assert.equal(fallback?.method, 'fallback');
-  assert.match(String(fallback?.reason), /turned off/);
-  assert.deepEqual([...(fallback?.shown as string[])].sort(), ['zz-dog-and-cat', 'zz-dog-only']);
-  const listing = await search({ limit: 2 });
-  assert.equal(listing?.method, 'no-query');
-  assert.equal(listing?.query, undefined);
-  assert.equal((listing?.shown as string[]).length, 2);
+test('paused documents do not start a background fill; a later call can rank again', async () => {
+  const { api, docs } = fakeApi();
+  const embedDocuments = api.embedDocuments;
+  api.status = () => ({ state: 'ok', docRetryAt: Date.now() + 10_000 });
+  api.embedDocuments = async () => undefined;
+  const cache: SkillVectors = new Map();
+  const paused = await searchSkills(catalog, 'puppy', cache, api);
+  assert.match(paused.reason ?? '', /^document embedding is paused, it retries in \d+ s$/);
+  assert.equal(pendingSkillIndex(cache), undefined);
+  assert.equal(docs.length, 0);
+  api.status = () => ({ state: 'ok' });
+  api.embedDocuments = embedDocuments;
+  assert.equal((await searchSkills(catalog, 'puppy', cache, api)).semantic, true);
+  assert.equal(docs.length, 1);
 });

@@ -19,7 +19,6 @@ after(() => {
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { mainConfigPath, root, setHostPreset, updateMainConfig } = await import('./registry.ts');
-const { embeddingConfigPath, resetEmbeddingState } = await import('./embedding.ts');
 const { runSetup, setupHostOnly, setupSummary, setupVerb } = await import('./main-setup.ts');
 const { teamCompletions } = await import('./index.ts');
 
@@ -188,7 +187,7 @@ test('the first screen lists every item with its current value and closes withou
     '회고 호스트: box, me@other',
     '장기 실행 알림: 비용 $3, 압축 2회',
     '결정 페이지: 127.0.0.1:47831',
-    '임베딩 검색: 서버 주소가 설정되지 않음',
+    '임베딩 검색: 제공 확장에서 /embedding setup을 실행하세요.',
     '닫기',
   ]);
   assert.equal(s.fake.left(), 0);
@@ -364,32 +363,13 @@ test('a failing item does not end the menu', async () => {
   assert.equal(s.fake.left(), 0);
 });
 
-test('the embedding item opens the shared settings screen and shows its current value', async () => {
-  rmSync(embeddingConfigPath(), { force: true });
-  resetEmbeddingState();
-  try {
-    const s = setup(undefined, [
-      ['select', '임베딩 검색'], ['select', '임베딩 검색 끄기'], ['select', '← 뒤로'],
-      ['select', '임베딩 검색'], ['select', '서버 주소 바꾸기'], ['input', 'http://127.0.0.1:1'], ['select', '그래도 저장'], ['select', '← 뒤로'],
-      ['select', '임베딩 검색'], ['select', undefined],
-      ['select', '닫기'],
-    ]);
-    await s.run();
-    assert.equal(s.fake.left(), 0);
-    const embedding = (n: number) => s.fake.seen[n].options!.find(o => o.startsWith('임베딩 검색:'));
-    assert.equal(embedding(0), '임베딩 검색: 서버 주소가 설정되지 않음');
-    // The settings screen itself is the shared one: its title carries the mode, address and status.
-    assert.match(s.fake.seen[1].title, /^임베딩 검색\n모드: 켜짐 · 서버: \(없음\)/);
-    assert.equal(embedding(3), '임베딩 검색: 꺼짐');
-    // Saving an address that fails its test is allowed when the user insists; saving an address turns the mode on.
-    const saved = JSON.parse(text(embeddingConfigPath()));
-    assert.equal(saved.mode, 'on');
-    assert.equal(saved.url, 'http://127.0.0.1:1');
-    // Dismissing the embedding screen returns to the list; the settings did not touch main.json.
-    assert.equal(s.fake.seen.at(-1)!.title, 'pi-team 설정');
-    assert.equal(existsSync(s.path), false);
-    assert.match(setupSummary(s.path), /- 임베딩 검색: http:\/\/127\.0\.0\.1:1 · 아직 확인하지 않음/);
-  } finally { rmSync(embeddingConfigPath(), { force: true }); resetEmbeddingState(); }
+test('the embedding line only points to the provider setup', async () => {
+  const s = setup(undefined, [['select', '임베딩 검색'], ['select', '닫기']]);
+  await s.run();
+  assert.equal(s.fake.left(), 0);
+  assert.deepEqual(s.fake.seen.map(screen => screen.title), ['pi-team 설정', 'pi-team 설정']);
+  assert.equal(existsSync(s.path), false);
+  assert.match(setupSummary(s.path), /- 임베딩 검색: 제공 확장에서 \/embedding setup을 실행하세요\./);
 });
 
 test('an unreadable main.json is reported and left untouched', async () => {

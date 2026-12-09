@@ -1,7 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { checkpointLimits } from './checkpoint.ts';
 import { decisionConfig, external } from './decision-store.ts';
-import { embeddingSettings, embeddingStatusLine } from './embedding.ts';
 import { mainConfigPath, readJson, updateMainConfig, type MainConfigObject } from './registry.ts';
 import { validateRetroHosts } from './retro-hosts.ts';
 import { MEMBER_CACHE_ENV } from './runtime/index.ts';
@@ -63,8 +62,7 @@ function decisionLabel(config: MainConfigObject) {
   } catch { return invalid; }
 }
 
-// The embedding settings live in embedding.json, shared with pi-autolearn, not in main.json.
-const embeddingLabel = () => embeddingStatusLine();
+const embeddingGuide = '임베딩 검색: 제공 확장에서 /embedding setup을 실행하세요.';
 
 function readConfig(path: string): MainConfigObject {
   const config = readJson<unknown>(path);
@@ -78,13 +76,12 @@ const lines = (config: MainConfigObject) => [
   ['회고 호스트', retroLabel(config)],
   ['장기 실행 알림', checkpointLabel(config)],
   ['결정 페이지', decisionLabel(config)],
-  ['임베딩 검색', embeddingLabel()],
 ];
 /** The current values and how to change them, for sessions without a screen. */
 export function setupSummary(path = mainConfigPath) {
   let config: MainConfigObject;
   try { config = readConfig(path); } catch (e) { return `${path}를 읽을 수 없습니다: ${message(e)}`; }
-  return [`pi-team 호스트 설정 (${path})`, ...lines(config).map(([name, value]) => `- ${name}: ${value}`),
+  return [`pi-team 호스트 설정 (${path})`, ...lines(config).map(([name, value]) => `- ${name}: ${value}`), `- ${embeddingGuide}`,
     `값을 바꾸려면 대화형 메인 세션에서 ${setupCommand}을 실행하세요.`].join('\n');
 }
 
@@ -206,10 +203,6 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
     await options.decisionSetup(ctx);
   }
 
-  // The embedding screen is shared with pi-autolearn and saves into embedding.json itself. Dismissing it
-  // returns to this list like every other item.
-  const editEmbedding = async () => { await embeddingSettings(ui); };
-
   // The menu entries in display order.
   const items: { name: string; value(config: MainConfigObject): string; edit(): Promise<unknown> }[] = [
     { name: '기본 preset', value: presetLabel, edit: editPreset },
@@ -217,13 +210,13 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
     { name: '회고 호스트', value: retroLabel, edit: editRetroHosts },
     { name: '장기 실행 알림', value: checkpointLabel, edit: editCheckpoint },
     { name: '결정 페이지', value: decisionLabel, edit: editDecisionPages },
-    { name: '임베딩 검색', value: embeddingLabel, edit: editEmbedding },
   ];
   for (;;) {
     let labels: string[];
     try { const config = current(); labels = items.map(item => `${item.name}: ${item.value(config)}`); }
     catch (e) { return notify(`${path}를 읽을 수 없습니다: ${message(e)} 파일을 고친 뒤 다시 실행하세요.`, 'error'); }
-    const choice = await ui.select('pi-team 설정', [...labels, close]);
+    const choice = await ui.select('pi-team 설정', [...labels, embeddingGuide, close]);
+    if (choice === embeddingGuide) continue;
     const index = choice === undefined ? -1 : labels.indexOf(choice);
     if (index < 0) return;
     try { await items[index].edit(); }

@@ -17,8 +17,8 @@ export function maxMembersPerHost() {
 /** Set in a member process the native runtime started: the run folder it reports to. */
 export const RUN_DIR_ENV = 'PI_TEAM_RUN_DIR';
 export const NATIVE_MEMBER_ENV = 'PI_TEAM_MEMBER';
-/** Set to "1" in every member process too. Other extensions (pi-autolearn's embedding search among
- * them) skip member processes by this name, which pi-subagents introduced. */
+/** Set to "1" in every member process. Extensions such as pi-embedding-gemma2 use this
+ * variable, introduced by pi-subagents, to skip interactive setup in member sessions. */
 export const MEMBER_ENV = 'PI_SUBAGENT_CHILD';
 /** A pi-team member, or a child another delegation extension started. */
 export const isMemberProcess = () => process.env[NATIVE_MEMBER_ENV] === '1' || process.env[MEMBER_ENV] === '1';

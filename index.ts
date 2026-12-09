@@ -13,7 +13,7 @@ import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts
 import { teamPanel } from './panel.ts';
 import { memberViewer } from './viewer.ts';
 import { herdrStatus, mainHerdrState } from './herdr-status.ts';
-import { ensureEmbeddingChoice, registerEmbeddingPrompter } from './embedding.ts';
+import { connectEmbedding } from './embedding-link.ts';
 import { setupVerb } from './main-setup.ts';
 import { searchSkills, type SkillVectors } from './skill-search.ts';
 import type { SkillSearchRecord } from './skill-hits.ts';
@@ -60,7 +60,7 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
       const catalog = roleSkillCatalog(cwd);
       const query = (p.query ?? '').trim();
       // With a query, meaning decides the order when an embedding server answers; otherwise the keyword filter runs.
-      const found = query ? await searchSkills(catalog(), query, skillVectors) : undefined;
+      const found = query ? await searchSkills(catalog(), query, skillVectors, connectEmbedding(pi)) : undefined;
       const matches = found?.skills ?? catalog();
       const limit = p.limit ?? 15;
       const shown = matches.slice(0, limit);
@@ -334,14 +334,11 @@ async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI'
   const failed = merged.hosts.filter(item => 'error' in item);
   return output([`Retro JSON: ${path}`, ...failed.map(item => `${item.destination}: ${item.error}`)].join('\n'));
 }
-const EMBEDDING_PROMPTER = 'pi-team';
 // What the registration steps below share. `main`, `mainMail` and `targets` exist only in a plain session.
 interface Wiring { team?: Team; configCwd: string; presets: ReturnType<typeof readPresets>; targets?: TeamTargets; main?: ReturnType<typeof mainMode>; mainMail?: ReturnType<typeof mainMailTools>;
   sender: () => Address | undefined; refresh: () => void; panel: ReturnType<typeof teamPanel> }
 export default async function piTeam(pi: ExtensionAPI) {
   if (isMemberProcess()) return; // The required child extension owns member mode.
-  // pi-autolearn registers the same question at 100: it asks when it is installed, and this extension asks only when it is not.
-  registerEmbeddingPrompter(EMBEDDING_PROMPTER, 50);
   const argv = process.argv.slice(2);
   if (standaloneRetro(argv)) {
     // A one-shot read-only export must not create a main team or prune records at startup.
@@ -440,8 +437,6 @@ function registerPlainStartup(pi: ExtensionAPI) {
         content: `${note}${open ? ` If the user still wants it closed, call team_close again (after team_enable) or ask them to run /team close ${lost.team}.` : ''}` }, { deliverAs: 'nextTurn' });
     }
     if (ctx.hasUI && !restored && event.reason === 'startup') { const note = cacheNotice(); if (note) ctx.ui.notify(note, 'info'); }
-    // Last, after the dialogs above. Not awaited: the question must not hold up the other startup handlers.
-    void ensureEmbeddingChoice(ctx, EMBEDDING_PROMPTER);
   });
 }
 // A lead's prompt file is read after extensions load, so refresh it first and say so at session start.

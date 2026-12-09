@@ -849,7 +849,6 @@ test('a lead run keeps each successful team_skills call with the order it showed
 
 test('a lead run keeps a masked query and only the newest team_skills calls', async () => {
   const { registerTeamSkills } = await import('./index.ts');
-  const { embeddingConfigPath, resetEmbeddingState } = await import('./embedding.ts');
   const { maxSkillSearches } = await import('./skill-hits.ts');
   const cwd = checkout('lead-skill-search-cap');
   const team = fixture('lead-skill-search-cap', cwd);
@@ -858,25 +857,17 @@ test('a lead run keeps a masked query and only the newest team_skills calls', as
     sessionId: 'lead-skill-search-cap-session', sideEffects: false, tokens: 0 };
   trackRun(api, team, () => p);
   await emit('session_start', { reason: 'startup' });
-  // The real tool produces the details, with the keyword filter so that no embedding server is asked.
-  mkdirSync(dirname(embeddingConfigPath()), { recursive: true });
-  writeFileSync(embeddingConfigPath(), JSON.stringify({ mode: 'off', url: 'http://127.0.0.1:1' }));
-  resetEmbeddingState();
-  try {
-    let execute!: (id: string, params: { query?: string }) => Promise<{ details?: unknown }>;
-    registerTeamSkills({ registerTool: (t: { execute: typeof execute }) => { execute = t.execute; } } as unknown as ExtensionAPI, {}, cwd);
-    // Assembled at run time so that secret scanners do not flag this fake token in the source.
-    const fakeToken = 'sk-' + 'abc123DEF456' + 'ghi789JKL012' + 'mno345';
-    const secret = await execute('t', { query: `deploy token=${fakeToken} now` });
-    await emit('tool_result', { toolName: 'team_skills', input: {}, isError: false, content: [], details: secret.details });
-    const kept = loadStats().find(r => r.team === team.id)?.skillSearches;
-    assert.equal(kept?.length, 1);
-    assert.match(String(kept?.[0].query), /^deploy .* now$/);
-    assert.doesNotMatch(JSON.stringify(secret.details) + JSON.stringify(kept), /sk-abc123|DEF456/);
-  } finally {
-    rmSync(embeddingConfigPath(), { force: true });
-    resetEmbeddingState();
-  }
+  // With no provider on the event bus, the real tool records a keyword search.
+  let execute!: (id: string, params: { query?: string }) => Promise<{ details?: unknown }>;
+  registerTeamSkills({ events: { emit() {} }, registerTool: (t: { execute: typeof execute }) => { execute = t.execute; } } as unknown as ExtensionAPI, {}, cwd);
+  // Assembled at run time so that secret scanners do not flag this fake token in the source.
+  const fakeToken = 'sk-' + 'abc123DEF456' + 'ghi789JKL012' + 'mno345';
+  const secret = await execute('t', { query: `deploy token=${fakeToken} now` });
+  await emit('tool_result', { toolName: 'team_skills', input: {}, isError: false, content: [], details: secret.details });
+  const kept = loadStats().find(r => r.team === team.id)?.skillSearches;
+  assert.equal(kept?.length, 1);
+  assert.match(String(kept?.[0].query), /^deploy .* now$/);
+  assert.doesNotMatch(JSON.stringify(secret.details) + JSON.stringify(kept), /sk-abc123|DEF456/);
   for (let i = 0; i < maxSkillSearches + 5; i++) {
     await emit('tool_result', { toolName: 'team_skills', input: {}, isError: false, content: [], details: { skillSearch: { method: 'no-query', limit: 1, shown: [`n${i}`] } } });
   }

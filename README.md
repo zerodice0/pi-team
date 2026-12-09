@@ -80,7 +80,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | 파일 | 주요 키 |
 |---|---|
 | `~/.pi/agent/teams/main.json` | `preset`(메인 모드와 팀 시작의 기본값), `cacheRetention`·`memberCacheRetention`, `checkpoint`(장기 실행 알림), `decisionPages`(결정 페이지 접근), `retroHosts`(회고를 모을 SSH 호스트). `/team setup`으로 바꿀 수 있습니다. |
-| `~/.pi/agent/embedding.json` | `mode`(`on`·`off`), `url`(임베딩 서버 주소), `timeoutMs`. 팀장의 `team_skills` 검색이 단어 일치 대신 의미 유사도로 순위를 매길 때 씁니다. pi-autolearn과 같은 파일을 공유하며 `/team setup`으로 바꿀 수 있습니다. 서버가 없으면 단어 검색을 씁니다. |
+| `~/.pi/agent/embedding.json` | [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)가 관리하는 선택 설정입니다. 확장을 설치하고 `/embedding setup`에서 서버 주소와 사용 여부를 정하면 `team_skills`가 의미 유사도로 순위를 매깁니다. 확장이 없거나 서버를 쓸 수 없으면 단어 검색으로 돌아갑니다. |
 | `~/.pi/agent/teams/presets.json`, `<repo>/.pi/teams/presets.json` | 기본 [`presets.default.json`](presets.default.json) 위에 겹치는 `"version": 2` 설정입니다. `models`(모델 별칭), `presets.<이름>`의 `extends`·`slots`·`roles` |
 | `~/.pi/agent/teams/aliases.json`, `<repo>/.pi/teams/aliases.json` | 팀 별칭 |
 | `~/.pi/agent/teams/start-ignore`, `<repo>/.pi/teams/start-ignore` | 팀 시작 때 제외할 파일(gitignore 문법) |

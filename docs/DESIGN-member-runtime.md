@@ -31,7 +31,7 @@ pi-subagents 0.90.0은 JS 약 10만 2천 줄이고, 그중 실행 코드(`src/ru
 | 상태 | in-process RPC `status`(`asyncSnapshot`, `fleet`), 이벤트 `subagent:async-started`, `subagent:async-complete`, `task:subagent:lifecycle`, `subagent:jobs-changed`, `subagent:child-status`, `subagent:process-terminal`, `subagents:rpc:v1:ready` | `subagents.ts`, `index.ts`, `main.ts`, `handoff/work.ts` |
 | 세션 기록 | `subagent` 도구 호출과 결과, `subagent-notify`, `subagent_supervisor_request`/`reply` 항목, 자식 세션 파일과 async run 폴더 | `participant.ts`, `main-board.ts`, `stats.ts`, `run-record.ts`, `stats-import.ts`, `step.ts`, `subagents.ts`, `lead-bash.ts` |
 | 화면 | FleetView, `/subagents-fleet` inspector(README 안내). async widget은 패널이 보일 때 숨김 | `subagents.ts`, `panel.ts` |
-| 환경 변수 | `PI_SUBAGENT_CHILD`, `PI_SUBAGENT_CACHE_RETENTION`, `PI_SUBAGENTS_TEMP_ROOT` | `cache.ts`, `lifecycle.ts`, `handoff/auto.ts`, `embedding.ts`, `retro-hosts.ts`, `main-setup.ts` |
+| 환경 변수 | `PI_SUBAGENT_CHILD`, `PI_SUBAGENT_CACHE_RETENTION`, `PI_SUBAGENTS_TEMP_ROOT` | `cache.ts`, `lifecycle.ts`, `handoff/auto.ts`, `retro-hosts.ts`, `main-setup.ts` |
 
 쓰지 않는 기능도 많습니다. 팀장 가드(`index.ts`)는 `chain`, `tasks`, `script`, `model`, `cwd`, `worktree`, `runner`, `profile`, `machine`, `gate`, `isolation`, `agentScope`, `extensions`를 모두 막습니다. 메인 모드도 workflow와 `model`을 막습니다. 팀장은 Herdr의 대화형 pi이고 구성원은 다시 위임하지 않으므로, 중첩 위임도 필요 없습니다.
 
@@ -321,7 +321,7 @@ interface MemberRuntime {
 | run별 추가 프로세스 | 일하는 구성원의 pi 자식 하나뿐입니다. 처음 설계의 host(빈 Node 약 38MB)를 없앴습니다. 구성원 pi 자식은 시작할 때 약 100~115MB입니다(macOS, `-ne`로 구성원 확장만 실음). |
 | 일이 끝난 구성원 | JSON 모드가 스스로 종료합니다(P0-9). 이어서 맡길 때만 resume으로 새로 띄우고, 캐시 덕분에 대화를 다시 읽는 비용은 작습니다. |
 | 소유 세션의 감시 | 세션마다 팀 `runs/` 폴더에 `fs.watch` 하나만 둡니다. 살아 있는 run이 없으면 감시를 풉니다. run별 타이머나 폴링은 없습니다. 멈춤 감지와 제한 시간은 자식 안에서 합니다. 실제 구현: 하위 폴더까지 보는 `fs.watch` 하나와 3초 폴링 하나를 두고, 살아 있는 run, 전달할 결과, 기다리는 호출이 모두 없으면 둘 다 풉니다(`delivery.ts`). 소유 세션도 기한을 2분 넘긴 run을 끝냅니다(5.9). |
-| 구성원 안의 공유 서버 | 구성원은 공유 서버를 새로 만들지 않습니다. 임베딩 서버는 쓰기만 하고(`embedding.ts`의 구성원 검사), 결정 서버는 지금처럼 기기에 하나만 두고 유휴 30초 뒤 끝납니다. 역할 MCP 서버(`mcp/client.ts`)는 첫 호출 때 띄우고 구성원과 함께, 또는 유휴 시간 뒤 끝납니다. |
+| 구성원 안의 공유 서버 | 구성원은 공유 서버를 새로 만들지 않습니다. [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)를 함께 로드한 경우에도 제공 확장은 구성원에게 설정 질문을 표시하지 않습니다. 결정 서버는 지금처럼 기기에 하나만 두고 유휴 30초 뒤 끝납니다. 역할 MCP 서버(`mcp/client.ts`)는 첫 호출 때 띄우고 구성원과 함께, 또는 유휴 시간 뒤 끝납니다. |
 | 확장 로드 | 구성원은 `-ne`로 사용자 전역 확장을 싣지 않고 구성원 확장과 역할 확장만 싣습니다. |
 | 기기 전체 상한 | 역할별 `max`와 별도로, 한 기기에서 동시에 도는 구성원 수의 상한을 둡니다. 런타임은 기기 공용 잠금 아래에서 모든 팀의 살아 있는 run을 세고, 상한을 넘으면 실행을 거절하며 `member_wait`를 안내합니다. 기본값은 20이고 `main.json`의 `maxMembersPerHost`로 바꿉니다. 0은 상한 없음입니다(Q5). |
 | 남은 프로세스 | `stop`과 `/team close`는 자식의 프로세스 그룹 전체를 끝내 구성원이 띄운 개발 서버까지 정리합니다. 소유자가 없는 멈춘 run은 5.9의 소유자 부재 정리가 끝냅니다. 실제 구현: `stop`만 프로세스 그룹을 끝내고, `/team close`는 실행 중인 run이 있으면 거부합니다. 소유자 부재 정리는 없습니다(5.9). |
@@ -494,7 +494,7 @@ runtime/
 | `lead-bash.ts` | 산출물 경로 판정에 `teams/<team>/runs/`를 더합니다. |
 | `panel.ts`, `board.ts`, `frame.ts` | 구성원 상세, `s`/`x` 동작, 도구 이름 표시를 추가합니다. 실제 구현: 구성원 상세와 `s`/`x` 동작은 만들지 않았습니다(5.11). |
 | `retro-hosts.ts` | `PI_SUBAGENT_CHILD` 검사를 `PI_TEAM_MEMBER`로 바꿉니다. 실제 구현: 원격 명령 앞에서 `PI_SUBAGENT_CHILD`(`runtime/config.ts`의 `MEMBER_ENV`)를 지웁니다. |
-| `embedding.ts` | pi-autolearn과 같은 내용으로 복사하는 파일이므로 여기서 고치지 않습니다. 원본을 고쳐 다시 복사할 때까지 자식에게 `PI_SUBAGENT_CHILD=1`도 넘깁니다(지금도 넘깁니다, 5.3). JSON 모드 자식은 UI가 없어 임베딩 설정 질문을 띄우지 않습니다. |
+| 임베딩 검색 | `team_skills`는 [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)의 API를 사용합니다. 제공 확장이 없으면 단어 검색으로 돌아갑니다. 구성원에게는 계속 `PI_SUBAGENT_CHILD=1`을 넘깁니다. 제공 확장은 이 값으로 구성원 세션에서 설정 질문을 건너뜁니다. |
 | `mcp/client.ts`, `handoff/manual.ts` | 주석만 고칩니다. |
 | `README.md`, `docs/*` | 설치 요구사항에서 pi-subagents를 빼고, 구성원 보기 안내를 바꿉니다. |
 
