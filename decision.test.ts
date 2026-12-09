@@ -68,7 +68,16 @@ function raw(port: number, path: string, options: { method?: string; headers?: R
   });
 }
 
-test('renders numbered cards with their own images and video above the answer, and uses the script-free portal convention', t => {
+function checkGalleryPolicy(html: string) {
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  assert.equal(scripts[0][1], '', 'the gallery uses an inline script, not a script URL');
+  const policy = `script-src 'sha256-${createHash('sha256').update(scripts[0][2]).digest('base64')}'`;
+  assert.ok(html.includes(`<meta http-equiv="Content-Security-Policy" content="${policy}">`));
+  return policy;
+}
+
+test('renders numbered cards with their own images and video above the answer, and keeps the portal form convention', t => {
   const dir = temporary(t);
   writeFileSync(join(dir, 'frame.png'), png);
   writeFileSync(join(dir, 'video.mp4'), mp4);
@@ -86,8 +95,50 @@ test('renders numbered cards with their own images and video above the answer, a
   assert.match(html, /name="note"[\s\S]*?답변 제출/);
   assert.equal(html.match(/type="submit"/g)?.length, 1);
   assert.match(html, /min-height:44px/);
-  assert.doesNotMatch(html, /<script\b|<iframe\b/);
+  assert.doesNotMatch(html, /<iframe\b/);
   assert.deepEqual([...assets.keys()], ['media-1.png', 'media-2.mp4']);
+});
+
+test('links every thumbnail to one gallery slide across decisions, skipping video', t => {
+  const dir = temporary(t);
+  writeFileSync(join(dir, 'frame.png'), png);
+  writeFileSync(join(dir, 'video.mp4'), mp4);
+  const input = sample([
+    { path: 'frame.png', caption: '첫 <시안>' }, { path: 'video.mp4', caption: '영상' }, { path: 'frame.png', caption: '두 번째 시안' },
+  ]);
+  const wording = { ...input.decisions[1], title: '문구 & 설명', visuals: [{ path: 'frame.png', caption: '세 번째 시안' }] };
+  const html = renderDecisionPage(preparePage({ ...input, decisions: [input.decisions[0], wording] }, dir).page, 'form');
+  const thumbnails = [...html.matchAll(/<a class="gallery-thumb" id="([^"]+)" href="([^"]+)" aria-haspopup="dialog" aria-label="([^"]+)"><img src="([^"]+)"/g)];
+  assert.deepEqual(thumbnails.map(m => m.slice(1)), [
+    ['gallery-thumb-1', '#gallery-1', '이미지 크게 보기: 배치 / 첫 &lt;시안&gt;', 'media-1.png'],
+    ['gallery-thumb-2', '#gallery-2', '이미지 크게 보기: 배치 / 두 번째 시안', 'media-3.png'],
+    ['gallery-thumb-3', '#gallery-3', '이미지 크게 보기: 문구 &amp; 설명 / 세 번째 시안', 'media-4.png'],
+  ]);
+  assert.match(html, /<section class="gallery" role="dialog" aria-modal="true" aria-label="이미지 갤러리">/);
+  const slides = [...html.matchAll(/<figure class="gallery-slide" id="([^"]+)"[\s\S]*?<\/figure>/g)];
+  assert.deepEqual(slides.map(m => '#' + m[1]), thumbnails.map(m => m[2]));
+  const links = (slide: string) => [...slide.matchAll(/class="gallery-control gallery-(prev|next)" href="([^"]+)"/g)].map(m => m.slice(1));
+  assert.deepEqual(slides.map(m => links(m[0])), [
+    [['next', '#gallery-2']], [['prev', '#gallery-1'], ['next', '#gallery-3']], [['prev', '#gallery-2']],
+  ]);
+  for (const [i, [slide]] of slides.entries()) {
+    assert.ok(slide.includes(`class="gallery-control gallery-close" href="#${thumbnails[i][1]}">닫기</a>`));
+    assert.ok(slide.includes(`class="gallery-source" href="${thumbnails[i][4]}" target="_blank" rel="noopener"`));
+    const [title, caption] = thumbnails[i][3].split(': ')[1].split(' / ');
+    assert.ok(slide.includes(`-title" dir="auto">${title}</h2>`));
+    assert.ok(slide.includes(`-caption" dir="auto">${caption}</div>`));
+  }
+  assert.doesNotMatch(slides.map(m => m[0]).join(''), /media-2\.mp4/);
+  assert.doesNotMatch(renderDecisionPage(preparePage(sample([{ path: 'video.mp4', caption: 'Video' }]), dir).page, 'form'), /gallery|<script\b/);
+});
+
+test('shows one gallery slide with position 1 / 1 and no previous or next link', t => {
+  const dir = temporary(t);
+  writeFileSync(join(dir, 'frame.png'), png);
+  const { page } = preparePage(sample([{ path: 'frame.png', caption: 'Only image' }]), dir);
+  const html = renderDecisionPage(page, 'form');
+  assert.equal([...html.matchAll(/<figure class="gallery-slide"/g)].length, 1);
+  assert.match(html, /<div class="gallery-nav"><span class="gallery-position" id="gallery-1-position">1 \/ 1<\/span><\/div>/);
 });
 
 test('validates visual files, unique decision IDs and option values, and allowed answer fields', t => {
@@ -192,7 +243,11 @@ test('server handles form POST, unknown and finished slugs, size limits, media, 
     origin: 'https://decisions.example.com', 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(Buffer.byteLength(body)), ...headers,
   } });
   await sleep(260);
-  assert.equal((await get(base)).status, 200, 'a pending page keeps the server alive');
+  const served = await get(base);
+  assert.equal(served.status, 200, 'a pending page keeps the server alive');
+  const scriptPolicy = checkGalleryPolicy(served.body.toString());
+  assert.equal(served.headers['content-security-policy'],
+    `default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; ${scriptPolicy}`);
   assert.equal((await get(`/${slug}/`)).status, 200, 'proxies may strip the prefix');
   assert.equal((await get(base.slice(0, -1))).headers.location, base);
   assert.equal((await get(`${base}answers.json`)).status, 404);
@@ -834,12 +889,17 @@ test('external argv publisher is used without a built-in server and portal polli
   t.after(() => { portal.close(); portal.closeAllConnections(); });
   const port = await listen(portal);
   const script = join(dir, 'publisher.mjs');
-  writeFileSync(script, `import {existsSync} from 'node:fs'; const [dir, slug] = process.argv.slice(2); if (!existsSync(dir + '/index.html')) process.exit(1); console.log('https://preview.example.com/' + slug + '/');`);
+  const portalHtml = join(dir, 'portal.html');
+  writeFileSync(join(dir, 'frame.png'), png);
+  writeFileSync(script, `import {copyFileSync} from 'node:fs'; const [dir, slug, html] = process.argv.slice(2); copyFileSync(dir + '/index.html', html); console.log('https://preview.example.com/' + slug + '/');`);
   const fake = fakeTailscale();
-  const waiting = session(dir, 'lead:example', () => ({ publishCommand: [process.execPath, script, '{dir}', '{slug}'], answersUrl: `http://${loopback}:${port}/{slug}/answers.json` }), async () => { assert.fail('External publication must not launch the built-in server.'); }, { run: fake.run });
+  const waiting = session(dir, 'lead:example', () => ({ publishCommand: [process.execPath, script, '{dir}', '{slug}', portalHtml], answersUrl: `http://${loopback}:${port}/{slug}/answers.json` }), async () => { assert.fail('External publication must not launch the built-in server.'); }, { run: fake.run });
   t.after(() => waiting.stop());
   waiting.start();
-  const { details } = await waiting.publish(sample());
+  const { details } = await waiting.publish(sample([{ path: 'frame.png', caption: 'Portal image' }]));
+  const html = readFileSync(portalHtml, 'utf8');
+  checkGalleryPolicy(html);
+  assert.match(html, /href="#gallery-1"[\s\S]*?src="media-1.png"[\s\S]*?href="media-1.png" target="_blank"/);
   assert.deepEqual(fake.calls, []);
   assert.equal(existsSync(accessFile(dir)), false);
   assert.equal(details.url, `https://preview.example.com/${details.slug}/`);

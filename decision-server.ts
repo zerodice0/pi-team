@@ -7,7 +7,7 @@ import { delimiter, extname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { assetTypes, escapeHtml, formLimit, labelsFor, parseSubmission } from './decision-page.ts';
+import { assetTypes, escapeHtml, formLimit, galleryScriptPolicy, labelsFor, parseSubmission } from './decision-page.ts';
 import { type BuiltInConfig, decisionLockPort, decisionNamespace, expireDecision, formName, mkdir, pageSlugs, pruneDecisions, publicDir, readData, readOutcome, readPage, saveOutcome, serverBase, writeData } from './decision-store.ts';
 
 const mediaName = /^media-[1-9]\d*\.[a-z0-9]+$/;
@@ -15,6 +15,7 @@ const security = {
   'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
   'Content-Security-Policy': "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
+const pageSecurity = { ...security, 'Content-Security-Policy': `${security['Content-Security-Policy']}; ${galleryScriptPolicy}` };
 const response = (res: ServerResponse, status: number, body: string, type = 'text/plain; charset=utf-8') => {
   res.writeHead(status, { ...security, 'Content-Type': type });
   res.end(body);
@@ -45,7 +46,7 @@ function serveFile(req: IncomingMessage, res: ServerResponse, path: string, type
       res.setHeader('Content-Range', `bytes */${stat.size}`);
       return response(res, 416, 'Invalid media range.');
     }
-    res.writeHead(bytes ? 206 : 200, { ...security, 'Content-Type': type,
+    res.writeHead(bytes ? 206 : 200, { ...(type.startsWith('text/html') ? pageSecurity : security), 'Content-Type': type,
       'Content-Length': bytes ? bytes.end - bytes.start + 1 : stat.size,
       ...(type.startsWith('video/') ? { 'Accept-Ranges': 'bytes' } : {}),
       ...(bytes ? { 'Content-Range': `bytes ${bytes.start}-${bytes.end}/${stat.size}` } : {}),
