@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { appendFileSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { MainQuestion, MainState } from './main-state.ts';
-import { exists, getLead, getTeam, identityDiffers, isLive, locked, members, processIdentity, readJson, recentIdentity, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeTeam, type Participant, type Team } from './registry.ts';
+import { errorCode, exists, getLead, getTeam, isLive, leadInactiveReason, locked, members, mkdir, processIdentity, readJson, repoRoot, reservedTeamIcon, root, teamDir, teamIcon, teams, unusedTeamIcon, withTeamRegistryLock, writeAtomic, writeJson, writeTeam, type Participant, type Team } from './registry.ts';
 
 export function mainTeamId(session: string): string {
   const hex = session.replaceAll('-', '').toLowerCase();
@@ -28,37 +28,67 @@ export function mainRecord(session: string, cwd: string, preset: string, locatio
     branch: '', base: '', baseCommit: '', goal: '', createdAt: Date.now() };
 }
 
+type LeadClaim = Pick<Participant, 'pid' | 'sessionId' | 'startedAt'>;
+const sameClaim = (row: Participant | undefined, claim: LeadClaim) =>
+  row?.pid === claim.pid && row.startedAt === claim.startedAt && row.sessionId === claim.sessionId;
+const ledgerPath = (dir: string) => join(dir, 'ledger.jsonl');
+function ensureMainLedger(dir: string) {
+  mkdir(dir);
+  // Older pruners see even an empty ledger as a reason to wait for retention. Create it before
+  // publishing records, and never truncate it if mail was already written.
+  try { writeFileSync(ledgerPath(dir), '', { flag: 'wx', mode: 0o600 }); }
+  catch (e) { if (errorCode(e) !== 'EEXIST') throw e; }
+}
+
 // The lead's participant lock protects restored fields; the shared registry lock serializes icon
 // allocation with other main teams and worktree starts.
-export function saveMainTeam(team: Team, paneReady?: boolean, previous?: Pick<Participant, 'pid' | 'startedAt' | 'sessionId'>) {
-  withTeamRegistryLock(() => {
+export function saveMainTeam(team: Team, paneReady?: boolean, previous?: LeadClaim) {
+  return withTeamRegistryLock(() => {
     // A worktree start can replace its reservation with a record while we hold the registry lock.
     const reserved = reservedTeamIcon(team.id);
     const existing = getTeam(team.id);
-    const row = previous && getLead(team.id);
-    const transferring = previous && row?.pid === previous.pid && row?.startedAt === previous.startedAt &&
-      row?.sessionId === previous.sessionId && existing?.session === previous.sessionId;
+    const transferring = previous && sameClaim(getLead(team.id), previous) && existing?.session === previous.sessionId;
     if (existing ? existing.kind !== 'main' || (existing.session !== team.session && !transferring) : reserved || previous) {
       throw new Error(`Team ID ${team.id} is already in use.`);
     }
-    writeTeam({
+    const record = {
       ...team, mainOwner: existing?.mainOwner ?? team.mainOwner, sessionName: paneReady ? team.sessionName : existing?.sessionName,
       icon: existing ? teamIcon(existing) : team.icon ?? unusedTeamIcon(team.id),
       createdAt: existing?.createdAt ?? team.createdAt, mainState: existing?.mainState,
       mainResumeQuestion: existing?.mainResumeQuestion,
       loadedRoleSkills: existing?.preset === team.preset ? existing.loadedRoleSkills : undefined,
-    });
+    };
+    ensureMainLedger(teamDir(team.id));
+    writeTeam(record, false);
+    return record;
   });
 }
 
-type LeadClaim = Pick<Participant, 'pid' | 'sessionId' | 'startedAt'>;
+export function recoverMainTeam(snapshot: Team, claim: Participant) {
+  const { id, session } = snapshot;
+  if (snapshot.kind !== 'main' || session !== claim.sessionId) return 'superseded';
+  const dir = teamDir(id), registered = getLead(id);
+  if (registered && !sameClaim(registered, claim)) return 'superseded';
+  if (registered && exists(join(dir, 'team.json'))) return;
+  return locked(join(root, `.participants-${id}.lock`), () => withTeamRegistryLock(() => {
+    const current = getTeam(id), lead = getLead(id);
+    // Repair missing records only. A surviving record or reservation can belong to another owner.
+    if (current ? current.kind !== 'main' || current.session !== session : reservedTeamIcon(id)) return 'superseded';
+    if (lead && !sameClaim(lead, claim)) return 'superseded';
+    if (current && lead) return;
+    ensureMainLedger(dir);
+    if (!current) writeTeam(snapshot, false);
+    if (!lead) writeJson(join(dir, 'lead.json'), { ...claim, at: Date.now() }, false);
+    return 'restored';
+  }), 0);
+}
+
 function updateMainTeam(id: string, claim: LeadClaim, change: (team: Team) => Team | undefined) {
   return locked(join(root, `.participants-${id}.lock`), () => {
     const team = getTeam(id);
     const lead = getLead(id);
     // A previous owner must not overwrite the team after another Pi takes over its lead row.
-    if (team?.kind !== 'main' || team.session !== claim.sessionId || lead?.sessionId !== claim.sessionId ||
-        lead.pid !== claim.pid || lead.startedAt !== claim.startedAt) return false;
+    if (team?.kind !== 'main' || team.session !== claim.sessionId || !sameClaim(lead, claim)) return false;
     const next = change(team);
     if (next) writeTeam(next, false);
     return !!next;
@@ -77,28 +107,29 @@ export function writeMainState(id: string, claim: LeadClaim, mainState?: MainSta
 
 export { processIdentity };
 
-// True unless the lead is certainly not the process that owns `session`. A lookup that cannot decide (`ps`
-// fails or times out, the recorded fingerprint comes from another format) counts as alive, because the
-// callers use a "not live" verdict to take over a session or delete its team.
-export function mainLeadLive(lead: Participant | undefined, session?: string) {
-  if (!lead || lead.sessionId !== session || !isLive(lead)) return false;
-  if (lead.processIdentity) {
-    const current = recentIdentity(lead.pid);
-    return !current || !identityDiffers(lead.processIdentity, current);
-  }
+// No reason means alive or inconclusive. A failed fingerprint lookup or a different format is
+// not enough to take over a session or delete its team.
+function mainLeadDeadReason(lead: Participant | undefined, session?: string) {
+  if (!lead) return 'missing-lead';
+  if (lead.sessionId !== session) return 'session-mismatch';
+  const reason = leadInactiveReason(lead);
+  if (reason || lead.processIdentity) return reason;
   // Older rows have no process fingerprint. Only trust an explicit session argument on a Pi process
   // that already existed when the row was written (procfs identity itself is not a wall-clock date).
   const ps = (field: string) => execFileSync('ps', ['-p', String(lead.pid), '-o', `${field}=`],
     { encoding: 'utf8', timeout: 1_000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C' } }).trim();
   let launched: number;
-  try { launched = Date.parse(ps('lstart')); } catch { return true; }
-  if (!(launched <= (lead.startedAt ?? lead.at))) return false;
+  try { launched = Date.parse(ps('lstart')); } catch { return; }
+  if (!(launched <= (lead.startedAt ?? lead.at))) return 'legacy-start-not-confirmed';
   let argv: string[];
   try { argv = process.platform === 'linux' ? readFileSync(`/proc/${lead.pid}/cmdline`, 'utf8').split('\0') : ps('args').split(/\s+/); }
-  catch { return process.platform === 'linux' ? false : true; }
+  catch { return process.platform === 'linux' ? 'legacy-cmdline-unavailable' : undefined; }
   const isPi = argv.slice(0, 2).some(arg => /^(?:pi|pi\.m?js)$/.test(basename(arg)) || /\/pi-coding-agent\/.*\/cli\.js$/.test(arg));
-  return isPi && argv.some((arg, i) => (arg === '--session-id' && argv[i + 1] === session) ||
-    (!!lead.sessionFile && arg === '--session' && argv[i + 1] === lead.sessionFile));
+  if (!isPi || !argv.some((arg, i) => (arg === '--session-id' && argv[i + 1] === session) ||
+    (!!lead.sessionFile && arg === '--session' && argv[i + 1] === lead.sessionFile))) return 'legacy-session-not-confirmed';
+}
+export function mainLeadLive(lead: Participant | undefined, session?: string) {
+  return mainLeadDeadReason(lead, session) === undefined;
 }
 
 export type MainInboxTransfer = { token: string; pid: number; startedAt: number; processIdentity: string };
@@ -111,11 +142,30 @@ export function mainInboxTransfer(team: string, lead: Participant | undefined) {
 }
 
 const RETENTION_MS = 14 * 86_400_000;
-export function canPruneMainTeam(team: Team, session: string, leadLive: boolean, leadAt: number | undefined,
-  rows: readonly Pick<Participant, 'at' | 'pid' | 'state' | 'key'>[], now: number, hasMail = false) {
-  if (team.kind !== 'main' || team.session === session || leadLive || rows.some(isLive)) return false;
+export function mainPruneReason(team: Team, session: string, leadAt: number | undefined,
+  rows: readonly Pick<Participant, 'at' | 'pid' | 'state' | 'key'>[], now: number, hasLedger = false) {
+  if (team.kind !== 'main' || team.session === session || rows.some(isLive)) return;
+  if (!rows.length && !hasLedger) return 'empty-team';
   const last = rows.reduce((at, row) => Math.max(at, row.at), leadAt ?? team.createdAt);
-  return (!rows.length && !hasMail) || now - last > RETENTION_MS;
+  if (now - last > RETENTION_MS) return 'retention-expired';
+}
+
+const PRUNE_LOG_MAX = 256 * 1024;
+// The mail lock also serializes this log across pruners. Record the decision before deleting so a
+// failed audit write leaves the team in place; an entry is not proof that rm completed.
+function recordPrune(entry: object) {
+  const path = join(root, '.prune.log');
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) throw new Error('Main-team prune log is not a regular file.');
+  const line = JSON.stringify(entry) + '\n';
+  const size = stat?.size ?? 0;
+  if (size + Buffer.byteLength(line) <= PRUNE_LOG_MAX) {
+    appendFileSync(path, line, { mode: 0o600 });
+  } else {
+    const tail = size <= PRUNE_LOG_MAX ? readFileSync(path).subarray(-PRUNE_LOG_MAX / 2) : Buffer.alloc(0);
+    const newline = tail.indexOf(10);
+    writeAtomic(path, (newline < 0 ? '' : tail.subarray(newline + 1).toString()) + line, false);
+  }
 }
 
 export function pruneMainTeams(session: string) {
@@ -126,20 +176,25 @@ export function pruneMainTeams(session: string) {
     try {
       locked(join(root, `.participants-${t.id}.lock`), () => {
         const current = getTeam(t.id);
-        if (!current || current.kind !== 'main') return;
+        if (!current || current.kind !== 'main' || current.session === session) return;
         const lead = getLead(t.id);
         // A recent heartbeat from an older Pi is enough to defer deletion, not proof of ownership.
-        const recentLegacyLead = lead && !lead.processIdentity && now - lead.at < 10_000 && isLive(lead);
-        const live = !!recentLegacyLead || mainLeadLive(lead, current.session) || !!mainInboxTransfer(t.id, lead);
+        if (lead && !lead.processIdentity && now - lead.at < 10_000 && isLive(lead)) return;
+        const leadReason = mainLeadDeadReason(lead, current.session);
+        if (!leadReason || mainInboxTransfer(t.id, lead)) return;
         const rows = members(t.id);
-        if (!canPruneMainTeam(current, session, live, lead?.at, rows, now)) return;
+        if (!mainPruneReason(current, session, lead?.at, rows, now)) return;
         const dir = teamDir(t.id);
         locked(join(root, '.mail.lock'), () => {
-          if (canPruneMainTeam(current, session, live, lead?.at, rows, now, exists(join(dir, 'ledger.jsonl')))) {
-            rmSync(dir, { recursive: true, force: true });
-          }
+          const hasLedger = exists(ledgerPath(dir));
+          const reason = mainPruneReason(current, session, lead?.at, rows, now, hasLedger);
+          if (!reason) return;
+          recordPrune({ at: Date.now(), pid: process.pid, session: session.slice(0, 128), team: t.id, action: 'prune-attempt',
+            teamSession: typeof current.session === 'string' ? current.session.slice(0, 128) : undefined,
+            leadPid: typeof lead?.pid === 'number' ? lead.pid : undefined, leadReason, reason, members: rows.length, hasLedger });
+          rmSync(dir, { recursive: true, force: true });
         }, 0);
       }, 0);
-    } catch { /* A busy or unreadable team can be retried by a later session. */ }
+    } catch { /* A busy or unreadable team or audit log can be retried by a later session. */ }
   }
 }

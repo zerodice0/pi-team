@@ -24,7 +24,7 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { displayTeams, getTeam, ledger, locked, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
+const { displayTeams, getLead, getTeam, ledger, locked, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
 const { headline, row } = await import('./frame.ts');
 const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
@@ -1036,6 +1036,80 @@ test('main mode persists waiting and done, delivers questions even with a busy r
   assert.equal(team().loadedRoleSkills, undefined);
   await assert.rejects(tools.get('team_ask')!.execute('off', { question: 'Not available?' }), /only available in main mode/);
   await assert.rejects(tools.get('team_role_skills')!.execute('off', { action: 'list' }), /only available to a team lead or in main mode/);
+});
+
+test('the idle main tick restores missing registration, keeps run and session files, and notifies once', async t => {
+  const s = session(checkout('main-recovery'), 'main-recovery-owner');
+  Object.assign(s.ctx, { hasUI: true });
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  const original = s.team(), id = original.id, dir = teamDir(id), claim = getLead(id)!;
+  const teamPath = join(dir, 'team.json'), leadPath = join(dir, 'lead.json');
+  const leasePath = join(dir, 'inbox', `.lead-listener-${claim.pid}-${claim.startedAt}.json`);
+  const leaseToken = () => readJson<{ token: string }>(leasePath)?.token;
+  const oldToken = leaseToken();
+  assert.ok(oldToken);
+  assert.deepEqual(original.mainState, { phase: 'done' });
+  const run = join(dir, 'runs', 'result.md'), history = join(dir, 'sessions', 'member.jsonl');
+  writeJson(run, { result: 'keep this run' });
+  writeJson(history, { session: 'keep this session' });
+  const restoredNotices = () => s.notices.filter(([message]) => message.includes('restored missing records'));
+
+  for (const path of [teamPath, leadPath, join(dir, 'ledger.jsonl'), join(dir, 'inbox')]) rmSync(path, { recursive: true });
+  // No event or phase change asks the tick to publish again.
+  await waitFor(() => !!getTeam(id) && !!getLead(id) && !!leaseToken());
+  assert.notEqual(leaseToken(), oldToken);
+  assert.equal(s.team().createdAt, original.createdAt);
+  assert.equal(s.team().icon, original.icon);
+  assert.deepEqual(s.state(), original.mainState);
+  assert.equal(getLead(id)?.pid, claim.pid);
+  assert.equal(getLead(id)?.startedAt, claim.startedAt);
+  assert.equal(getLead(id)?.sessionId, claim.sessionId);
+  assert.deepEqual(readJson(run), { result: 'keep this run' });
+  assert.deepEqual(readJson(history), { session: 'keep this session' });
+  assert.equal(readFileSync(join(dir, 'ledger.jsonl'), 'utf8'), '');
+  assert.deepEqual(restoredNotices(), [[`pi-team: restored missing records for main team ${id}.`, 'info']]);
+
+  const recoveredToken = leaseToken();
+  for (const path of [teamPath, leadPath]) {
+    rmSync(path);
+    await waitFor(() => existsSync(path));
+    assert.equal(getLead(id)?.startedAt, claim.startedAt);
+    assert.equal(leaseToken(), recoveredToken, 'a surviving inbox lease is not replaced');
+  }
+  assert.equal(restoredNotices().length, 1);
+});
+
+test('the old main tick does not re-register after observing a replacement lead', async t => {
+  const s = session(checkout('main-superseded'), 'main-superseded-owner');
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  const id = s.team().id, dir = teamDir(id), claim = getLead(id)!;
+  writeJson(join(dir, 'lead.json'), { ...claim, startedAt: claim.startedAt! + 1 });
+  await s.emit('agent_start');
+  assert.equal(getLead(id)?.startedAt, claim.startedAt! + 1);
+
+  rmSync(dir, { recursive: true });
+  await s.emit('agent_settled', {});
+  assert.equal(existsSync(dir), false);
+});
+
+test('main ticks warn once about a state write error and publish when storage recovers', async t => {
+  const s = session(checkout('main-write-error'), 'main-write-error-owner');
+  Object.assign(s.ctx, { hasUI: true });
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  const id = s.team().id, path = join(teamDir(id), 'team.json');
+  rmSync(path);
+  mkdirSync(path);
+  s.setIdle(false);
+  await s.emit('agent_start');
+  await s.emit('agent_start');
+  const errors = () => s.notices.filter(([message, kind]) => kind === 'warning' && message.includes(`could not maintain main team ${id}`));
+  assert.equal(errors().length, 1);
+  rmSync(path, { recursive: true });
+  await waitFor(() => getTeam(id)?.mainState?.phase === 'working');
+  assert.equal(errors().length, 1);
 });
 
 test('main mode records and updates quality without changing its lifecycle', async t => {

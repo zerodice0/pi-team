@@ -269,7 +269,8 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
   const start = (ctx: ExtensionContext, transferToken?: string) => {
     const a = getOwner();
     const lead = mainLead?.();
-    if (a && lease && listeningTeam === a.team && lease.startedAt === lead?.startedAt) return;
+    if (a && lease && listeningTeam === a.team && lease.startedAt === lead?.startedAt &&
+        readJson<MainListener>(listenerPath(a.team, lease))?.token === lease.token) return;
     stop();
     if (!a) {
       if (transferToken) throw new Error('The main inbox has no incoming owner.');

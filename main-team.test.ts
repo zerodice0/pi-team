@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canPruneMainTeam, mainLeadLive, mainRecord, mainTeamId, processIdentity } from './main-team.ts';
+import { mainLeadLive, mainPruneReason, mainRecord, mainTeamId, processIdentity } from './main-team.ts';
 import { teamDetails } from './frame.ts';
 import { teamToken } from './herdr-status.ts';
 import { mainHistory } from './main-board.ts';
@@ -74,16 +74,15 @@ test('prune from the latest lead or member activity, never while a member is liv
   const done = { at: main.createdAt + day, key: 'task-1', pid: 0, state: 'done' as const };
   const live = { ...done, state: 'working' as const, pid: process.pid };
   const deadline = done.at + 14 * day;
-  assert.equal(canPruneMainTeam(main, 'other', false, undefined, [], main.createdAt), true);
-  assert.equal(canPruneMainTeam(main, 'other', false, done.at, [], deadline, true), false);
-  assert.equal(canPruneMainTeam(main, 'other', false, done.at, [], deadline + 1, true), true);
-  assert.equal(canPruneMainTeam(main, 'other', false, undefined, [done], deadline), false);
-  assert.equal(canPruneMainTeam(main, 'other', false, undefined, [done], deadline + 1), true);
-  assert.equal(canPruneMainTeam(main, 'other', false, done.at + day, [done], deadline + 1), false);
-  assert.equal(canPruneMainTeam(main, 'other', false, undefined, [live], deadline + 1), false);
-  assert.equal(canPruneMainTeam(main, 'other', true, undefined, [], deadline + 1), false);
-  assert.equal(canPruneMainTeam(main, session, false, undefined, [], deadline + 1), false);
-  assert.equal(canPruneMainTeam(worktree, 'other', false, undefined, [], deadline + 1), false);
+  assert.equal(mainPruneReason(main, 'other', undefined, [], main.createdAt), 'empty-team');
+  assert.equal(mainPruneReason(main, 'other', done.at, [], deadline, true), undefined);
+  assert.equal(mainPruneReason(main, 'other', done.at, [], deadline + 1, true), 'retention-expired');
+  assert.equal(mainPruneReason(main, 'other', undefined, [done], deadline), undefined);
+  assert.equal(mainPruneReason(main, 'other', undefined, [done], deadline + 1), 'retention-expired');
+  assert.equal(mainPruneReason(main, 'other', done.at + day, [done], deadline + 1), undefined);
+  assert.equal(mainPruneReason(main, 'other', undefined, [live], deadline + 1), undefined);
+  assert.equal(mainPruneReason(main, session, undefined, [], deadline + 1), undefined);
+  assert.equal(mainPruneReason(worktree, 'other', undefined, [], deadline + 1), undefined);
 });
 
 test('a live PID alone does not prove that another Pi owns this session', () => {

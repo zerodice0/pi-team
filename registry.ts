@@ -499,9 +499,14 @@ export function members(team: string) {
   const dir = join(teamDir(team), 'members');
   return names(dir).filter(n => n.endsWith('.json')).map(n => readJson<Participant>(join(dir, n))).filter((m): m is Participant => !!m);
 }
+export function leadInactiveReason(lead: Pick<Participant, 'state' | 'pid' | 'processIdentity'>) {
+  if (lead.state === 'stopped') return 'stopped-lead';
+  if (!pidLive(lead.pid)) return 'pid-not-live';
+  if (pidReused(lead.pid, lead.processIdentity)) return 'identity-mismatch';
+}
 export function isLive(p?: Pick<Participant, 'state' | 'key' | 'pid' | 'processIdentity'>) {
-  return !!p && p.state !== 'stopped' && (p.key === 'lead' || (p.state !== 'done' && p.state !== 'failed')) && pidLive(p.pid) &&
-    !(p.key === 'lead' && pidReused(p.pid, p.processIdentity));
+  return !!p && (p.key === 'lead' ? !leadInactiveReason(p) :
+    p.state !== 'stopped' && p.state !== 'done' && p.state !== 'failed' && pidLive(p.pid));
 }
 export function participantProgress(p: Participant | undefined, now = Date.now()) {
   const progress = visibleProgress(p?.progress, now);

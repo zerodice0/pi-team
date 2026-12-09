@@ -3,9 +3,9 @@ import { Type } from 'typebox';
 import { join } from 'node:path';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { authGaps, candidates, imageDisabled, recordCooldown, roleAgent, unknownPreset, type Catalog, type Presets, type Role } from './presets.ts';
-import { clipText, getLead, getTeam, hostPreset, isLive, members, remove, root, setHostPreset, setMainDisplaySession, teamTitle, text, type Participant } from './registry.ts';
+import { clipText, getLead, getTeam, hostPreset, isLive, members, RegistryLockBusy, remove, root, setHostPreset, setMainDisplaySession, teamTitle, text, type Participant, type Team } from './registry.ts';
 import { mailboxReceiver, releaseMainInboxTransfer } from './mailbox.ts';
-import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
+import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, recoverMainTeam, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
 import { mainState, optionLetter, type MainQuestion, type MainState } from './main-state.ts';
 import { mainHerdrState } from './herdr-status.ts';
 import { oneLine } from './frame.ts';
@@ -133,6 +133,15 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     setMainDisplaySession(next ? key : undefined);
   };
   let paneLocation: { ready: boolean; value: MainPane } | undefined;
+  let registration: { ctx: ExtensionContext; team: Team; reopenInbox?: boolean } | undefined;
+  const notify = (ctx: ExtensionContext, message: string, kind: 'info' | 'warning') => {
+    if (ctx.hasUI) ctx.ui.notify(message, kind); else process.stderr.write(`${message}\n`);
+  };
+  const notifyOnce = (ctx: ExtensionContext, code: string, message: string, kind: 'info' | 'warning') => {
+    if (warned.has(code)) return;
+    warned.add(code);
+    try { notify(ctx, message, kind); } catch { /* A diagnostic must not stop the tick. */ }
+  };
   const herdr = mainHerdrState(pi);
   let state: MainState | undefined;
   let published: string | undefined;
@@ -171,20 +180,45 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       if (next.phase === 'done') usedMembers = false;
     }
     // Herdr follows the local phase even if another Pi has taken over the record or the lock is busy.
-    if (serialized === published) return;
+    if (!registration) return;
+    const { ctx, team } = registration;
     try {
-      if (writeMainState(id, claim, next)) {
+      // Check even when the already published phase has not changed.
+      const result = recoverMainTeam({ ...team, ...paneLocation?.value, mainState: next, mainResumeQuestion: undefined }, claim);
+      if (result === 'superseded') {
+        // Once we observe another owner, missing records later on are not ours to restore.
+        registration = undefined;
+        return;
+      }
+      if (result === 'restored') {
+        published = undefined;
+        registration.reopenInbox = true;
+        notifyOnce(ctx, 'main-record-restored', `pi-team: restored missing records for main team ${id}.`, 'info');
+      }
+      if (serialized !== published && writeMainState(id, claim, next)) {
         published = serialized;
         refresh();
       }
-    } catch { /* Retry an unpublished phase on the next tick. */ }
+      if (registration.reopenInbox) {
+        inbox.start(ctx);
+        registration.reopenInbox = false;
+      }
+    } catch (e) {
+      // Retry on the next tick, keeping ordinary lock contention quiet.
+      if (!(e instanceof RegistryLockBusy)) {
+        notifyOnce(ctx, 'main-record-write-error', `pi-team: could not maintain main team ${id}: ${String(e)}`, 'warning');
+      }
+    }
   };
   let roleSkills: ReturnType<typeof registerRoleSkills> | undefined;
   const enableRoleSkills = (ctx: ExtensionContext, restoring: boolean) => {
     roleSkills ??= registerRoleSkills(pi, cwd, () => preset ? { preset, roles: load().presets[preset] ?? {} } : undefined, names => {
       const id = owner()?.team;
       const claim = lead.row();
-      if (id && claim && writeLoadedRoleSkills(id, claim, names)) refresh();
+      if (id && claim && writeLoadedRoleSkills(id, claim, names)) {
+        if (registration) registration.team.loadedRoleSkills = names.length ? names : undefined;
+        refresh();
+      }
     }, false);
     if (restoring) roleSkills.restore(ctx);
     if (!pi.getActiveTools().includes(roleSkillsTool)) pi.setActiveTools([...pi.getActiveTools(), roleSkillsTool]);
@@ -233,7 +267,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     clearInterval(timer); timer = undefined;
     clearImmediate(initialHerdr); initialHerdr = undefined; deferredSound = false;
     herdr();
-    state = undefined; published = undefined; question = undefined; decisionLink = undefined;
+    state = undefined; published = undefined; question = undefined; decisionLink = undefined; registration = undefined;
     working = false; usedMembers = false; count = 0;
     if (coordinatorToolsRegistered || roleSkills || nativeRuns) pi.setActiveTools(pi.getActiveTools().filter(name => ![askTool, decideTool, roleSkillsTool, mainQualityTool, ...MEMBER_TOOLS].includes(name)));
   };
@@ -329,7 +363,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       }
       scope = team.mainOwner ?? key;
       process.env.PI_TEAM_MAIN_SCOPE = scope;
-      lead.start(ctx, team, () => saveMainTeam(team, paneLocation?.ready, transfer?.from));
+      lead.start(ctx, team, () => { registration = { ctx, team: saveMainTeam(team, paneLocation?.ready, transfer?.from) }; });
       if (preset && preset !== name) roleSkills?.clear(preset);
       setPreset(name);
       // Do not publish an active main mode until the incoming inbox owns the handoff token.
@@ -437,7 +471,6 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     for (const entry of ctx.sessionManager.getBranch() as { type: string; customType?: string; data?: { preset?: string | null } }[]) {
       if (entry.type === 'custom' && entry.customType === entryType) saved = entry.data?.preset ?? null;
     }
-    const notify = (message: string, kind: 'info' | 'warning') => { if (ctx.hasUI) ctx.ui.notify(message, kind); else process.stderr.write(`${message}\n`); };
     try {
       if (transfer) {
         // Some runtimes bind the incoming extension context before setup; others do so
@@ -452,11 +485,11 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       } else if (saved) activate(presetOf(saved), saved, ctx, true, reload); // the session restores its own model
       else if (saved !== null && (event.reason === 'startup' || event.reason === 'new')) {
         const host = hostPreset();
-        if (host && !process.argv.some(a => a === '--model' || a.startsWith('--model='))) notify(await use(host, ctx), 'info');
+        if (host && !process.argv.some(a => a === '--model' || a.startsWith('--model='))) notify(ctx, await use(host, ctx), 'info');
       }
-    } catch (e) { notify(`pi-team main mode: ${e instanceof Error ? e.message : String(e)}`, 'warning'); }
+    } catch (e) { notify(ctx, `pi-team main mode: ${e instanceof Error ? e.message : String(e)}`, 'warning'); }
     try { pruneMainTeams(key); }
-    catch (e) { notify(`pi-team: could not prune old main teams: ${String(e)}`, 'warning'); }
+    catch (e) { notify(ctx, `pi-team: could not prune old main teams: ${String(e)}`, 'warning'); }
   });
   pi.on('input', event => {
     if (!preset || event.source === 'extension') return;
