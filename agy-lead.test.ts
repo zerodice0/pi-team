@@ -200,7 +200,6 @@ test('a mock agy host gets the arguments, detached pid, team identity and same s
   assert.equal(spec.acp?.model, 'mock-model');
   assert.equal(spec.acp?.effort, 'high');
   assert.deepEqual(spec.acp?.exposeTools?.toSorted(), ['team_inbox', 'team_peers', 'team_send', 'team_wait']);
-  assert.equal(spec.acp?.writeRoots?.[0], team.worktree);
   assert.equal(spec.sessionFile, join(sessionsDir(team.id), `${first}.jsonl`));
   const expectArgs = ['-e', fileURLToPath(new URL('./child.ts', import.meta.url)), '-e', extension,
     '--session', spec.sessionFile, '--cwd', team.worktree];

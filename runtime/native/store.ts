@@ -25,7 +25,7 @@ export interface RunSpec {
   resumedFrom?: string;
   sessionFile?: string;
   runtime?: 'acp:agy';
-  acp?: { model?: string; effort?: AcpEffort; exposeTools: string[]; writeRoots: string[] };
+  acp?: { model?: string; effort?: AcpEffort; exposeTools: string[] };
   createdAt: number;
   /** The process the launcher started, and its start time. Signals go to this, not to the pid in status.json, which the member rewrites. */
   pid?: number; identity?: string;

@@ -1,6 +1,5 @@
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import { mkdir, readText } from '../../registry.ts';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { AgyHost } from './hello.ts';
 
@@ -13,10 +12,6 @@ export function agyCommand(host: AgyHost, extensions: string[], sessionFile: str
 export function agySessionFile(folder: string, runId: string) {
   mkdir(folder);
   return join(folder, `${runId}.jsonl`);
-}
-
-export function agyWriteRoots(cwd: string) {
-  return [cwd, join(homedir(), '.cache', 'pi-team', 'reports')];
 }
 
 export function agySystemPrompt(rolePrompt: string, skills: { name: string; path: string }[], agentDir = getAgentDir()): string {

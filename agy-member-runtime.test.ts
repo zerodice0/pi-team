@@ -44,7 +44,7 @@ function fixture(team: string, { main = false, native = false, resumedFrom, time
     agy: { models: [], runtime: 'acp:agy' } } });
   mkdirSync(join(dir, 'control'), { recursive: true });
   const spec: RunSpec = { v: 1, runId, team, preset: 'test', role, cwd, label: 'example', ownerSession: 'lead', background: false, sessionFile: join(dir, 'test.jsonl'), createdAt: 10_000, timeoutMs,
-    ...(native ? {} : { runtime: 'acp:agy', acp: { model: 'fake-agy', effort: 'low', exposeTools: ['team_wait'], writeRoots: [cwd] } }),
+    ...(native ? {} : { runtime: 'acp:agy', acp: { model: 'fake-agy', effort: 'low', exposeTools: ['team_wait'] } }),
     ...(resumedFrom ? { resumedFrom } : {}) };
   writeJson(join(dir, 'spec.json'), spec);
   writeAtomic(join(dir, 'brief.md'), 'run the example');
@@ -205,7 +205,7 @@ test('ACP timeout sends one checkpoint then records timed_out after interrupt', 
 
 test('ACP missing start reply fails and shuts down, omitting unset model and effort', async t => {
   const f = fixture('acp-no-reply');
-  writeJson(join(f.dir, 'spec.json'), { ...f.spec, acp: { exposeTools: [], writeRoots: [] } });
+  writeJson(join(f.dir, 'spec.json'), { ...f.spec, acp: { exposeTools: [] } });
   const r = await setup(t, f, 'none');
   assert.equal(Object.hasOwn(r.starts[0], 'model'), false);
   assert.equal(Object.hasOwn(r.starts[0], 'effort'), false);

@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { closeSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { agyCommand, agySessionFile, agySystemPrompt, agyWriteRoots } from '../acp/launch.ts';
+import { agyCommand, agySessionFile, agySystemPrompt } from '../acp/launch.ts';
 import type { AgyHost } from '../acp/hello.ts';
 import { clip, plainText } from '../../fence.ts';
 import { processIdentity, writeAtomic } from '../../registry.ts';
@@ -20,7 +20,7 @@ export interface MemberDefinition {
   skillDirs: string[];
   /** Extra skills left out of skillDirs because they are not installed. */
   skipped: string[];
-  acp?: Omit<NonNullable<RunSpec['acp']>, 'writeRoots'> & { skills: { name: string; path: string }[] };
+  acp?: NonNullable<RunSpec['acp']> & { skills: { name: string; path: string }[] };
 }
 export interface LaunchRequest {
   team: string; role: string; preset: string; task: string; label?: string; cwd: string;
@@ -111,7 +111,7 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
       ...(request.skills?.length ? { skills: request.skills } : {}),
       ...(request.resume ? { resumedFrom: request.resume.from } : {}),
       ...(sessionFile ? { sessionFile } : {}),
-      ...(acp ? { runtime: 'acp:agy' as const, acp: { model: acp.model, effort: acp.effort, exposeTools: acp.exposeTools, writeRoots: agyWriteRoots(request.cwd) } } : {}),
+      ...(acp ? { runtime: 'acp:agy' as const, acp: { model: acp.model, effort: acp.effort, exposeTools: acp.exposeTools } } : {}),
     };
     createRunDir(spec.team, runId);
     writeAtomic(runFile(spec.team, runId, 'spec.json'), JSON.stringify(spec) + '\n');
