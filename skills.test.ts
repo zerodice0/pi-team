@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getAgentDir, loadSkills } from '@earendil-works/pi-coding-agent';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { routingGuide } from './lifecycle.ts';
@@ -205,6 +205,31 @@ test('mobile and QA members get HAM and must confirm a granted claim before usin
     assert.ok(agent.skills.includes('herdr-agent-messenger'));
     assert.match(agent.systemPrompt, /Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted\. When done, run `device release <kind> <device>` for that claim; never use a bare release\./);
   }
+});
+
+test('QA uses the pinned CLI by absolute path without replacing built-in bash', () => {
+  const qa = { ...defaults.presets.base.roles['qa-tester'], models: [] };
+  const bin = join(realpathSync(new URL('./node_modules/.bin', import.meta.url)), 'playwright-cli');
+  for (const mode of ['team', 'main'] as const) {
+    const agent = roleAgent('mix', 'qa-tester', qa, mode);
+    assert.ok(agent.tools.includes('bash'));
+    assert.ok(!agent.memberExtensions.includes(reviewerBashEntry));
+    assert.ok(agent.systemPrompt.includes(`NO_UPDATE_NOTIFIER=1 '${bin.replaceAll("'", `'\\''`)}'`));
+    assert.match(agent.systemPrompt, /do not download the CLI with `npx` or `playwright_cli\.sh`/);
+    assert.match(agent.systemPrompt, /--browser chromium; never use --headed/);
+    assert.match(agent.systemPrompt, /snapshots and screenshots under artifacts\//);
+  }
+  assert.doesNotMatch(roleAgent('mix', 'task', { models: [] }).systemPrompt, /NO_UPDATE_NOTIFIER/);
+});
+
+test('QA reports a missing pinned CLI without offering a fallback', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-team-no-playwright-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const isolated = join(dir, 'bundled-playwright.ts');
+  copyFileSync(new URL('./bundled-playwright.ts', import.meta.url), isolated);
+  const { bundledPlaywrightPaths, qaPlaywrightInstruction } = await import(pathToFileURL(isolated).href);
+  assert.equal(bundledPlaywrightPaths(), null);
+  assert.match(qaPlaywrightInstruction(), /Report the missing pi-team dependency and skip browser checks; do not substitute another CLI/);
 });
 
 test('repo skills override bundled skills for both listed and core skills, without giving a lead the bundle', t => {

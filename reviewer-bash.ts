@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { constants as osConstants, homedir, tmpdir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { bundledPlaywrightPaths } from './bundled-playwright.ts';
 
 const tools: Partial<Record<NodeJS.Platform, string>> = { linux: '/usr/bin/bwrap', darwin: '/usr/bin/sandbox-exec' };
 const privateDirs = ['/tmp', '/var/tmp', '/run/user', '/run/dbus', '/run/docker', '/run/podman', '/run/containerd', '/run/crio', '/run/libvirt'];
@@ -39,23 +40,6 @@ function checkoutPaths(cwd: string) {
       return [dir];
     }
     if (dir === dirname(dir)) return [cwd];
-  }
-}
-
-function bundledPlaywrightPaths() {
-  try {
-    const modules = realpathSync(new URL('./node_modules', import.meta.url));
-    // Open only the npm bin directory and the packages its Playwright links need.
-    const dirs = ['.bin', '@playwright/cli', 'playwright', 'playwright-core'].map(name => join(modules, name));
-    for (const dir of dirs) {
-      if (!statSync(dir).isDirectory() || realpathSync(dir) !== dir) return null;
-      accessSync(dir, constants.R_OK | constants.X_OK);
-    }
-    const bin = join(dirs[0], 'playwright-cli');
-    accessSync(bin, constants.X_OK);
-    return statSync(bin).isFile() && realpathSync(bin) === join(dirs[1], 'playwright-cli.js') ? dirs : null;
-  } catch {
-    return null;
   }
 }
 

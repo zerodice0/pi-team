@@ -110,6 +110,10 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 - partial clone에서 빠진 blob은 `repo_scan`이 "unreadable"로 따로 세고 경고 줄을 출력하므로, `findings: 0`이 "문제 없음"으로 읽히지 않습니다(크기를 알 수 없는 blob을 "큰 파일"로 세지도 않습니다).
 - `GIT_NO_LAZY_FETCH`는 git 2.45부터 있습니다(2.45.0 릴리스 노트의 `git --no-lazy-fetch` 항목). 더 오래된 git에서는 partial clone 저장소의 리비전을 읽는 명령(`rev`, `range`, `log`, `diff` 등 리비전을 해석하는 모든 명령)을 원격에서 객체를 받아 올 수 있다는 이유로 거부하고 오류에 이유를 적습니다. 작업 트리를 읽는 명령은 영향이 없습니다.
 
+### qa-tester의 브라우저 검증
+
+`qa-tester`는 일반 bash에서 pi-team이 고정한 `@playwright/cli`를 사용합니다. 역할 지침에 나온 절대 경로로 `playwright-cli`를 실행하고, 호출할 때마다 `NO_UPDATE_NOTIFIER=1`로 npm 업데이트 조회를 끕니다. `npx`, `playwright_cli.sh`, PATH에 있는 다른 CLI로 대체하지 않습니다. pi-team 설치 폴더에서 CLI나 필요한 패키지를 찾지 못하면 누락 사실을 보고하고 브라우저 검증은 건너뜁니다. 호환 Chromium만 없다면 아래의 브라우저 캐시 안내를 따릅니다.
+
 ### reviewer의 실행 검증
 
 기본 `reviewer`는 커밋하지 않은 변경도 `git diff`와 `git diff --cached`로 직접 확인합니다. 샌드박스에서 테스트나 재현 스크립트를 실행할 수 있으며, 화면을 바꾼 변경은 pi-team과 함께 설치된 `playwright-cli`로 헤드리스 Chromium에서 확인합니다. Linux에서는 `/usr/bin/bwrap`, macOS에서는 `/usr/bin/sandbox-exec`가 필요합니다. 도구가 없거나 샌드박스를 시작하지 못하면 일반 bash로 다시 실행하지 않습니다. 이 제한은 `reviewer`의 bash에만 적용됩니다.

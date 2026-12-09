@@ -332,7 +332,7 @@
             "playwright",
             "herdr-agent-messenger"
           ],
-          "prompt": "Run the browser headless with ~/.agents/skills/playwright/scripts/playwright_cli.sh (the $CODEX_HOME path in the skill does not apply here) and always open with --browser chromium; never use --headed. Keep snapshots and screenshots under artifacts/ in the team worktree, close the browser when done, and do not modify product source. Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted. When done, run `device release <kind> <device>` for that claim; never use a bare release."
+          "prompt": "Use the pinned pi-team playwright-cli for headless browser checks and always open with --browser chromium; never use --headed. Use the playwright skill only as a reference; do not download the CLI with `npx` or `playwright_cli.sh`. Keep snapshots and screenshots under artifacts/ in the team worktree, close the browser when done, and do not modify product source. Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted. When done, run `device release <kind> <device>` for that claim; never use a bare release."
         },
         "tech-writer": {
           "models": [

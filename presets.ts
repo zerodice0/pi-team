@@ -5,6 +5,7 @@ import { realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
+import { qaPlaywrightInstruction } from './bundled-playwright.ts';
 import { reaTools } from './rea-mcp/extension.ts';
 import { reviewToolNames } from './repo-tools/names.ts';
 import { ambientScope, effectiveModels, readOverrides } from './override-store.ts';
@@ -368,6 +369,7 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     role === 'vision' ? 'Use `read` on the supplied image path and describe the actual visual content.' : '',
     role === 'image' ? 'Use codex_generate_image with save="custom", saveDir="artifacts", outputFormat="png". Report the saved PNG path or the exact tool error; do not substitute another image generator.' : '',
     sandboxed ? 'For browser checks, call the pinned pi-team `playwright-cli` from PATH. Use the playwright skill only as a reference; do not use `npx` or `playwright_cli.sh`. The sandbox gives each bash call a fresh HOME and TMPDIR. Run browser commands from TMPDIR and open with `--browser chromium` in headless mode (no `--headed`). On macOS, execution from scratch is blocked. Use a temporary Playwright --config with the installed chrome-headless-shell executable and --single-process, --disable-gpu, and --disable-crash-reporter in browser.launchOptions.args (see docs/roles-and-skills.md); visit only trusted local pages in this mode. Keep navigation, snapshots, screenshots, and cleanup in the same bash call; temporary files are deleted when the call ends. Close the browser and stop the servers you started, even after a failed check, as the global test cleanup rules require.' : '',
+    role === 'qa-tester' && base.includes('bash') ? qaPlaywrightInstruction() : '',
     ...mcp.map(name => mcpServers[name].prompt.replaceAll('team worktree', main ? 'repository' : 'team worktree')),
     item.prompt?.trim().replaceAll('team worktree', main ? 'repository' : 'team worktree'),
     repo?.names.length ? `The repository ships its own skills (${repo.names.join(', ')}). When a task matches one, read it before starting; where it and a general skill both fit, follow the repository's.` : '',
