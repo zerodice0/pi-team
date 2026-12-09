@@ -394,10 +394,7 @@ function wireMain(pi: ExtensionAPI, w: Wiring) {
       : { kind: 'ordinary', noRun: true, clear: action === 'check' };
   });
   // Main mode restores its preset in its own session_start, which runs before this one.
-  if (main) {
-    pi.on('session_start', () => refresh());
-    herdrStatus(pi, () => main.owner()?.team, main.state);
-  }
+  if (main) pi.on('session_start', () => refresh());
   if (targets && mainMail) {
     registerModels(pi, presets, undefined, { skipOrchestrator: true });
     registerMainLoader(pi, refresh, targets, configCwd, mainMail.load, sender);

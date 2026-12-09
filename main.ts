@@ -7,7 +7,7 @@ import { clipText, getLead, getTeam, hostPreset, isLive, members, RegistryLockBu
 import { mailboxReceiver, releaseMainInboxTransfer } from './mailbox.ts';
 import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, recoverMainTeam, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
 import { mainState, optionLetter, type MainQuestion, type MainState } from './main-state.ts';
-import { mainHerdrState } from './herdr-status.ts';
+import { herdrStatus, mainHerdrState } from './herdr-status.ts';
 import { oneLine } from './frame.ts';
 import { maskSecrets } from './step.ts';
 import { lookupMainPane } from './requests.ts';
@@ -19,7 +19,7 @@ import { addedConditions, delegateCommandsGuide, delegatedReportGuide, routingGu
 import type { MainSide } from './native-lead.ts';
 import { isRepoSkill, leadSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, type SkillAssignments } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { MEMBER_TOOLS, type RunDelivery } from './runtime/index.ts';
+import { MEMBER_TOOLS, openRuns, type RunDelivery } from './runtime/index.ts';
 import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
 import { mainQualityTool, qualityGuide, qualityInput } from './quality.ts';
 import { recordMemberQuality } from './stats.ts';
@@ -165,15 +165,18 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     const id = owner()?.team;
     const claim = lead.row();
     if (!id || !claim) return;
-    // A starting member has a run but no member record yet; a member that ended has a record but no live run.
-    try { count = Math.max(nativeRuns?.blockers().activeRuns ?? 0, members(id).filter(isLive).length); }
-    catch { /* Keep the last count instead of declaring completion on a read failure. */ }
+    // Count undelivered results while loading or running the delivery service, but not after a load failure.
+    try {
+      const runs = openRuns(id).filter(r => r.live || nativeLoad !== undefined);
+      count = new Set([...runs.map(r => r.runId), ...members(id).filter(isLive).map(m => m.runId ?? m.key)]).size;
+    } catch { /* Keep the last count instead of declaring completion on a read failure. */ }
     usedMembers ||= count > 0;
     const next = mainState(working, count, decisionLink ? { summary: clipText(oneLine(maskSecrets(decisionLink.title)), 160), options: [], url: decisionLink.url } : question);
     const serialized = JSON.stringify(next);
     if (serialized !== JSON.stringify(state)) {
       const entering = state?.phase !== next.phase;
       state = next;
+      refreshHerdr?.();
       const notify = sound && entering && (next.phase === 'needs-you' || (next.phase === 'done' && usedMembers));
       if (initialHerdr) { if (entering) deferredSound = notify; }
       else herdr(next, notify);
@@ -343,6 +346,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     nativeLoad ??= import('./native-lead.ts').then(m => m.attachNativeMain(pi, nativeSide()));
     void nativeLoad.then(({ delivery }) => { nativeRuns = delivery; if (preset) delivery.start(ctx); }).catch(e => {
       nativeLoad = undefined;
+      tick(false);
       const message = `pi-team: cannot load the member runtime: ${e instanceof Error ? e.message : String(e)}`;
       if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`);
     });
@@ -398,6 +402,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
           process.env.PI_TEAM_MAIN_SCOPE = scope = key;
         }
         unregister(); stopState(); setPreset(); mailMode(false);
+        refreshHerdr?.();
       }
       throw e;
     }
@@ -437,6 +442,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     clearStateRecord(undefined, true);
     stopState();
     setPreset();
+    refreshHerdr?.();
     try { inbox.stop(); }
     finally { mailMode(false); lead.stop(); }
   }
@@ -567,6 +573,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       tick(!restoring);
     },
   });
+  const refreshHerdr = herdrStatus(pi, () => owner()?.team, () => state);
   return {
     preset: () => preset,
     /** The roles member_run can start now and the definition each runs with. */

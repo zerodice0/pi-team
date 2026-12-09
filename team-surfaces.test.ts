@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { setImmediate, setTimeout } from 'node:timers/promises';
-import { createServer } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -1224,7 +1224,11 @@ test('main mode records and updates quality without changing its lifecycle', asy
 
 test('reload carries live members; shutdown clears the published phase and resume defers its question', async t => {
   const cwd = checkout('reload');
-  herdrEnv(t, { PATH: `${fakeBin}:${process.env.PATH}` });
+  let releaseWaiting: (() => void) | undefined;
+  const { metadata } = await focusServer(t, ({ params }, reply) => {
+    if (!releaseWaiting && params.tokens?.team_state === 'waiting') releaseWaiting = reply;
+    else reply();
+  });
   const key = 'reload-owner';
   const make = () => {
     const runtime = session(cwd, key);
@@ -1240,18 +1244,27 @@ test('reload carries live members; shutdown clears the published phase and resum
   first.setIdle(true);
   await first.emit('agent_settled');
   assert.deepEqual(first.state(), { phase: 'waiting', count: 1 });
-  await first.emit('session_shutdown', { reason: 'reload' });
+  await until(() => !!releaseWaiting);
+  const shutdown = first.emit('session_shutdown', { reason: 'reload' });
+  await setTimeout(20);
+  assert.equal(metadata.at(-1)?.params.tokens?.team_state, 'waiting');
+  releaseWaiting!();
+  await shutdown;
   assert.equal(first.state(), undefined);
+  assert.deepEqual(metadata.at(-1)?.params.tokens, { team_now: null, team_state: null });
 
   const reloaded = make();
   await reloaded.emit('session_start', { reason: 'reload' });
   assert.deepEqual(reloaded.state(), { phase: 'waiting', count: 1 });
+  await until(() => metadata.at(-1)?.params.tokens?.team_state === 'waiting');
+  assert.deepEqual(metadata.slice(-3).map(call => call.params.tokens?.team_state), ['waiting', null, 'waiting']);
   await setImmediate();
   member(reloaded.team());
   await reloaded.emit('agent_settled');
   assert.deepEqual(reloaded.state(), { phase: 'done' });
   await reloaded.tools.get('team_ask')!.execute('ask', { question: 'Resume this question?' });
   await reloaded.emit('session_shutdown', { reason: 'quit' });
+  assert.deepEqual(metadata.at(-1)?.params.tokens, { team_now: null, team_state: null });
   assert.deepEqual(reloaded.blocked, [{ active: true, label: 'Resume this question?' }, { active: false }]);
   assert.equal(reloaded.state(), undefined);
 
@@ -1336,18 +1349,26 @@ test('the widget shows the shared main state label and clears when main mode is 
   assert.equal(line(), undefined);
 });
 
-async function focusServer(t: TestContext) {
+type MetadataCall = { method: string; params: { pane_id?: string; source?: string; tokens?: Record<string, string | null> } };
+async function focusServer(t: TestContext, replyMetadata = (_call: MetadataCall, reply: () => void, _socket: Socket) => reply()) {
   const panes = new Map<string, { shell?: number; foreground?: number }>();
   const calls: [string, string?][] = [];
+  const metadata: MetadataCall[] = [];
   const server = createServer(socket => {
     let buffer = '';
     socket.setEncoding('utf8');
     socket.on('data', chunk => {
       buffer += chunk;
       if (!buffer.includes('\n')) return;
-      const { id, method, params } = JSON.parse(buffer) as { id: string; method: string; params: { pane_id?: string } };
+      const { id, method, params } = JSON.parse(buffer) as MetadataCall & { id: string };
       const pane = params.pane_id;
       calls.push([method, pane]);
+      if (method.endsWith('.report_metadata')) {
+        const call = { method, params };
+        metadata.push(call);
+        replyMetadata(call, () => socket.end(`${JSON.stringify({ id, result: {} })}\n`), socket);
+        return;
+      }
       let result;
       if (method === 'pane.list') result = { panes: [...panes.keys()].map(pane_id => ({ pane_id })) };
       if (method === 'pane.process_info' && pane && panes.has(pane)) {
@@ -1362,9 +1383,114 @@ async function focusServer(t: TestContext) {
   const path = join(temp, `${Math.random().toString(36).slice(2)}.sock`);
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(path, resolve); });
   t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
-  herdrEnv(t, { HERDR_SOCKET_PATH: path });
-  return { panes, calls, focused: () => calls.filter(([method]) => method === 'pane.focus').map(([, pane]) => pane) };
+  herdrEnv(t, { HERDR_SOCKET_PATH: path, PATH: `${fakeBin}:${process.env.PATH}` });
+  return { panes, calls, metadata, focused: () => calls.filter(([method]) => method === 'pane.focus').map(([, pane]) => pane) };
 }
+
+test('main mode reports Herdr phases without the refresh timer, including starting runs and results on the way', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let releaseWorking: (() => void) | undefined;
+  const { metadata } = await focusServer(t, ({ params }, reply) => {
+    if (!releaseWorking && params.tokens?.team_state === 'working') releaseWorking = reply;
+    else reply();
+  });
+  const cwd = checkout('herdr-main-state'), key = 'herdr-main-state-owner';
+  const s = session(cwd, key);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  const reported = async (state: MainState['phase'] | null, now: string | null) => {
+    await until(() => metadata.at(-1)?.params.tokens?.team_state === state && metadata.at(-1)?.params.tokens?.team_now === now);
+    assert.deepEqual(metadata.at(-1), { method: 'pane.report_metadata', params: { pane_id: 'test-pane', source: 'pi-team',
+      tokens: { team_now: now, team_state: state } } });
+  };
+  await s.emit('session_start', { reason: 'startup' });
+  await reported('done', '✓ done');
+  const team = s.team(), runId = 'r-aaaaaaaa-00000a', at = Date.now();
+  const dir = join(teamDir(team.id), 'runs', runId);
+  writeJson(join(dir, 'spec.json'), { v: 1, runId, team: team.id, role: 'task', label: 'test', cwd, ownerSession: key, createdAt: at });
+  writeJson(join(dir, 'status.json'), { v: 1, state: 'starting', at });
+  member(team, 'working');
+  s.setIdle(false);
+  await s.emit('agent_start');
+  await reported('working', '✓ done');
+  s.setIdle(true);
+  await s.emit('agent_settled');
+  assert.deepEqual(s.main.state(), { phase: 'waiting', count: 2 });
+  releaseWorking!();
+  await reported('waiting', '✓ done');
+  t.mock.timers.tick(2000);
+  await reported('waiting', '⏳ waiting on 2');
+
+  member(team);
+  writeJson(join(dir, 'delivery.json'), { v: 1, state: 'queued', sessionId: key, at });
+  writeJson(join(dir, 'status.json'), { v: 1, state: 'done', at, endedAt: at });
+  await s.emit('agent_settled');
+  assert.deepEqual(s.main.state(), { phase: 'waiting', count: 1 });
+  t.mock.timers.tick(2000);
+  await reported('waiting', '⏳ waiting on 1');
+  writeJson(join(dir, 'delivery.json'), { v: 1, state: 'delivered', sessionId: key, at });
+  await s.emit('agent_settled');
+  await reported('done', '⏳ waiting on 1');
+  await s.emit('agent_settled');
+  await s.tools.get('team_ask')!.execute('ask', { question: 'Proceed?' });
+  await reported('needs-you', '⏳ waiting on 1');
+  await s.main.command('off', s.ctx);
+  await reported(null, '⏳ waiting on 1');
+  t.mock.timers.tick(2000);
+  await reported(null, null);
+  assert.deepEqual(metadata.map(({ params }) => params.tokens?.team_state),
+    ['done', 'working', 'waiting', 'waiting', 'waiting', 'done', 'needs-you', null, null]);
+});
+
+test('a timed-out Herdr state report is retried on the next refresh only', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let timedOut = false;
+  const { metadata } = await focusServer(t, (_call, reply, socket) => {
+    if (metadata.length === 1) socket.once('close', () => { timedOut = true; });
+    else reply();
+  });
+  const s = session(checkout('herdr-report-timeout'), 'herdr-report-timeout-owner');
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  await until(() => metadata.length === 1);
+  // Queue a rerun while the write is in flight, but leave the desired payload unchanged.
+  await s.emit('agent_start');
+  await s.emit('agent_settled');
+  await waitFor(() => timedOut);
+  await setTimeout(20);
+  assert.equal(metadata.length, 1);
+  t.mock.timers.tick(2000);
+  await until(() => metadata.length === 2);
+  assert.deepEqual(metadata.map(call => call.params.tokens?.team_state), ['done', 'done']);
+});
+
+test('main mode stops waiting for an undelivered result when the member runtime fails to load', async t => {
+  const cwd = checkout('main-runtime-failure'), key = 'main-runtime-failure-owner';
+  const teamId = mainTeamId(key), runId = 'r-aaaaaaaa-00000b', at = Date.now();
+  const dir = join(teamDir(teamId), 'runs', runId);
+  writeJson(join(dir, 'spec.json'), { v: 1, runId, team: teamId, role: 'task', label: 'test', cwd, ownerSession: key, createdAt: at });
+  writeJson(join(dir, 'status.json'), { v: 1, state: 'done', at, endedAt: at });
+  const s = session(cwd, key);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  Object.assign(s.ctx, { hasUI: true });
+  const registerTool = s.api.registerTool.bind(s.api);
+  s.api.registerTool = tool => {
+    if (tool.name === 'member_run') throw new Error('test runtime load failure');
+    registerTool(tool);
+  };
+  await s.emit('session_start', { reason: 'startup' });
+  await until(() => s.notices.some(([message]) => message.includes('cannot load the member runtime: test runtime load failure')));
+  assert.deepEqual(s.main.state(), { phase: 'done' });
+  assert.equal(existsSync(join(dir, 'delivery.json')), false);
+});
+
+test('a Herdr pane without a main team clears team_state', async t => {
+  const { metadata } = await focusServer(t);
+  const s = session(checkout('herdr-no-main'), 'herdr-no-main-owner', true, undefined, null);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  await until(() => metadata.length === 1);
+  assert.deepEqual(metadata[0].params.tokens, { team_state: null });
+});
 
 function overlay(cwd: string, session = 'viewer') {
   type Component = { render(width: number): string[]; handleInput?(key: string): void; handleMouse?(event: TuiMouseEvent): unknown };

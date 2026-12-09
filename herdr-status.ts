@@ -56,15 +56,27 @@ export function mainHerdrState(pi: ExtensionAPI, notify = (title: string, body: 
 }
 
 function request(socketPath: string, method: string, params: object) {
-  return new Promise<void>(resolve => {
+  return new Promise<boolean>(resolve => {
+    const id = `${SOURCE}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
     const socket = createConnection(socketPath);
-    const finish = () => { clearTimeout(timer); socket.destroy(); resolve(); };
-    const timer = setTimeout(finish, 1000);
+    let buffer = '';
+    const finish = (ok: boolean) => { clearTimeout(timer); socket.destroy(); resolve(ok); };
+    const fail = () => finish(false);
+    const timer = setTimeout(fail, 1000);
     timer.unref();
-    socket.on('error', finish);
-    socket.on('data', finish);
-    socket.on('end', finish);
-    socket.on('connect', () => socket.write(`${JSON.stringify({ id: `${SOURCE}:${Date.now()}:${Math.random().toString(36).slice(2)}`, method, params })}\n`));
+    socket.setEncoding('utf8');
+    socket.once('error', fail);
+    socket.once('close', fail);
+    socket.once('connect', () => socket.write(`${JSON.stringify({ id, method, params })}\n`));
+    socket.on('data', chunk => {
+      buffer += chunk;
+      const newline = buffer.indexOf('\n');
+      if (newline < 0) return;
+      try {
+        const reply = JSON.parse(buffer.slice(0, newline)) as { id?: string; error?: unknown };
+        finish(reply?.id === id && !reply.error && Object.hasOwn(reply, 'result'));
+      } catch { fail(); }
+    });
   });
 }
 
@@ -75,14 +87,19 @@ export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undef
   const fixedTeam = typeof team === 'function' ? undefined : team;
   let timer: NodeJS.Timeout | undefined;
   let last = '';
-  let busy = false;
+  let attempted = '';
+  let teamNow: string | null | undefined;
+  let inFlight: Promise<boolean> | undefined;
+  let rerun: 'all' | 'state' | undefined;
+  let closing = false;
   const publish = async (tokens: Record<string, string | null>) => {
-    await request(socketPath, 'pane.report_metadata', { pane_id: pane, source: SOURCE, tokens });
+    const ok = await request(socketPath, 'pane.report_metadata', { pane_id: pane, source: SOURCE, tokens });
     if (fixedTeam?.workspace) await request(socketPath, 'workspace.report_metadata', { workspace_id: fixedTeam.workspace, source: SOURCE, tokens });
+    return ok;
   };
-  const tick = async () => {
-    if (busy) return;
-    busy = true;
+  const tick = async (mode: 'all' | 'state' = 'all') => {
+    if (closing) return;
+    if (inFlight) { if (!fixedTeam && rerun !== 'all') rerun = mode; return; }
     try {
       const id = typeof team === 'function' ? team() : team.id;
       const current = () => { const record = id ? getTeam(id) : undefined; return record && status(record); };
@@ -92,22 +109,38 @@ export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undef
         if (!d) return;
         tokens = { team: teamToken(d.team), team_now: nowToken(d) };
       } else {
-        // Tests come from the registry, but the pane's phase is local even without write ownership.
-        let d: ReturnType<typeof status> | undefined;
-        try { d = current(); } catch { /* The local phase doesn't require registry data. */ }
-        tokens = { team_now: nowToken(d, true, localState?.()) };
+        const main = localState?.();
+        if (mode === 'all') {
+          // Keep the display on its own cadence. The local phase doesn't require registry data.
+          let d: ReturnType<typeof status> | undefined;
+          try { d = current(); } catch { /* The registry may be unavailable. */ }
+          const now = nowToken(d, true, main);
+          if (teamNow !== undefined || now !== null) teamNow = now;
+        }
+        tokens = { team_state: id ? main?.phase ?? null : null };
+        if (teamNow !== undefined) tokens.team_now = teamNow;
       }
-      if (!last && !tokens.team_now && !fixedTeam) return;
       const next = JSON.stringify(tokens);
-      if (next === last) return;
-      last = next;
-      await publish(tokens);
-    } catch { /* display only */ } finally { busy = false; }
+      // Retry unchanged payloads only on the periodic refresh, not on a queued state update.
+      if (next === last || (mode === 'state' && next === attempted)) return;
+      attempted = next;
+      last = fixedTeam ? next : '';
+      if (await (inFlight = publish(tokens))) last = next;
+    } catch { /* Herdr may be unavailable. */ } finally {
+      inFlight = undefined;
+      if (rerun) { const next = rerun; rerun = undefined; void tick(next); }
+    }
   };
   pi.on('session_start', () => { timer = setInterval(() => void tick(), REFRESH_MS); timer.unref(); void tick(); });
   pi.on('session_shutdown', async () => {
     clearInterval(timer);
     last = '';
-    await publish(fixedTeam ? { team: null, team_now: null } : { team_now: null }).catch(() => undefined);
+    if (!fixedTeam) {
+      // Drain the last write before clearing. Pi waits for this handler before starting the new instance.
+      closing = true;
+      await inFlight?.catch(() => undefined);
+    }
+    await publish(fixedTeam ? { team: null, team_now: null } : { team_now: null, team_state: null }).catch(() => undefined);
   });
+  return () => { if (timer) void tick('state'); };
 }
