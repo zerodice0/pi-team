@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
-import { candidates, levels, presetCatalog, readPresets, type Role } from './presets.ts';
+import { agyRoute, candidates, levels, presetCatalog, readPresets, type Role } from './presets.ts';
 import type { Team } from './registry.ts';
 import { effectiveModels, readOverrides, type Overrides, type RoleOverride } from './override-store.ts';
 export * from './override-store.ts';
@@ -13,7 +13,8 @@ export function teamRoutes(team: Team): TeamRoutes {
   // Main mode follows the current repository preset; worktree teams keep the preset they started with.
   if (Object.keys(overrides).length) {
     try {
-      for (const role of Object.keys(readPresets(main ? team.repo : team.worktree, main ? undefined : team.id)[team.preset] ?? {})) roles.add(role);
+      for (const [role, item] of Object.entries(readPresets(main ? team.repo : team.worktree, main ? undefined : team.id)[team.preset] ?? {}))
+        if (item.runtime !== 'acp:agy') roles.add(role);
     } catch { /* An unreadable preset hides the routes line, not the whole card. */ }
   }
   return { overrides, roles };
@@ -33,6 +34,7 @@ export function routeTable(roles: Record<string, Role>, registry: ExtensionConte
   const now = Date.now();
   const width = Math.max(...Object.keys(roles).map(r => r.length));
   return Object.entries(roles).map(([role, item]) => {
+    if (item.runtime === 'acp:agy') return `${role.padEnd(width)}  ${agyRoute(item)}`;
     const o = overrides[role];
     const chain = effectiveModels(item, o);
     const ready = candidates(chain, registry);

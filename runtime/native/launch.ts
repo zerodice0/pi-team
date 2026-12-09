@@ -1,14 +1,15 @@
-// Starting a member: one detached `pi --mode json` process per run. The brief is its stdin, its events
-// are discarded (the session file holds the conversation), and it exits by itself once its work settles. No host process, socket
-// or port is involved, and the launching session can exit or reload without affecting it.
+// Starting a member: one detached process per run, a native pi or the ACP host. Both keep their
+// conversation in the session file and can outlive a reload or exit of the launching session.
 import { spawn } from 'node:child_process';
 import { closeSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { agyCommand, agySessionFile, agySystemPrompt, agyWriteRoots } from '../acp/launch.ts';
+import type { AgyHost } from '../acp/hello.ts';
 import { clip, plainText } from '../../fence.ts';
 import { processIdentity, writeAtomic } from '../../registry.ts';
 import { maskSecrets } from '../../step.ts';
 import { maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
-import { createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
+import { agyHostFailure, createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
 
 /** Everything the child needs, prepared by the caller from the team's preset. */
 export interface MemberDefinition {
@@ -19,11 +20,13 @@ export interface MemberDefinition {
   skillDirs: string[];
   /** Extra skills left out of skillDirs because they are not installed. */
   skipped: string[];
+  acp?: Omit<NonNullable<RunSpec['acp']>, 'writeRoots'> & { skills: { name: string; path: string }[] };
 }
 export interface LaunchRequest {
   team: string; role: string; preset: string; task: string; label?: string; cwd: string;
   ownerSession: string; background: boolean; timeoutMs?: number;
   definition: MemberDefinition;
+  agyHost?: AgyHost;
   /** Extra environment for the child: team identity and the member cache retention. */
   env: Record<string, string>;
   projectTrusted: boolean;
@@ -84,6 +87,9 @@ export function childEnv(spec: RunSpec, request: LaunchRequest, base: NodeJS.Pro
 const labelOf = (text: string) => clip(plainText(maskSecrets(text.slice(0, 2000)).replace(/\s+/g, ' ').trim()), 80, '');
 /** Checks the caps, records the run and starts the child. Returns the run id once the process exists. */
 export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
+  const acp = request.definition.acp;
+  const host = request.agyHost;
+  if (acp && !host) throw new LaunchRefused('agy has no available bridge host.');
   const label = labelOf(request.label?.trim() || request.task);
   return withHostLock(() => {
     const max = maxMembersPerHost();
@@ -97,27 +103,41 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
       if (same >= request.roleMax) throw new LaunchRefused(`${request.role}: maximum ${request.roleMax} concurrent members.`);
     }
     const runId = newRunId(now);
+    const sessionFile = request.resume?.sessionFile ?? (acp ? agySessionFile(sessionsDir(request.team), runId) : undefined);
     const spec: RunSpec = {
       v: 1, runId, team: request.team, role: request.role, preset: request.preset, label,
       cwd: request.cwd, ownerSession: request.ownerSession, background: request.background, createdAt: now,
       ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
       ...(request.skills?.length ? { skills: request.skills } : {}),
-      ...(request.resume ? { resumedFrom: request.resume.from, sessionFile: request.resume.sessionFile } : {}),
+      ...(request.resume ? { resumedFrom: request.resume.from } : {}),
+      ...(sessionFile ? { sessionFile } : {}),
+      ...(acp ? { runtime: 'acp:agy' as const, acp: { model: acp.model, effort: acp.effort, exposeTools: acp.exposeTools, writeRoots: agyWriteRoots(request.cwd) } } : {}),
     };
     createRunDir(spec.team, runId);
     writeAtomic(runFile(spec.team, runId, 'spec.json'), JSON.stringify(spec) + '\n');
-    writeAtomic(runFile(spec.team, runId, 'system.md'), request.definition.systemPrompt);
+    const prompt = request.definition.systemPrompt;
+    writeAtomic(runFile(spec.team, runId, 'system.md'), acp ? agySystemPrompt(prompt, acp.skills) : prompt);
     writeFileSync(runFile(spec.team, runId, 'brief.md'), request.task, { mode: 0o600 });
-    writeStatus(spec.team, runId, { state: 'starting', at: now });
-    const [command, ...prefix] = piCommand();
-    const fds = [openSync(runFile(spec.team, runId, 'brief.md'), 'r'), openSync(runFile(spec.team, runId, 'stderr.log'), 'a', 0o600)];
+    writeStatus(spec.team, runId, { state: 'starting', at: now, ...(acp ? { sessionFile } : {}) });
+    const [command, ...args] = acp && host ? agyCommand(host, request.definition.extensions, sessionFile!, request.cwd) : [...piCommand(), ...childArgs(spec, request)];
+    const fds: number[] = [];
     try {
-      const child = spawn(command, [...prefix, ...childArgs(spec, request)], {
-        cwd: request.cwd, env: childEnv(spec, request), detached: true, stdio: [fds[0], 'ignore', fds[1]], windowsHide: true,
+      const stdin = acp ? 'ignore' : openSync(runFile(spec.team, runId, 'brief.md'), 'r');
+      if (typeof stdin === 'number') fds.push(stdin);
+      const stderr = openSync(runFile(spec.team, runId, 'stderr.log'), 'a', 0o600);
+      fds.push(stderr);
+      const child = spawn(command, args, {
+        cwd: request.cwd, env: childEnv(spec, request), detached: true, stdio: [stdin, 'ignore', stderr], windowsHide: true,
       });
       child.on('error', error => {
         const status = readStatus(spec.team, runId);
-        if (status?.state === 'starting') writeStatus(spec.team, runId, { state: 'failed', endedAt: Date.now(), error: `Could not start pi: ${error.message}` });
+        if (status?.state === 'starting') writeStatus(spec.team, runId, { state: 'failed', endedAt: Date.now(), error: `Could not start ${acp ? 'agy' : 'pi'}: ${error.message}` });
+      });
+      if (acp) child.once('exit', code => {
+        if (code !== 1) return;
+        const status = readStatus(spec.team, runId);
+        // A failed host may exit before the member receives an event that can record the end.
+        if (status && isLiveState(status.state)) writeStatus(spec.team, runId, agyHostFailure(spec.team, runId, status));
       });
       if (child.pid) {
         // The member writes `running` itself; record the pid only if it has not reported yet. The start

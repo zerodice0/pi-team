@@ -513,15 +513,18 @@ test('a tool with no output is shown in member_status but never sent to the lead
   await s.emit('session_shutdown');
 });
 
-test('a process that dies without a final record is lost and still delivered', async () => {
+test('a native pi process that dies without a final record is lost even with stderr', async () => {
   const id = team();
   const s = await lead(id);
   const runId = 'r-abcdefgh-000001';
   mkdirSync(join(teamDir(id), 'runs', runId, 'control'), { recursive: true });
   writeJson(runFile(id, runId, 'spec.json'), { v: 1, runId, team: id, role: 'coder', preset: 'example', label: 'gone', cwd: '/', ownerSession: 'x', background: true, createdAt: 0 });
   writeJson(runFile(id, runId, 'status.json'), { v: 1, state: 'running', pid: 2 ** 22 + 12345, at: 0 });
+  writeFileSync(runFile(id, runId, 'stderr.log'), 'pi exited with an error\n');
   s.delivery.kick();
-  assert.equal(readStatus(id, runId)?.state, 'lost');
+  const status = readStatus(id, runId);
+  assert.equal(status?.state, 'lost');
+  assert.equal(status.error, 'The member process ended without a final record.');
   assert.match(s.sent.at(-1)!.message.content, /Member coder lost: gone/);
   await s.emit('session_shutdown');
 });

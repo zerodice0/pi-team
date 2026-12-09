@@ -14,7 +14,13 @@ import { gatedTool, skillSkipTool } from './skill-gate.ts';
 import { exists, locked, log, namePattern, names, readJson, readText, remove, root, teamDir, writeJson } from './registry.ts';
 
 // Core skills are inlined; skills are always listed; optionalSkills are listed only when model-invocable.
-export interface Role { models: string[]; description?: string; skills?: string[]; optionalSkills?: string[]; core?: string[]; mcp?: string[]; tools?: string[]; extensions?: string[]; readOnly?: boolean; max?: number; prompt?: string }
+export interface Role {
+  models: string[]; description?: string; skills?: string[]; optionalSkills?: string[]; core?: string[];
+  mcp?: string[]; tools?: string[]; extensions?: string[]; readOnly?: boolean; max?: number; prompt?: string;
+  runtime?: 'acp:agy'; agyModel?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh';
+}
+export const agyRoute = (item: Role) => `acp:agy${item.agyModel ? `/${item.agyModel}` : ''}${item.effort ? `:${item.effort}` : ''}`;
+export const agyRouteError = (role: string) => `${role} uses acp:agy; its model and effort come from the preset, not pi routing.`;
 // MCP servers a role can ask for by name. Each one is an extension that only that role's members load,
 // so the main session and the lead never start it; the extension registers the server's tools.
 const mcpServers: Record<string, { extension: string; tools: string[]; prompt: string }> = {
@@ -52,8 +58,32 @@ function validate(value: Presets | undefined, relativeTo: string): Presets {
     if (!namePattern.test(preset) || !roles?.orchestrator || Object.getPrototypeOf(roles) !== Object.prototype) throw new Error(`Invalid preset: ${preset}`);
     const clean: Record<string, Role> = {};
     for (const [role, details] of Object.entries(roles)) {
-      if (!namePattern.test(role) || !Array.isArray(details?.models) || !details.models.length || details.models.some(m => typeof m !== 'string' || !candidate(m)) ||
-          (details.max !== undefined && (!Number.isSafeInteger(details.max) || details.max < 1)) ||
+      if (!namePattern.test(role) || !plain(details)) throw new Error(`Invalid role: ${preset}.${role}`);
+      const at = `${preset}.${role}`;
+      const agy = details.runtime === 'acp:agy';
+      if (details.runtime !== undefined && !agy) throw new Error(`Invalid role ${at}: unknown runtime ${details.runtime}.`);
+      if (agy) {
+        if (role === 'orchestrator' || details.readOnly === true || details.mcp !== undefined) {
+          throw new Error(`Invalid role ${at}: acp:agy requires a writable member role without mcp.`);
+        }
+        if (details.models !== undefined && (!Array.isArray(details.models) || details.models.length !== 0)) {
+          throw new Error(`Invalid role ${at}: use agyModel instead of pi model candidates for acp:agy.`);
+        }
+        if (details.agyModel !== undefined && (typeof details.agyModel !== 'string' || !/^[\w][\w.-]*$/.test(details.agyModel))) {
+          throw new Error(`Invalid role ${at}: agyModel must be an agy model ID.`);
+        }
+        if (details.effort !== undefined && !['low', 'medium', 'high', 'xhigh'].includes(details.effort)) {
+          throw new Error(`Invalid role ${at}: agy effort must be low, medium, high or xhigh.`);
+        }
+        const suffix = details.agyModel?.match(/-(low|medium|high|xhigh)$/)?.[1];
+        if (suffix && details.effort && suffix !== details.effort) {
+          throw new Error(`Invalid role ${at}: agyModel effort suffix ${suffix} conflicts with effort ${details.effort}.`);
+        }
+      } else if (details.agyModel !== undefined || details.effort !== undefined || !Array.isArray(details.models) || !details.models.length ||
+                 details.models.some(m => typeof m !== 'string' || !candidate(m))) {
+        throw new Error(`Invalid role: ${at}`);
+      }
+      if ((details.max !== undefined && (!Number.isSafeInteger(details.max) || details.max < 1)) ||
           (details.readOnly !== undefined && typeof details.readOnly !== 'boolean') ||
           (details.prompt !== undefined && typeof details.prompt !== 'string') ||
           (details.description !== undefined && (typeof details.description !== 'string' || !details.description.trim() || /[\r\n]/.test(details.description))) ||
@@ -65,7 +95,7 @@ function validate(value: Presets | undefined, relativeTo: string): Presets {
           (details.extensions !== undefined && (!Array.isArray(details.extensions) || details.extensions.some(p => typeof p !== 'string' || !p || /[\r\n,]/.test(p))))) {
         throw new Error(`Invalid role: ${preset}.${role}`);
       }
-      clean[role] = { ...details, extensions: details.extensions?.map(p => isAbsolute(p) ? p : resolve(relativeTo, p)) };
+      clean[role] = { ...details, models: details.models ?? [], extensions: details.extensions?.map(p => isAbsolute(p) ? p : resolve(relativeTo, p)) };
     }
     result[preset] = clean;
   }
@@ -102,7 +132,7 @@ function readLayer(path: string, relativeTo: string, source?: 'host' | 'reposito
     const clean = { ...role };
     if (source === 'repository') {
       const skipped: string[] = [];
-      for (const key of ['extensions', 'mcp'] as const) if (Object.hasOwn(clean, key)) { delete clean[key]; skipped.push(key); }
+      for (const key of ['extensions', 'mcp', 'runtime', 'agyModel', 'effort'] as const) if (Object.hasOwn(clean, key)) { delete clean[key]; skipped.push(key); }
       // An explicit false reads as "absent" for a role the repository adds, and lifts readOnly for one it patches.
       if (clean.readOnly === false) { delete clean.readOnly; skipped.push('readOnly=false'); }
       if (Array.isArray(clean.tools) && clean.tools.some(t => widenedTools.has(t))) {
@@ -318,7 +348,7 @@ function memberTools(role: string, item: Role) {
 }
 const readOnlyTools = new Set(['read', 'grep', 'find', 'ls', ...mailTools, ...reviewToolNames]);
 export const reportFilesRequired = (role: string, item?: Role) =>
-  !item || !!item.extensions?.length || memberTools(role, item).base.some(tool =>
+  !item || item.runtime === 'acp:agy' || !!item.extensions?.length || memberTools(role, item).base.some(tool =>
     !readOnlyTools.has(tool) && !(item.readOnly && (tool === 'write' || tool === 'bash')));
 
 // Deliver project rules through context inheritance, core skills in the prompt, and the task as a brief.
@@ -333,12 +363,13 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
   const mcp = item.mcp ?? [];
   const filesRequired = reportFilesRequired(role, item);
   // A tool can save artifacts without being able to write a text report (for example image generation).
-  const canWriteReport = base.some(tool => tool === 'write' || tool === 'edit' || tool === 'bash');
+  const agy = item.runtime === 'acp:agy';
+  const canWriteReport = agy || base.some(tool => tool === 'write' || tool === 'edit' || tool === 'bash');
   const sandboxed = role === 'reviewer' && base.includes('bash');
   // Roles that only read and search are never held back by the skill choice, so they do not need its tool.
   const tools = base.some(gatedTool) ? [...base, skillSkipTool] : base;
-  const gated = tools.includes(skillSkipTool);
-  const memberExtensions = [...new Set([...(main ? [modelsEntry] : []), ...(item.extensions ?? []), ...mcp.map(name => mcpServers[name].extension),
+  const gated = !agy && tools.includes(skillSkipTool);
+  const memberExtensions = [...new Set([...(main && !agy ? [modelsEntry] : []), ...(item.extensions ?? []), ...mcp.map(name => mcpServers[name].extension),
     ...(role === 'image' ? [imageEntry] : []), ...(sandboxed ? [reviewerBashEntry] : [])])];
   const lead = main ? 'the main session' : 'the lead';
   const systemPrompt = [
@@ -376,7 +407,10 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     item.prompt?.trim().replaceAll('team worktree', main ? 'repository' : 'team worktree'),
     repo?.names.length ? `The repository ships its own skills (${repo.names.join(', ')}). When a task matches one, read it before starting; where it and a general skill both fit, follow the repository's.` : '',
   ].filter(Boolean).join('\n\n');
-  return { model: `team/${preset}.${role}`, tools, excludeTools, skills, memberExtensions, systemPrompt };
+  return {
+    model: agy ? agyRoute(item) : `team/${preset}.${role}`, tools, excludeTools, skills, memberExtensions, systemPrompt,
+    ...(agy ? { acp: { model: item.agyModel, effort: item.effort, exposeTools: [...new Set([...mailTools, ...(item.tools ?? [])])] } } : {}),
+  };
 }
 // pi-team once generated agent files for pi-subagents here; remove the ones it wrote, keeping any
 // file a user added to the folder.
@@ -428,7 +462,7 @@ interface RouteState { override?: string }
 const overrideKey = (o?: { model?: string; level?: string; models?: string[] }) => o?.model || o?.level || o?.models?.length ? `${o.model ?? ''}|${o.level ?? ''}|${o.models?.join(',') ?? ''}` : '';
 export function registerModels(pi: ExtensionAPI, presets: Presets, onRoute?: (model: string, fallback: boolean, level: ThinkingLevel) => void, options: { skipOrchestrator?: boolean } = {}) {
   for (const [preset, roles] of Object.entries(presets)) for (const [role, item] of Object.entries(roles)) {
-    if (role === 'image' && imageDisabled()) continue;
+    if (item.runtime === 'acp:agy' || (role === 'image' && imageDisabled())) continue;
     // Main sessions and leads run on physical models; listing team/<preset>.orchestrator there only
     // invites picking it as the session model, which ignores the thinking level and loses cache warming.
     if (options.skipOrchestrator && role === 'orchestrator') continue;
@@ -467,7 +501,7 @@ export function presetView(presets: Presets, ctx: ExtensionContext, select?: str
   const cd = cooldowns();
   const problems = Object.entries(info.problems ?? {}).filter(([p]) => !select || select === p).map(([p, why]) => `${p}: INVALID - ${why}`);
   return [...problems, ...Object.entries(presets).filter(([p]) => !select || select === p).flatMap(([p, roles]) => [`${p}${info.descriptions?.[p] ? ` - ${info.descriptions[p]}` : ''}`,
-    ...(info.warnings?.[p] ?? []).map(warning => `  ${warning}`), ...Object.entries(roles).map(([role, item]) => `  ${role}: ${item.models.map(s => {
+    ...(info.warnings?.[p] ?? []).map(warning => `  ${warning}`), ...Object.entries(roles).map(([role, item]) => `  ${role}: ${item.runtime === 'acp:agy' ? agyRoute(item) : item.models.map(s => {
       const c = candidate(s);
       const model = ctx.modelRegistry.find(c.provider, c.id);
       const cooldown = cd[c.key];
@@ -477,7 +511,7 @@ export function presetView(presets: Presets, ctx: ExtensionContext, select?: str
 // Roles whose first choice cannot run on this host, e.g. Codex candidates where only Claude is signed in.
 export function authGaps(roles: Record<string, Role>, registry: ExtensionContext['modelRegistry']) {
   return Object.entries(roles).flatMap(([role, item]) => {
-    if (role === 'image' && imageDisabled()) return [];
+    if (item.runtime === 'acp:agy' || (role === 'image' && imageDisabled())) return [];
     const ready = candidates(item.models, registry);
     return ready[0]?.index === 0 ? [] : [`${role} (${ready.length ? `falls back to ${ready[0].key}` : 'no signed-in candidate'})`];
   });

@@ -44,7 +44,7 @@ export function portableQuote(s: string) {
 }
 // Spell out the member agents: without the list, leads guess names such as pi-team.<preset>-member.
 export function roleList(presets: Presets, preset: string) {
-  return Object.entries(presets[preset]).filter(([role]) => role !== 'orchestrator' && !(role === 'image' && imageDisabled()))
+  return Object.entries(presets[preset]).filter(([role, item]) => item.runtime !== 'acp:agy' && role !== 'orchestrator' && !(role === 'image' && imageDisabled()))
     .map(([role, item]) => `${role}${[item.readOnly && 'read-only', item.max && `up to ${item.max} at once`].filter(Boolean).map(s => ` (${s})`).join('')}${item.description ? `: ${item.description}` : ''}`);
 }
 

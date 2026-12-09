@@ -2,23 +2,45 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { lstatSync, realpathSync } from 'node:fs';
-import { registerMailbox } from './mailbox.ts';
+import { registerMailbox, type MemberMailDelivery } from './mailbox.ts';
 import { participant } from './participant.ts';
 import { imageDisabled, readPresets, registerModels, reportFilesRequired, reviewerBashEntry, type Presets } from './presets.ts';
-import { getTeam, root, writeJson, type Team } from './registry.ts';
+import { getTeam, readJson, root, writeJson, type Team } from './registry.ts';
 import { board, widget } from './board.ts';
 import { trackRun } from './stats.ts';
 import { memberCompaction } from './compact.ts';
 import { skillGate } from './skill-gate.ts';
 import { setupHostOnly } from './main-setup.ts';
-import { loadNativeRuntime, RUN_DIR_ENV } from './runtime/index.ts';
+import { loadAcpMemberRuntime, loadNativeRuntime, RUN_DIR_ENV } from './runtime/index.ts';
+
+type MemberSpec = { runtime?: string; preset: string; role: string };
+type Model = { provider: string; id: string };
+const modelRole = (model?: Model) => model?.provider === 'team' ? model.id.split('.') : [];
 
 export default async function child(pi: ExtensionAPI) {
   const id = process.env.PI_TEAM_ID;
   const team = id && getTeam(id);
-  if (!team || team.kind === 'main') throw new Error('The pi-team member extension has no registered worktree team.');
-  teamMember(pi, team, readPresets(team.worktree, team.id));
-  await nativeRun(pi);
+  const dir = process.env[RUN_DIR_ENV];
+  const spec = dir ? readJson<MemberSpec>(join(dir, 'spec.json')) : undefined;
+  if (!team || (team.kind === 'main' && spec?.runtime !== 'acp:agy')) throw new Error('The pi-team member extension has no registered worktree team.');
+  const presets = readPresets(team.worktree, team.id);
+  if (dir && spec?.runtime === 'acp:agy') {
+    const { memberRun } = await loadAcpMemberRuntime();
+    let deliver: MemberMailDelivery | undefined;
+    // Install the participant and mailbox hooks before starting the bridge, whose first reply can be synchronous.
+    const state = teamMember(pi, team, presets, { spec, deliver: (text, id) => deliver?.(text, id) ?? false });
+    const run = memberRun(pi, dir, {
+      beforeStart(spec) {
+        // Pi logs a failed session_start hook and continues calling the other hooks.
+        if (state.owner()?.team !== spec.team) throw new Error('The ACP member could not register with its run team.');
+      },
+      onState: next => state.update(next),
+    });
+    deliver = run.deliverMail;
+  } else {
+    teamMember(pi, team, presets);
+    await nativeRun(pi);
+  }
 }
 // A member reports to the run folder it was started for.
 export async function nativeRun(pi: ExtensionAPI) {
@@ -52,10 +74,10 @@ function reportPath(path: unknown, cwd: string) {
 }
 
 // Both worktree and main-mode members must enforce the same policy, even without a team record.
-export function memberToolGuard(pi: ExtensionAPI, presets: Presets) {
+export function memberToolGuard(pi: ExtensionAPI, presets: Presets, roleFor = modelRole) {
   pi.on('tool_call', (e, ctx) => {
     if (e.toolName !== 'bash' && e.toolName !== 'write' && e.toolName !== 'edit') return;
-    const [preset, role] = ctx.model?.provider === 'team' ? ctx.model.id.split('.') : [];
+    const [preset, role] = roleFor(ctx.model);
     const roles = preset && Object.hasOwn(presets, preset) ? presets[preset] : undefined;
     const item = roles && role && Object.hasOwn(roles, role) ? roles[role] : undefined;
     if (!item) return { block: true, reason: 'Could not verify the member tool permissions.' };
@@ -70,29 +92,38 @@ export function memberToolGuard(pi: ExtensionAPI, presets: Presets) {
   });
 }
 
-export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
+export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets, acp?: { spec: MemberSpec; deliver: MemberMailDelivery }) {
   const main = team.kind === 'main';
+  const roleFor = acp ? () => [acp.spec.preset, acp.spec.role] : modelRole;
   let role: string | undefined;
   pi.on('session_start', (_e, ctx) => {
     const model = ctx.model;
-    const [preset, selected, ...extra] = model?.provider === 'team' ? model.id.split('.') : [];
-    if (!preset || !selected || extra.length || selected === 'orchestrator' || (!main && preset !== team.preset) ||
-        !Object.hasOwn(presets, preset) || !Object.hasOwn(presets[preset], selected)) throw new Error(`Child must run a role virtual model (got ${model?.provider}/${model?.id}).`);
-    // A launch may still use the old model after the main session switches presets.
-    if (main) team.preset = preset;
+    const [preset, selected, ...extra] = roleFor(model);
+    const item = preset && selected && Object.hasOwn(presets, preset) && Object.hasOwn(presets[preset], selected)
+      ? presets[preset][selected] : undefined;
+    if (acp) {
+      if (item?.runtime !== 'acp:agy' || item.readOnly || selected === 'orchestrator') throw new Error(`Invalid ACP member role in the run spec: ${preset}.${selected}.`);
+    } else {
+      if (!item || extra.length || selected === 'orchestrator' || (!main && preset !== team.preset))
+        throw new Error(`Child must run a role virtual model (got ${model?.provider}/${model?.id}).`);
+      // A launch may still use the old model after the main session switches presets.
+      if (main) team.preset = preset;
+    }
+    if ((!main || acp) && realpathSync(ctx.cwd) !== realpathSync(team.worktree)) throw new Error('A team member must run from its team worktree.');
+    if (selected === 'image' && imageDisabled()) throw new Error(`Image role disabled: ${imageDisabled()}`);
     role = selected;
-    if (!main && realpathSync(ctx.cwd) !== realpathSync(team.worktree)) throw new Error('A team member must run from its team worktree.');
-    if (role === 'image' && imageDisabled()) throw new Error(`Image role disabled: ${imageDisabled()}`);
   });
   const refresh = widget(pi, { test: () => state.progress() });
-  const state = participant(pi, team, () => role, false, key => presets[team.preset][key].max, refresh);
-  trackRun(pi, team, state.row, role => reportFilesRequired(role, presets[team.preset]?.[role]),
-    { checkpoints: true, role: role => presets[team.preset]?.[role] });
-  registerModels(pi, presets, state.routed, { skipOrchestrator: main });
-  registerMailbox(pi, state.owner, state.update);
-  memberCompaction(pi);
-  memberToolGuard(pi, presets);
-  skillGate(pi);
+  const state = participant(pi, team, () => role, false, key => presets[acp?.spec.preset ?? team.preset][key].max, refresh);
+  if (!acp) {
+    trackRun(pi, team, state.row, role => reportFilesRequired(role, presets[team.preset]?.[role]),
+      { checkpoints: true, role: role => presets[team.preset]?.[role] });
+    registerModels(pi, presets, state.routed, { skipOrchestrator: main });
+  }
+  registerMailbox(pi, state.owner, state.update, acp?.deliver);
+  if (!acp) memberCompaction(pi);
+  memberToolGuard(pi, presets, roleFor);
+  if (!acp) skillGate(pi);
   pi.registerCommand('team', { description: 'Open the team board', async handler(args, ctx) {
     if (args.trim() === 'board') await board(ctx, team.id, state.owner());
     else if (args.trim() === 'setup') ctx.ui.notify(setupHostOnly, 'info');
@@ -115,4 +146,5 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
       writeJson(join(root, 'image-disabled.json'), { reason: reason.slice(0, 4096), at: Date.now() });
     }
   });
+  return state;
 }

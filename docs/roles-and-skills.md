@@ -61,6 +61,12 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 
 납품 전에 모호한 홍보 문구가 있는지 살피는 대상은 새로 쓴 제목과 설명뿐입니다. 이 점검으로 전사문, 인용, 대사, 자막, 타이밍을 바꾸지는 않습니다.
 
+## agy (Antigravity CLI)
+
+`agy`는 구현과 수정을 맡는 쓰기 가능 역할입니다. 읽기 전용 조사나 검토에는 쓰지 않습니다. 모든 기본 preset에 들어 있지만, 팀장과 메인 모드에서 `pi-acp-bridge`가 이 호스트의 `agy` 실행을 지원한다고 응답해야 `member_run`으로 시작할 수 있습니다. 브리지가 없거나 사용할 수 없는 환경이면 일반 pi 역할은 그대로 쓸 수 있고, `agy`를 맡기려 하면 이유를 알려 줍니다. 브리지를 설치하거나 설정을 바꾼 뒤에는 `/reload`로 다시 확인합니다.
+
+`agy`는 `team/<preset>.agy` 모델로 등록되지 않습니다. `/team routes`에서는 `acp:agy`로 구분하며, pi 모델 전환이나 fallback 대상에 넣지 않습니다. 기본 preset은 모델과 effort를 지정하지 않습니다. 호스트 preset에서만 [agy 모델과 effort](configuration.md#역할-설정)를 지정할 수 있습니다. 상태에는 비용 대신 입출력 토큰 합계와, 브리지가 알려 준 경우 최근 잔여 할당량을 표시합니다.
+
 ## `modeler`의 3D 작업 절차
 
 `modeler`는 구성원마다 전용 헤드리스 Blender를 사용합니다. `blender-core`에서 작업에 맞는 스킬과 스크립트를 찾고, 메시를 작업한 뒤에는 `blender-asset-qa`로 검사합니다. 납품 전에는 `model-delivery-checks`에 따라 내보낸 컬렉션의 삼각형 수와 누락된 이미지 파일을 확인합니다. GLB를 다시 불러 크기와 삼각형 수를 비교하고 필수 확장도 보고합니다.

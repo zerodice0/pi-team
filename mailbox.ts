@@ -252,7 +252,10 @@ function deadlock(owner: Address) {
     return true;
   });
 }
-export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | undefined, available?: () => void, mainLead?: () => Participant | undefined) {
+// A headless member's bridge acknowledges the steer before the mailbox records delivery.
+export type MemberMailDelivery = (text: string, mailId: string) => boolean;
+export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | undefined, available?: () => void, mainLead?: () => Participant | undefined,
+  deliverMemberMail?: MemberMailDelivery) {
   let drain: (() => void) | undefined;
   let paused = false;
   let reconcile: ((aborted: boolean) => void) | undefined;
@@ -315,7 +318,7 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
         if (!ownsListener()) return;
         // Check entries, not the queue or a message event emitted before Pi persists it. Looking
         // across the session tree also prevents redelivery after navigating off an entered branch.
-        const entered = new Set(ctx.sessionManager.getEntries().flatMap(e => e.type === 'custom_message' && e.customType === 'pi-team-mail'
+        const entered = deliverMemberMail ? new Set<string>() : new Set(ctx.sessionManager.getEntries().flatMap(e => e.type === 'custom_message' && e.customType === 'pi-team-mail'
           ? [(e.details as { id?: string } | undefined)?.id] : []));
         adoptUnrecorded(a);
         const { states, delivered } = history(a.team);
@@ -336,6 +339,16 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
             continue;
           }
           if (state === 'closed') { seen.add(filename); continue; }
+          if (deliverMemberMail) {
+            // Progress mail can wake team_wait but cannot start a provider prompt. Leave it in the inbox.
+            if (!m.passive) {
+              if (!deliverMemberMail(renderMessage(m), m.id)) continue;
+              transition(m, 'delivered');
+              seen.add(filename);
+            }
+            if (!announced.has(m.id)) { announced.add(m.id); available?.(); }
+            continue;
+          }
           // An idle member has finished its run and may exit at any moment. Mail entered now would count
           // as delivered but never be read, so keep it in the inbox: the next run, or the exit record
           // ('undelivered'), accounts for it. Mail that comes while the member works is entered as before.
@@ -395,13 +408,15 @@ export function mailboxReceiver(pi: ExtensionAPI, getOwner: () => Address | unde
       }
     };
   };
-  pi.on('turn_end', () => { drain?.(); });
-  pi.on('agent_settled', e => { reconcile?.(e.aborted); });
-  pi.on('agent_before_settle', event => {
-    let entries: CustomMessageEntryDraft[] | undefined;
-    try { entries = beforeSettle?.(); } catch (e) { console.error(e); }
-    return entries?.length ? { entries: [...event.entries, ...entries], continue: true } : undefined;
-  });
+  if (!deliverMemberMail) {
+    pi.on('turn_end', () => { drain?.(); });
+    pi.on('agent_settled', e => { reconcile?.(e.aborted); });
+    pi.on('agent_before_settle', event => {
+      let entries: CustomMessageEntryDraft[] | undefined;
+      try { entries = beforeSettle?.(); } catch (e) { console.error(e); }
+      return entries?.length ? { entries: [...event.entries, ...entries], continue: true } : undefined;
+    });
+  }
   pi.on('session_shutdown', stop);
   const handoff = (action: 'check' | 'freeze' | 'release') => {
     const a = getOwner();
@@ -446,6 +461,7 @@ function requireOwner(getOwner: () => Address | undefined) {
 }
 export function registerPeerTool(pi: ExtensionAPI, getOwner: () => Address | undefined) {
   pi.registerTool({ name: 'team_peers', label: 'Team peers', description: 'List team addresses, assigned tasks and current steps with elapsed seconds. Leads may also see other lead addresses.', parameters: Type.Object({}),
+    annotations: { readOnlyHint: true, openWorldHint: false },
     async execute(_id, _p, _signal, _update, ctx) {
       const a = requireOwner(getOwner);
       const now = Date.now();
@@ -473,6 +489,7 @@ export function registerSendTool(pi: ExtensionAPI, getOwner: () => Address | und
   pi.registerTool({ name: 'team_send', label: 'Send team message', description: mainSession
     ? 'Send a message to your own member by key (in main mode) or to an exact lead@<team> address. Use replyTo with a received message ID for a threaded reply. To assign work to a named team, use team_delegate instead.'
     : 'Send to a peer address. Use replyTo with the received message ID for a threaded reply.', parameters: sendParams,
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async execute(_id, p) { return text(JSON.stringify(send(mainSession ? getOwner() : requireOwner(getOwner), p))); } });
 }
 // The loader and main mode share the same tool definition regardless of which enables it first.
@@ -491,13 +508,14 @@ export function mainMailTools(pi: ExtensionAPI, owner: () => Address | undefined
   pi.on('session_shutdown', () => { loader = false; mode = false; });
   return { mode(enabled: boolean) { mode = enabled; sync(); }, load() { loader = true; sync(); } };
 }
-export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | undefined, update: (state: Participant['state']) => void) {
+export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | undefined, update: (state: Participant['state']) => void,
+  deliverMemberMail?: MemberMailDelivery) {
   let lastDelivery = 0;
   let waiting = false;
   let waiter: (() => void) | undefined;
   let cancelWait: (() => void) | undefined;
   const owner = () => requireOwner(getOwner);
-  const receiver = mailboxReceiver(pi, getOwner, () => { lastDelivery++; waiter?.(); });
+  const receiver = mailboxReceiver(pi, getOwner, () => { lastDelivery++; waiter?.(); }, undefined, deliverMemberMail);
   pi.on('session_start', (_e, ctx) => receiver.start(ctx));
   pi.on('session_shutdown', () => {
     cancelWait?.();
@@ -512,6 +530,7 @@ export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | unde
   registerPeerTool(pi, getOwner);
   registerSendTool(pi, getOwner);
   pi.registerTool({ name: 'team_inbox', label: 'Team inbox', description: 'Read received messages or close a message by ID.', parameters: Type.Object({ close: Type.Optional(Type.String()) }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async execute(_id, p) {
       const a = owner();
       if (p.close) locked(join(root, '.mail.lock'), () => {
@@ -525,6 +544,7 @@ export function registerMailbox(pi: ExtensionAPI, getOwner: () => Address | unde
       return text(storedMessages(a).filter(m => states.get(m.id)?.event !== 'closed').map(renderMessage).join('\n\n') || 'Inbox empty.');
     } });
   pi.registerTool({ name: 'team_wait', label: 'Wait for team mail', description: 'Wait for mail for at most 120 seconds; returns early on team deadlock.', parameters: Type.Object({ seconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })) }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
     async execute(_id, p, signal, _update, ctx: ExtensionContext) {
       if (waiting) throw new Error('Already waiting for mail.');
       const a = owner();

@@ -1,6 +1,7 @@
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { activity, clip, elapsedText, fg, glyph, live, oneLine, spin, type Info, type Tone } from './frame.ts';
 import { stepSeconds } from './registry.ts';
+import { quotaPercent, type RunView } from './runtime/index.ts';
 import { maskSecrets } from './step.ts';
 
 // A small status board under the widget summary: what this session's own live members are doing, in
@@ -27,6 +28,7 @@ export interface MemberEntry {
   step: string;
   /** How long the current step has run, when the member reported one. */
   seconds?: number;
+  acp?: RunView['acp'];
 }
 
 const firstWord = (text: string) => oneLine(text).split(' ')[0].replace(/:$/, '');
@@ -41,9 +43,10 @@ export function memberEntries(d: Info, now = Date.now()): MemberEntry[] {
   const order = (state: string) => state === 'idle' ? 2 : state === 'waiting' ? 1 : 0;
   const rows = d.rows.filter(p => live.has(p.state)).sort((a, b) => order(a.state) - order(b.state) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   return [
-    ...rows.map(p => atRest(p.state) ? { key: p.key, state: p.state, task: p.task, step: p.state }
+    ...rows.map(p => ({ ...(atRest(p.state) ? { key: p.key, state: p.state, task: p.task, step: p.state }
       : { key: p.key, state: p.state, task: p.task, step: firstWord(activity(p, p.state, now)), seconds: stepSeconds(p, now) }),
-    ...d.pending.map(r => ({ key: `${r.role}-?`, state: 'starting', task: r.label || undefined, step: 'starting' })),
+      ...(p.runId && d.acpRuns?.has(p.runId) ? { acp: d.acpRuns.get(p.runId) } : {}) })),
+    ...d.pending.map(r => ({ key: `${r.role}-?`, state: 'starting', task: r.label || undefined, step: 'starting', ...(r.acp ? { acp: r.acp } : {}) })),
   ].sort((a, b) => order(a.state) - order(b.state));
 }
 
@@ -67,10 +70,12 @@ function cell(e: MemberEntry, width: number, now: number, pad: boolean, more = 0
   const [symbol, tone] = mark(e.state, now);
   const key = plain(e.key);
   const task = e.task ? plain(e.task) : '';
+  const usage = [e.acp?.tokens !== undefined ? `${e.acp.tokens.toLocaleString('en-US')} tok` : undefined, quotaPercent(e.acp?.remainingFraction)].filter(Boolean).join(' ');
   const suffix = more ? ` +${more}` : '';
-  const room = width - suffix.length;
+  const stats = usage && width >= MIN_NARROW_CELL ? ` ${fit(usage, width - suffix.length - 6)}` : '';
+  const room = width - suffix.length - visibleWidth(stats);
   const parts: [string, Tone][] = [[symbol, tone], [' ', 'dim']];
-  if (width >= STEP_CELL) {
+  if ((stats ? room : width) >= STEP_CELL) {
     const age = e.seconds === undefined ? '' : ` ${compactAge(e.seconds)}`;
     const step = fit(plain(e.step), Math.max(4, room - 2 - 3 - KEY_MAX)) + age;
     // The step is short now (a tool name), so the label gets everything the key and step leave.
@@ -87,7 +92,7 @@ function cell(e: MemberEntry, width: number, now: number, pad: boolean, more = 0
     if (task && labelW >= LABEL_MIN) parts.push([' ', 'dim'], [fit(task, labelW), 'label']);
   }
   const used = parts.reduce((sum, [text]) => sum + visibleWidth(text), 0);
-  return parts.map(([text, t]) => fg(t, text)).join('') + (pad || more ? ' '.repeat(Math.max(0, room - used)) : '') + (more ? fg('label', suffix) : '');
+  return parts.map(([text, t]) => fg(t, text)).join('') + (pad || more ? ' '.repeat(Math.max(0, room - used)) : '') + (stats ? fg('label', stats) : '') + (more ? fg('label', suffix) : '');
 }
 
 /**

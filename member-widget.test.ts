@@ -25,6 +25,7 @@ const registry = await import('./registry.ts');
 const { setMainDisplaySession, teamDir, writeJson } = registry;
 const { makeSlug, savePage, writeData } = await import('./decision-store.ts');
 const { status, widget } = await import('./board.ts');
+const { openRuns } = await import('./runtime/index.ts');
 const { teamPanel } = await import('./panel.ts');
 const { memberEntries, memberLines } = await import('./member-widget.ts');
 import type { MemberEntry } from './member-widget.ts';
@@ -237,6 +238,40 @@ test('a member running tests shows the runner and one clock', t => {
   assert.match(row, /pytest 3\ds$/);
   assert.doesNotMatch(row, /\d:\d\d|%|failed/);
   assert.equal(memberEntries(status(main))[0].step, 'pytest');
+});
+
+test('agy adds token and quota details while a pi run keeps its existing RunView and widget output', () => {
+  const cwd = checkout('agy-usage');
+  const piOnly = fixture('agy-usage-pi', cwd);
+  const mixed = fixture('agy-usage-mixed', cwd);
+  const now = Date.now();
+  const piRun = 'r-task-012345';
+  const agyRun = 'r-agy-012345';
+  const usage = { input: 1200, output: 34, cacheRead: 500, cacheWrite: 0, cost: 0, turns: 2 };
+  const run = (team: Team, id: string, role: string, runtime?: string) => {
+    const dir = join(teamDir(team.id), 'runs', id);
+    writeJson(join(dir, 'spec.json'), { role, label: 'test run', createdAt: now, ...(runtime ? { runtime } : {}) });
+    writeJson(join(dir, 'status.json'), { state: 'running', pid: process.pid, identity: processIdentity(process.pid), at: now,
+      usage, quota: { remainingFraction: 0.42, at: now } });
+    member(team, role, { runId: id, task: 'test run', step: 'read', stepSince: now });
+  };
+  run(piOnly, piRun, 'task');
+  run(mixed, piRun, 'task');
+  run(mixed, agyRun, 'agy', 'acp:agy');
+  const regular = { runId: piRun, role: 'task', label: 'test run', startedAt: now, state: 'running', live: true };
+  assert.deepEqual(openRuns(piOnly.id, now), [regular]);
+  const mixedRuns = openRuns(mixed.id, now);
+  assert.deepEqual(mixedRuns.find(r => r.runId === piRun), regular);
+  assert.deepEqual(mixedRuns.find(r => r.runId === agyRun)?.acp, { tokens: 1234, remainingFraction: 0.42 });
+  const before = status(piOnly);
+  assert.ok(!Object.hasOwn(before, 'acpRuns'));
+  const after = status(mixed);
+  assert.deepEqual(memberEntries(after, now).filter(e => e.key === 'task'), memberEntries(before, now));
+  const widgetLine = (entries: MemberEntry[]) => memberLines(entries, 120, 50, now).map(plain).join('\n');
+  const piText = widgetLine(memberEntries(after, now).filter(e => e.key === 'task'));
+  assert.equal(piText, widgetLine(memberEntries(before, now)));
+  assert.doesNotMatch(piText, /tok|%/);
+  assert.match(widgetLine(memberEntries(after, now)), /1,234 tok 42%/);
 });
 
 test('the board goes away while the team panel is on screen and comes back after', t => {

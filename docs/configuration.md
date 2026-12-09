@@ -153,7 +153,9 @@ export PI_CACHE_RETENTION=long
 
 ## 역할 설정
 
-역할마다 `models`(fallback 순서, 슬롯 이름 가능) 외에 다음 속성을 쓸 수 있습니다.
+일반 역할은 `models`에 pi 모델의 fallback 순서를 지정하며, 슬롯 이름도 쓸 수 있습니다. `runtime: "acp:agy"`는 Antigravity CLI를 쓰는 구성원 역할을 지정합니다. 이 역할은 `models`를 비우거나 생략합니다. 모델은 선택 속성 `agyModel`에 CLI 모델 ID로, 추론 강도는 선택 속성 `effort`에 `low`, `medium`, `high`, `xhigh` 중 하나로 지정합니다. 둘 다 생략하면 CLI의 기본 설정을 따릅니다. `gemini-4-hydrogen-high`처럼 강도 접미사가 붙은 모델 ID만 지정해도 됩니다. `effort`를 함께 지정하면 접미사와 일치해야 합니다. `runtime`, `agyModel`, `effort`는 저장소가 아닌 호스트 preset에서만 지정할 수 있습니다. `acp:agy` 역할에는 `readOnly: true`와 `mcp`를 지정할 수 없습니다.
+
+각 역할에는 다음 속성을 함께 쓸 수 있습니다.
 
 | 속성 | 뜻 |
 |---|---|

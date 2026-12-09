@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -302,6 +303,70 @@ test('the main prompt and close guide let a lead ask the main session to close i
   assert.match(prompt, /not the user's approval[^]*lead's request to close its own team may go to team_close, where the user approves in the confirmation dialog/);
   assert.match(prompt, /merge-and-close request as one request/);
   assert.match(closeGuide('some-team'), /you ask the main session to close it and the user approves in its confirmation dialog/);
+});
+
+test('main mode appends a fixed agy section without changing the ordinary prompt, and retries on reload', async t => {
+  const cwd = checkout('agy-prompt');
+  const key = 'agy-prompt-owner';
+  const { ACP_HELLO } = await import('./runtime/acp/contract.ts');
+  const { readSpec, readStatus, runDir, runIds } = await import('./runtime/native/store.ts');
+  const load = () => ({ presets: sessionPresets, problems: {}, warnings: {}, dropped: {} });
+  const baseline = session(cwd, 'agy-baseline-owner', true, load);
+  let hellos = 0;
+  baseline.listeners.set(ACP_HELLO, () => { hellos++; });
+  const sections = async (emit: ReturnType<typeof session>['emit']) => {
+    const text: Record<string, string> = {};
+    await emit('before_agent_start', { systemPromptOptions: { sections: text } });
+    return text;
+  };
+  await baseline.emit('session_start', { reason: 'startup' });
+  const before = await sections(baseline.emit);
+  assert.deepEqual(Object.keys(before), ['pi-team-main']);
+  assert.equal(hellos, 0);
+  await baseline.emit('session_shutdown', { reason: 'quit' });
+
+  let available = false;
+  let description = 'Edits code.';
+  const make = () => {
+    const s = session(cwd, key, true, () => ({ ...load(), presets: { test: { ...sessionPresets.test,
+      agy: { runtime: 'acp:agy', models: [], description } } } }));
+    s.listeners.set(ACP_HELLO, value => {
+      const event = value as import('./runtime/acp/contract.ts').AcpHello;
+      hellos++;
+      event.reply = { version: 1, bridgeVersion: 'mock', hostCommand: JSON.parse(process.env.PI_TEAM_PI_COMMAND!),
+        agents: [{ id: 'agy', available, reason: 'Antigravity CLI is not installed here.' }] };
+    });
+    return s;
+  };
+  const s = make();
+  await s.emit('session_start', { reason: 'startup' });
+  assert.equal(hellos, 0);
+  const first = await sections(s.emit);
+  assert.equal(first['pi-team-main'], before['pi-team-main']);
+  assert.match(first['pi-team-agy'], /Antigravity CLI is not installed here\./);
+  available = true;
+  assert.match(await s.run('agy') ?? '', /Antigravity CLI is not installed here\./);
+  assert.deepEqual(await sections(s.emit), first);
+  assert.equal(hellos, 1);
+  await s.emit('session_shutdown', { reason: 'reload' });
+  const reload = make();
+  t.after(() => reload.emit('session_shutdown', { reason: 'quit' }));
+  await reload.emit('session_start', { reason: 'reload' });
+  const next = await sections(reload.emit);
+  assert.equal(next['pi-team-main'], before['pi-team-main']);
+  assert.match(next['pi-team-agy'], /- agy: Edits code\./);
+  description = 'New description.';
+  assert.deepEqual(await sections(reload.emit), next);
+  assert.equal(hellos, 2);
+  assert.equal(await reload.run('agy'), undefined);
+  const [run] = runIds(reload.team().id);
+  await waitFor(() => readStatus(reload.team().id, run)?.state === 'done');
+  const spec = readSpec(reload.team().id, run)!;
+  assert.equal(spec.runtime, 'acp:agy');
+  const { argv, env } = JSON.parse(readFileSync(join(runDir(reload.team().id, run), 'args.json'), 'utf8'));
+  assert.deepEqual(argv, ['-e', fileURLToPath(new URL('./child.ts', import.meta.url)), '--session', spec.sessionFile, '--cwd', cwd]);
+  assert.equal(env.PI_TEAM_ID, reload.team().id);
+  assert.equal(hellos, 2);
 });
 
 test('main mode reconciles added and removed roles without restarting', async t => {
@@ -1362,6 +1427,30 @@ test('Herdr focus verifies the stored pane, falls back by live PID and does not 
   assert.equal(await focusTeamPane(herdr, team, false, signal), false);
   assert.deepEqual(calls, []);
   assert.equal(herdrEnvironment(process.env, 'win32'), undefined);
+});
+
+test('the Team board shows ACP token and quota stats and leaves pi run details alone', async () => {
+  const cwd = checkout('agy-team-board');
+  const team = fixture('agy-team-board', cwd);
+  lead(team);
+  const now = Date.now();
+  const runs = [ ['task', 'r-task-012345'], ['agy', 'r-agy-012345'] ] as const;
+  for (const [role, runId] of runs) {
+    const dir = join(teamDir(team.id), 'runs', runId);
+    writeJson(join(dir, 'spec.json'), { role, createdAt: now, ...(role === 'agy' ? { runtime: 'acp:agy' } : {}) });
+    writeJson(join(dir, 'status.json'), { state: 'running', pid: process.pid, at: now,
+      usage: { turns: 2, input: 1200, output: 34, cacheRead: 500, cacheWrite: 0, cost: 0 }, quota: { remainingFraction: 0.42, at: now } });
+    writeJson(join(teamDir(team.id), 'members', `${role}.json`), { key: role, role, runId, pid: process.pid,
+      sessionId: role, at: now, startedAt: now, state: 'working', tokens: 77, sideEffects: false });
+  }
+  const ui = overlay(cwd);
+  const running = board(ui.ctx, team.id);
+  try {
+    const text = ui.render().join('\n');
+    assert.match(text, /agy[^\n]*quota 42%[^\n]*1,234/);
+    assert.match(text, /task[^\n]*77/);
+    assert.doesNotMatch(text, /task[^\n]*(42%|1,234)/);
+  } finally { ui.close(); await running; }
 });
 
 test('the main panel and board hide routes removed from the live preset without changing overrides', async t => {

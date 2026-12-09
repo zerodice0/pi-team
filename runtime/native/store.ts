@@ -2,8 +2,12 @@
 // controlled, watched and delivered lives on disk, so a lead /reload, a handoff to a new session or a
 // second session on the same team only rereads files. Nothing here keeps run history in memory.
 import { randomBytes } from 'node:crypto';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
+import { plainText } from '../../fence.ts';
 import { locked, mkdir, names, processAlive, readJson, root, teamDir, teams, writeJson } from '../../registry.ts';
+import { maskSecrets } from '../../step.ts';
+import type { AcpEffort, AcpSessionOpened } from '../acp/contract.ts';
 
 export type RunState = 'starting' | 'running' | 'done' | 'failed' | 'paused' | 'timed_out' | 'stopped' | 'lost';
 export const finalStates: ReadonlySet<RunState> = new Set(['done', 'failed', 'paused', 'timed_out', 'stopped', 'lost']);
@@ -20,14 +24,26 @@ export interface RunSpec {
   /** Set on resume: the run whose session this one continues. */
   resumedFrom?: string;
   sessionFile?: string;
+  runtime?: 'acp:agy';
+  acp?: { model?: string; effort?: AcpEffort; exposeTools: string[]; writeRoots: string[] };
   createdAt: number;
   /** The process the launcher started, and its start time. Signals go to this, not to the pid in status.json, which the member rewrites. */
   pid?: number; identity?: string;
 }
-/** Written by the member process, except `starting` (launcher) and `lost` (any reader). */
+/** Written by the member process, or by the launcher or a reader when the process cannot report. */
 export interface RunStatus {
   v: 1; state: RunState; pid?: number; identity?: string; at: number; startedAt?: number; endedAt?: number;
   sessionFile?: string; step?: string; error?: string;
+  /** The host exited without a final record; an explicit stop or timeout can replace this failure. */
+  recovered?: 'exit';
+  agentSessionId?: string;
+  mcpServer?: string;
+  opened?: AcpSessionOpened;
+  /** No ACP session ID was recorded for the previous run, so the host requested a new session. */
+  resumeFallback?: { reason: 'missing_agent_session_id'; previousResultIncluded: boolean };
+  /** Bridge-dropped mail steers. The original messages are still in the team's inbox files. */
+  droppedMailIds?: string[];
+  quota?: { remainingFraction?: number; resetAt?: string; at: number };
   /** A tool call that has shown no output for a while; shown by member_status, the panel and the board. */
   attention?: { tool: string; since: number; callId: string };
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number };
@@ -63,22 +79,48 @@ export function createRunDir(team: string, runId: string) {
 }
 export const runIds = (team: string) => names(runsDir(team)).filter(isRunId).sort();
 
+const AGY_STDERR_BYTES = 8192;
+const AGY_ERROR_CHARS = 2000;
+
+function agyStderrTail(team: string, runId: string): string | undefined {
+  try {
+    const fd = openSync(runFile(team, runId, 'stderr.log'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) return undefined;
+      const buffer = Buffer.alloc(Math.min(stat.size, AGY_STDERR_BYTES));
+      const offset = stat.size - buffer.length;
+      const size = readSync(fd, buffer, 0, buffer.length, offset);
+      const chars = Array.from(plainText(maskSecrets(buffer.toString('utf8', 0, size))).trim());
+      if (!chars.length) return undefined;
+      if (offset || chars.length > AGY_ERROR_CHARS) return `…${chars.slice(1 - AGY_ERROR_CHARS).join('')}`;
+      return chars.join('');
+    } finally { closeSync(fd); }
+  } catch { return undefined; }
+}
+
+/** A host may exit before the extension can write its own failure. Keep the same diagnostic on recovery. */
+export function agyHostFailure(team: string, runId: string, status: RunStatus, now = Date.now()): RunStatus {
+  return { ...status, state: 'failed', recovered: 'exit', at: now, endedAt: now,
+    error: agyStderrTail(team, runId) ?? status.error ?? 'The agy host exited without a final record.' };
+}
+
 /**
- * The state a reader should act on. A run whose process is gone without a final record is `lost`; the
- * first reader that sees it writes that down. A starting run whose process has not reported yet stays
- * `starting` for a short while.
+ * The state a reader should act on. When the process is gone without a final record, the first reader
+ * records a failure for agy or `lost` for native pi. A starting run without a PID has a short grace period.
  */
 export function currentStatus(team: string, runId: string, now = Date.now()): RunStatus | undefined {
   const status = readStatus(team, runId);
   if (!status || finalStates.has(status.state)) return status;
   if (status.pid && processAlive(status.pid, status.identity)) return status;
   if (status.state === 'starting' && now - status.at < 30_000 && !status.pid) return status;
-  // The process may have written its final record between the two reads.
+  const ended: RunStatus = readSpec(team, runId)?.runtime === 'acp:agy' ? agyHostFailure(team, runId, status, now)
+    : { ...status, state: 'lost', at: now, endedAt: now, error: status.error ?? 'The member process ended without a final record.' };
+  // The member or the launcher's exit handler may have recorded the end while we checked the process or stderr.
   const again = readStatus(team, runId);
   if (again && finalStates.has(again.state)) return again;
-  const lost: RunStatus = { ...status, state: 'lost', at: now, endedAt: now, error: status.error ?? 'The member process ended without a final record.' };
-  try { writeStatus(team, runId, lost); } catch { /* a reader without write access still reports it */ }
-  return lost;
+  try { writeStatus(team, runId, ended); } catch { /* a reader without write access still reports it */ }
+  return ended;
 }
 export const isLiveState = (state: RunState | undefined) => state === 'starting' || state === 'running';
 

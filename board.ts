@@ -6,7 +6,7 @@ import { findSummary, threads } from './lifecycle.ts';
 import { activity, BG, BG_OFF, clip, decisionLines, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, shortTokens, teamDetails, teamHeadingRight, teamTokens, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, takeLedgerWarnings, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
-import { openRuns } from './runtime/index.ts';
+import { openRuns, quotaPercent, type RunView } from './runtime/index.ts';
 import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
@@ -44,6 +44,7 @@ export function status(t: Team) {
   const sent = events.filter(e => e.event === 'sent');
   // Runs the lead has not received yet: one still starting has no member row; a finished one waits for delivery.
   const runs = openRuns(t.id);
+  const acpRuns = new Map(runs.flatMap(r => r.acp ? [[r.runId, r.acp] as const] : []));
   const byRun = new Map(rows.flatMap(m => m.runId ? [[m.runId, m] as const] : []));
   for (const r of runs) {
     const m = byRun.get(r.runId);
@@ -57,7 +58,7 @@ export function status(t: Team) {
   const mainOnline = t.kind === 'main' && leadPhase !== 'stale' && mainLeadLive(lead, t.session);
   const mainOwner = t.mainOwner ?? t.session;
   const decision = t.kind === 'main' ? (mainOwner ? pendingDecisionLink(`main:${mainOwner}`) : undefined) : pendingDecisionLink(`lead:${t.id}`);
-  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, undelivered, decision };
+  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, undelivered, decision, ...(acpRuns.size ? { acpRuns } : {}) };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;
 const home = process.env.HOME ?? '';
@@ -127,17 +128,25 @@ function roster(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): 
     return `${d.events.filter(e => e.event === 'sent' && e.from === address).length}/${d.events.filter(e => e.event === 'delivered' && e.to === address).length}`;
   };
   type Row = { role: string; key: string; model: string; fallback?: boolean; state: string; now: string; mail: string; tokens: string };
+  const tokens = (acp: RunView['acp'], fallback = '—') => acp ? acp.tokens?.toLocaleString('en-US') ?? '—' : fallback;
+  const withQuota = (text: string, acp: RunView['acp']) => {
+    const quota = quotaPercent(acp?.remainingFraction);
+    return quota ? `${text} · quota ${quota}` : text;
+  };
   const people: Row[] = [
     ...(d.lead ? [{ role: 'lead', key: 'lead', model: modelName(d.lead.model, d.lead.level), fallback: d.lead.fallback, state: d.state, now: activity(d.lead, d.state), mail: mail('lead'), tokens: d.lead.tokens.toLocaleString('en-US') }] : []),
-    ...d.rows.map(p => ({ role: p.role, key: p.key, model: modelName(p.model, p.level), fallback: p.fallback, state: p.state, now: activity(p, p.state), mail: mail(p.key), tokens: p.tokens.toLocaleString('en-US') })),
-    ...d.pending.map(r => ({ role: r.role, key: r.runId, model: '', state: 'starting', now: r.label || 'starting', mail: '0/0', tokens: '—' })),
+    ...d.rows.map(p => {
+      const acp = p.runId ? d.acpRuns?.get(p.runId) : undefined;
+      return { role: p.role, key: p.key, model: modelName(p.model, p.level), fallback: p.fallback, state: p.state, now: withQuota(activity(p, p.state), acp), mail: mail(p.key), tokens: tokens(acp, p.tokens.toLocaleString('en-US')) };
+    }),
+    ...d.pending.map(r => ({ role: r.role, key: r.runId, model: '', state: 'starting', now: withQuota(r.label || 'starting', r.acp), mail: '0/0', tokens: tokens(r.acp) })),
   ];
   // A finished run whose result has not reached the lead yet; its member row may already say done.
   for (const r of d.undelivered) {
     const member = d.rows.find(p => p.runId === r.runId);
     const row = member && people.find(x => x.key === member.key);
-    if (row) row.now = 'result not delivered yet';
-    else people.push({ role: r.role, key: r.runId, model: '', state: r.state, now: 'result not delivered yet', mail: '0/0', tokens: '—' });
+    if (row) row.now = withQuota('result not delivered yet', r.acp);
+    else people.push({ role: r.role, key: r.runId, model: '', state: r.state, now: withQuota('result not delivered yet', r.acp), mail: '0/0', tokens: tokens(r.acp) });
   }
   // "Now" repeats the state word when a member is not in a tool; show a dash instead.
   for (const r of people) if (r.now === r.state || (r.state === 'idle' && r.now === 'idle')) r.now = '—';
