@@ -9,7 +9,7 @@ import { clip, plainText } from '../../fence.ts';
 import { processIdentity, writeAtomic } from '../../registry.ts';
 import { maskSecrets } from '../../step.ts';
 import { maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
-import { createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
+import { agyHostFailure, createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
 
 /** Everything the child needs, prepared by the caller from the team's preset. */
 export interface MemberDefinition {
@@ -132,6 +132,12 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
       child.on('error', error => {
         const status = readStatus(spec.team, runId);
         if (status?.state === 'starting') writeStatus(spec.team, runId, { state: 'failed', endedAt: Date.now(), error: `Could not start ${acp ? 'agy' : 'pi'}: ${error.message}` });
+      });
+      if (acp) child.once('exit', code => {
+        if (code !== 1) return;
+        const status = readStatus(spec.team, runId);
+        // A failed host may exit before the member receives an event that can record the end.
+        if (status && isLiveState(status.state)) writeStatus(spec.team, runId, agyHostFailure(spec.team, runId, status));
       });
       if (child.pid) {
         // The member writes `running` itself; record the pid only if it has not reported yet. The start

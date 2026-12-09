@@ -29,7 +29,10 @@ const { piRouteRoles } = await import('./routing.ts');
 const { ACP_HELLO } = await import('./runtime/acp/contract.ts');
 const { agySupport } = await import('./runtime/acp/hello.ts');
 const { agySystemPrompt } = await import('./runtime/acp/launch.ts');
-const { readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus } = await import('./runtime/native/store.ts');
+const { memberActions } = await import('./runtime/actions.ts');
+const { launch } = await import('./runtime/native/launch.ts');
+const { createRunDir, currentStatus, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus } = await import('./runtime/native/store.ts');
+const { endRun, killTiming } = await import('./runtime/native/terminate.ts');
 const { SessionTail, summarize } = await import('./runtime/viewer-data.ts');
 const { summarizeSession } = await import('./retro-sessions.ts');
 const { hubLine } = await import('./viewer-hub.ts');
@@ -218,6 +221,106 @@ test('a mock agy host gets the arguments, detached pid, team identity and same s
   assert.equal(readSpec(team.id, second)?.resumedFrom, first);
   assert.deepEqual(readArgs(second).argv, expectArgs);
   assert.equal(s.hellos(), 1);
+});
+
+test('the launcher records an agy host exit before run.start with a bounded stderr tail', async t => {
+  const team = fixture(t, 'agy-host-exit');
+  const stderr = 'FIRST LINE MUST NOT APPEAR\n' + 'earlier line\n'.repeat(800) + 'install path missing 😀 token=example-secret\n';
+  const command = [process.execPath, '-e', `require('node:fs').writeFileSync(2, ${JSON.stringify(stderr)}); process.exit(1)`, '--'];
+  const { runId } = launch({ team: team.id, preset: team.preset, role: 'agy', task: 'cannot start', cwd: team.repo,
+    ownerSession: 'agy-lead-session', background: true, projectTrusted: false, env: {}, agyHost: { command },
+    definition: { model: '', systemPrompt: '', tools: [], excludeTools: [], extensions: [], skillDirs: [], skipped: [], acp: { exposeTools: [], skills: [] } } });
+  // Only read the file: currentStatus would recover the failure even without the launcher's exit handler.
+  await waitUntil(() => readStatus(team.id, runId)?.state === 'failed');
+  const status = readStatus(team.id, runId)!;
+  assert.ok(status.endedAt);
+  assert.equal(status.recovered, 'exit');
+  assert.ok(status.error?.startsWith('…'));
+  assert.ok([...status.error!].length <= 2000);
+  assert.doesNotMatch(status.error!, /FIRST LINE MUST NOT APPEAR|example-secret/);
+  assert.match(status.error!, /install path missing 😀 token=\*\*\*$/);
+});
+
+test('a new reader recovers a dead agy host using stderr without replacing a final status', t => {
+  const team = fixture(t, 'agy-host-recovery');
+  const runId = 'r-abcdefgh-000001';
+  createRunDir(team.id, runId);
+  writeJson(runFile(team.id, runId, 'spec.json'), { runtime: 'acp:agy' });
+  const stderr = runFile(team.id, runId, 'stderr.log');
+  writeFileSync(stderr, 'ACP bridge host startup failed: restart pi\n');
+  const pid = 2 ** 22 + 12345;
+  writeStatus(team.id, runId, { state: 'starting', at: 1, pid });
+  assert.deepEqual(currentStatus(team.id, runId, 2), { v: 1, state: 'failed', recovered: 'exit', at: 2, endedAt: 2, pid,
+    error: 'ACP bridge host startup failed: restart pi' });
+  assert.deepEqual(readStatus(team.id, runId), currentStatus(team.id, runId, 3));
+  writeStatus(team.id, runId, { state: 'done', at: 4, endedAt: 4, pid });
+  assert.equal(currentStatus(team.id, runId, 5)?.state, 'done');
+  writeStatus(team.id, runId, { state: 'running', at: 5, pid: process.pid });
+  assert.equal(currentStatus(team.id, runId, 6)?.state, 'running');
+  rmSync(stderr);
+  writeStatus(team.id, runId, { state: 'running', at: 6, pid });
+  assert.equal(currentStatus(team.id, runId, 7)?.error, 'The agy host exited without a final record.');
+});
+
+test('an owner timeout replaces an agy exit recovery or native lost, but not a member failure', async t => {
+  const team = fixture(t, 'agy-recovery-timeout');
+  const pid = 2 ** 22 + 12345;
+  const cases = [
+    { spec: { runtime: 'acp:agy' }, written: 'running', before: 'failed', final: 'timed_out' },
+    { spec: {}, written: 'running', before: 'lost', final: 'timed_out' },
+    { spec: { runtime: 'acp:agy' }, written: 'failed', before: 'failed', final: 'failed' },
+  ] as const;
+  for (const [index, c] of cases.entries()) {
+    const runId = `r-abcdefgh-00000${index + 1}`;
+    createRunDir(team.id, runId);
+    writeJson(runFile(team.id, runId, 'spec.json'), c.spec);
+    writeFileSync(runFile(team.id, runId, 'stderr.log'), 'some bridge warning\n');
+    writeStatus(team.id, runId, { state: c.written, at: 1, pid, ...(c.written === 'failed' ? { error: 'member failure' } : {}) });
+    assert.equal(currentStatus(team.id, runId, 2)?.state, c.before);
+    await endRun(team.id, runId, { state: 'timed_out', error: 'limit' });
+    const final = readStatus(team.id, runId)!;
+    assert.equal(final.state, c.final);
+    assert.equal(final.error, c.final === 'failed' ? 'member failure' : 'limit');
+    assert.ok(!Object.hasOwn(final, 'recovered'));
+  }
+});
+
+test('a user stop wins over agy host exit recovery after SIGTERM', async t => {
+  const team = fixture(t, 'agy-stop-on-exit');
+  writeTeam(team);
+  const s = session(team.worktree);
+  const script = `const { writeSync } = require('node:fs');
+    process.on('SIGTERM', () => { writeSync(2, 'SIGTERM received\\n'); process.exit(1); });
+    writeSync(2, 'ready\\n');
+    setTimeout(() => process.exit(2), 25_000);`;
+  s.answer({ ...host, hostCommand: [process.execPath, '-e', script, '--'] });
+  await attachNativeLead(s.pi, team, presets, { row: () => undefined });
+  const termGraceMs = killTiming.termGraceMs;
+  killTiming.termGraceMs = 50;
+  try {
+    await s.call('member_run', { role: 'agy', task: 'ignore the stop control file' });
+    const [runId] = runIds(team.id);
+    const stderr = () => readFileSync(runFile(team.id, runId, 'stderr.log'), 'utf8');
+    try {
+      await waitUntil(() => stderr().includes('ready'));
+      assert.equal(memberActions()!.stop(runId, 'stop'), `Stopping ${runId}.`);
+      await waitUntil(() => readStatus(team.id, runId)?.state === 'failed');
+      assert.match(stderr(), /SIGTERM received/);
+      assert.equal(readStatus(team.id, runId)?.recovered, 'exit');
+      await waitUntil(() => readStatus(team.id, runId)?.state === 'stopped');
+      const final = readStatus(team.id, runId)!;
+      assert.ok(!Object.hasOwn(final, 'recovered'));
+      assert.equal(final.error, undefined);
+    } finally {
+      // Keep the test alive while endRun is using its unref'ed grace timer.
+      const keepAlive = setInterval(() => {}, 100);
+      try { await endRun(team.id, runId, { state: 'stopped' }); }
+      finally { clearInterval(keepAlive); }
+    }
+  } finally {
+    killTiming.termGraceMs = termGraceMs;
+    await s.emit('session_shutdown');
+  }
 });
 
 test('the agy system prompt lists pi user rules and role skills, not the worktree rules', t => {

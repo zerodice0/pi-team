@@ -81,16 +81,20 @@ export function endRun(team: string, runId: string, how: Ending): Promise<void> 
   return job;
 }
 /**
- * Writes the final state of a run whose process is gone without one (a reader may already have marked it
- * lost). A member that shut down on our SIGTERM records `stopped`; for a run ended by its time limit that
- * is replaced, because the limit is why it ended.
+ * Writes the final state once the process is gone. A `lost` or recovered `failed` status means the
+ * host did not record its own ending. A `stopped` written in response to our signal also yields to
+ * `timed_out` when the limit was the reason for the signal.
  */
 async function record(team: string, runId: string, how: Ending, signalled: boolean) {
+  const replaceable = (s: RunStatus) => isLiveState(s.state) || s.state === 'lost'
+    || (s.state === 'failed' && s.recovered === 'exit')
+    || (signalled && how.state === 'timed_out' && s.state === 'stopped');
   const status = readStatus(team, runId);
-  if (!status) return;
-  const open = isLiveState(status.state) || status.state === 'lost' || (signalled && how.state === 'timed_out' && status.state === 'stopped');
-  if (!open || await checkProcess(status.pid, status.identity) !== 'gone') return;
-  const { error: _old, ...rest } = status;
+  if (!status || !replaceable(status) || await checkProcess(status.pid, status.identity) !== 'gone') return;
+  // The member or another reader could have written a newer state during the process check.
+  const latest = readStatus(team, runId);
+  if (!latest || latest.pid !== status.pid || latest.identity !== status.identity || !replaceable(latest)) return;
+  const { error: _old, recovered: _recovered, ...rest } = latest;
   writeStatus(team, runId, { ...rest, state: how.state, endedAt: Date.now(), ...(how.error ? { error: how.error } : {}) });
 }
 export const timeoutNote = (spec: Pick<RunSpec, 'timeoutMs'>) =>
