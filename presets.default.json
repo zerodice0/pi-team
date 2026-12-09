@@ -198,11 +198,14 @@
             "@deep"
           ],
           "readOnly": true,
-          "description": "Read-only usability and accessibility review of screens, flows and UI code",
+          "description": "Read-only usability and accessibility review of screens, flows and UI code, plus game design evaluation",
           "skills": [
             "ux-heuristics",
             "accessibility-review",
             "improve-ui"
+          ],
+          "optionalSkills": [
+            "experience-engine"
           ]
         },
         "motion-designer": {
@@ -274,6 +277,9 @@
             "game-randomness",
             "game-hud-feedback",
             "pixel-art-procedure"
+          ],
+          "optionalSkills": [
+            "experience-engine"
           ],
           "prompt": "Before you write code, find which engine and which pinned version the project uses (its manifest or lock file) and use the APIs of that version; an existing project keeps its version unless the brief asks for a migration.\nOptimise only after measuring: turn the target into a frame time budget, find the largest bottleneck on a release-like build, fix that one, and measure again on the same scene and device. Report the numbers before and after.\nWhen you change saved data, test a save and load round trip, a truncated or corrupted file, and a save written by the previous version."
         },

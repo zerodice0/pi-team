@@ -459,6 +459,39 @@ test('main mode hides host skills from the active preset only in the prompt', as
   assert.equal((await turn(runtime)).skills, original);
 });
 
+test('game roles run without experience-engine and list it only when model-invocable', async t => {
+  const cwd = checkout('experience-engine');
+  const load = () => presetCatalog(cwd);
+  const s = session(cwd, 'experience-engine-owner', true, load, 'mix');
+  const name = 'experience-engine';
+  const skillDir = join(temp, 'agent', 'skills', name);
+  const roles = ['game-dev', 'ux-reviewer'];
+  t.after(async () => {
+    await s.emit('session_shutdown', { reason: 'quit' });
+    rmSync(skillDir, { recursive: true, force: true });
+  });
+  await s.emit('session_start', { reason: 'startup' });
+  const guide = /^- ux-reviewer: start a fresh member to evaluate game design; do not have the game-dev that implemented it evaluate its own work\.$/m;
+  assert.match(await mainPrompt(s.emit), guide);
+  const { presets } = load();
+  const team = { ...fixture('experience-engine-lead', cwd), preset: 'mix' };
+  assert.match(leadPrompt(team, presets), guide);
+  assert.doesNotMatch(leadPrompt(team, { mix: { 'game-dev': presets.mix['game-dev'] } }), guide);
+  assert.equal(presets.mix['ux-reviewer'].readOnly, true);
+  for (const role of roles) {
+    assert.equal(s.agents.get(role)?.skills.includes(name), false, role);
+    const task = `Handle a request for ${role}`;
+    const result = await s.tools.get('member_run')!.execute('missing-experience-engine', { role, task, background: false }, undefined, undefined, s.ctx);
+    assert.ok(result.content[0].text.includes(`echo: ${task}`), result.content[0].text);
+  }
+  mkdirSync(skillDir, { recursive: true });
+  for (const disabled of [true, false]) {
+    writeFileSync(join(skillDir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test fixture.${disabled ? '\ndisable-model-invocation: true' : ''}\n---\nFixture body.\n`);
+    await mainPrompt(s.emit);
+    for (const role of roles) assert.equal(s.agents.get(role)?.skills.includes(name), !disabled, role);
+  }
+});
+
 test('main mode keeps repository skill scoping and treats skills at home as host skills', async t => {
   const name = 'team-retro-review'; // The shipped preset assigns this name to task, not reviewer.
   const hostName = 'host-assigned-fixture';

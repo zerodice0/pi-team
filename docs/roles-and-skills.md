@@ -47,6 +47,12 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 
 `game-dev`는 모든 기본 preset에서 [`game-hud-feedback`](../role-skills/game-hud-feedback/SKILL.md)도 핵심 스킬이 아닌 `skills` 목록으로 받습니다. 현재 값을 즉시 표시하면서 직전에 줄어든 양을 잠시 남기는 고스트 게이지 패턴을 다룹니다. 연속 공격, 큰 피해, 회복, 사망 시의 동작을 프레임 스트립과 정상 속도 영상으로 확인합니다.
 
+게임 구현은 `game-dev`에 맡기고, 게임 설계 문서(GDD), 프로토타입, 핵심 루프, 밸런스, 플레이어 동기, 플레이테스트 계획은 구현에 참여하지 않은 새 `ux-reviewer`가 평가합니다. 두 역할의 `optionalSkills`에 지정한 `experience-engine`은 호스트에 별도로 설치하는 외부 스킬입니다. 설치되어 있고 모델이 호출할 수 있을 때만 각 역할의 목록에 표시되며, `ux-reviewer`는 설계를 평가할 때 이 스킬을 골라 쓸 수 있습니다. 저장소에는 스킬 이름만 등록하며 사본을 포함하지 않습니다. 설치하려면 다음 명령을 실행합니다.
+
+```sh
+npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
+```
+
 [`pixel-art-procedure`](../role-skills/pixel-art-procedure/SKILL.md)는 기본 preset의 `game-dev`, `animator`, `image`에 핵심 스킬이 아닌 `skills` 항목으로 등록됩니다. `image`가 없는 `claude` 계열에서는 앞의 두 역할만 받습니다. 사용자가 픽셀 아트를 요청했을 때만 읽습니다. 작업 전에 셀 크기, 피벗과 발 기준선, 알파, 프레임 순서와 표시 시간, 실제 표시 배율을 정하고, 기존 엔진과 아틀라스 형식을 유지한 채 같은 카메라와 재생 시점에서 결과를 확인합니다.
 
 `video-editor`는 모든 기본 preset에서 `@deep` 슬롯을 쓰고, [핵심 편집 절차](../role-skills/video-edit-process/SKILL.md)와 필수 스킬 `fluent-korean`을 받습니다. `optionalSkills`에 지정한 `shorts`는 설치되어 있고 모델이 호출할 수 있을 때만 목록에 추가합니다. 없어도 핵심 절차로 편집할 수 있습니다. MCP는 사용하지 않습니다.
