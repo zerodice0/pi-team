@@ -14,7 +14,9 @@ pi는 저장소를 `~/.pi/agent/git/github.com/zerodice0/pi-team`에 받아 두�
 
 pi-team은 구성원을 직접 실행하므로 다른 확장이 필요하지 않습니다. 예전 안내에 따라 설치한 pi-subagents는 pi-team이 더 이상 쓰지 않습니다. 다른 용도로 쓰지 않는다면 `pi remove npm:pi-subagents`로 지워도 됩니다.
 
-pi-team을 고치며 쓰는 개발 기기에서는 저장소를 직접 받아 `pi install <경로>`로 연결합니다. 이 경우에는 그 체크아웃이 그대로 실행됩니다.
+Pi는 Git으로 설치하거나 갱신할 때 pi-team의 런타임 의존성을 설치합니다. `reviewer`는 npm이 pi-team 설치 폴더의 `node_modules/.bin`에 연결한 버전 고정 Playwright CLI를 씁니다. 브라우저 바이너리는 따로 설치해야 합니다. [reviewer의 실행 검증](roles-and-skills.md#reviewer의-실행-검증)을 참고하세요.
+
+pi-team을 고치며 쓰는 개발 기기에서는 저장소를 직접 받아 `pi install <경로>`로 연결합니다. Pi는 로컬 체크아웃의 의존성을 설치하지 않으므로, 최초 연결이나 의존성이 바뀐 갱신 뒤에는 해당 체크아웃에서 `npm install`을 실행하세요.
 
 ## 캐시 보존
 

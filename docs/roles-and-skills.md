@@ -112,15 +112,19 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 
 ### reviewer의 실행 검증
 
-기본 `reviewer`는 커밋하지 않은 변경도 `git diff`와 `git diff --cached`로 직접 확인합니다. 샌드박스에서 테스트나 재현 스크립트를 실행할 수 있으며, 화면을 바꾼 변경은 `playwright` 스킬로 헤드리스 Chromium에서 확인합니다. Linux에서는 `/usr/bin/bwrap`, macOS에서는 `/usr/bin/sandbox-exec`가 필요합니다. 도구가 없거나 샌드박스를 시작하지 못하면 일반 bash로 다시 실행하지 않습니다. 이 제한은 `reviewer`의 bash에만 적용됩니다. 브라우저 확인에는 호스트에 설치된 Playwright 스킬과 Chromium이 필요합니다.
+기본 `reviewer`는 커밋하지 않은 변경도 `git diff`와 `git diff --cached`로 직접 확인합니다. 샌드박스에서 테스트나 재현 스크립트를 실행할 수 있으며, 화면을 바꾼 변경은 pi-team과 함께 설치된 `playwright-cli`로 헤드리스 Chromium에서 확인합니다. Linux에서는 `/usr/bin/bwrap`, macOS에서는 `/usr/bin/sandbox-exec`가 필요합니다. 도구가 없거나 샌드박스를 시작하지 못하면 일반 bash로 다시 실행하지 않습니다. 이 제한은 `reviewer`의 bash에만 적용됩니다.
 
 bash 호출마다 새로 만든 폴더를 `HOME`과 `TMPDIR`로 씁니다. 저장소를 포함한 기존 파일에는 직접 쓸 수 없습니다.
 
 - **Linux:** 실제 홈 전체와 `/tmp`, `/var/tmp`, `/run/user` 등을 가립니다. 홈 안에서 현재 체크아웃(연결된 Git worktree의 공용 `.git` 포함), `~/.agents/skills`, Playwright 브라우저 캐시와 필요한 CLI 경로만 읽기 전용으로 다시 연결합니다. 검사에서 발견한 유닉스 소켓과, 권한이 없어 내용을 확인하지 못한 디렉터리는 가립니다. 작업 디렉터리가 가려야 할 경로라면 그 경로를 오류로 알립니다. 개인 Git 설정은 다시 열지 않습니다. 실제 홈 자체나 홈 전체를 관리하는 Git 저장소, 공용 임시 폴더처럼 별도로 가린 위치의 작업 트리에서는 bash를 시작할 수 없습니다.
 - **macOS:** 실제 홈의 파일은 읽을 수 있지만, 홈이나 `/private/tmp`, `/private/var/folders`(`/tmp`, `/var/folders` 별칭 포함) 아래 유닉스 소켓에는 연결할 수 없습니다. 호출마다 만든 임시 폴더 안의 소켓만 이 제한에서 제외합니다. 임시 폴더에 복사한 파일을 직접 실행하는 것도 막습니다. Apple Events 전송, Mach 서비스 조회·등록, 시스템의 `launchctl`, `osascript`, `open` 실행 제한은 유지합니다.
-- **남는 위험:** 이 샌드박스는 실수로 인한 쓰기를 막는 장치이지, 신뢰하지 않는 코드를 실행하는 일반 목적 격리 환경이 아닙니다. 네트워크를 공유하므로 루프백 TCP 서비스와 Linux의 abstract 유닉스 소켓에는 여전히 접근할 수 있습니다. 가리지 않은 곳의 경로 기반 소켓과 이미 넘겨받은 통신 권한도 남을 수 있습니다. Linux에서는 호출 지연을 줄이기 위해 다시 연 경로 중 `.git`, `node_modules`, Playwright의 `ms-playwright` 캐시와 Rustup의 `toolchains`는 검사하지 않습니다. 그 안의 소켓이나 검사 뒤에 새로 생긴 소켓은 가려지지 않습니다.
+- **남는 위험:** 이 샌드박스는 실수로 인한 쓰기를 막는 장치이지, 신뢰하지 않는 코드를 실행하는 일반 목적 격리 환경이 아닙니다. 네트워크를 공유하므로 루프백 TCP 서비스와 Linux의 abstract 유닉스 소켓에는 여전히 접근할 수 있습니다. 가리지 않은 곳의 경로 기반 소켓과 이미 넘겨받은 통신 권한도 남을 수 있습니다. Linux에서는 호출 지연을 줄이기 위해 다시 연 경로 중 `.git`, 체크아웃의 일반 `node_modules`, Playwright의 `ms-playwright` 캐시와 Rustup의 `toolchains`는 검사하지 않습니다. pi-team의 `node_modules/.bin`과 Playwright 패키지 폴더는 예외로 검사합니다. 검사하지 않은 경로의 소켓이나 검사 뒤에 새로 생긴 소켓은 가려지지 않습니다.
 
-브라우저 프로필, 세션, 스냅샷과 스크린샷은 `cd "$TMPDIR"`로 이동한 뒤 임시 폴더에 둡니다. Linux에서는 `~/.agents/skills/playwright/scripts/playwright_cli.sh`의 호스트 절대 경로를 사용합니다. macOS에서는 임시 폴더에서 새로 설치한 실행 파일을 시작할 수 없으므로, 호스트에 이미 설치된 Playwright CLI를 사용하세요. 예를 들어 `node "<설치 경로>/@playwright/cli/playwright-cli.js"`로 실행합니다. 기본 Chromium은 Mach 제한에 걸리므로 임시 Playwright 설정의 `browser.launchOptions.executablePath`에 설치된 `chrome-headless-shell`의 절대 경로를 지정하고 `args`에 `--single-process`, `--disable-gpu`, `--disable-crash-reporter`를 넣습니다. `open`에 `--config "$TMPDIR/<설정 파일>"`을 넘깁니다. 이 모드는 렌더러가 별도 프로세스로 격리되지 않으므로 신뢰할 수 있는 로컬 화면만 엽니다.
+Linux와 macOS 모두 PATH 맨 앞에 놓인 pi-team의 `playwright-cli`를 바로 실행합니다. `playwright-cli open <URL> --browser chromium`으로 열고 `--headed`는 쓰지 않습니다. 외부 `playwright` 스킬은 사용법만 참고하고, `npx`나 `playwright_cli.sh`로 CLI를 다시 내려받지 않습니다. PATH에서 `playwright-cli`를 찾지 못하면 Bash가 `command not found`를 출력하고 종료 코드 127을 반환합니다. 이 경우 일반 샌드박스 명령은 계속 쓸 수 있습니다.
+
+CLI와 맞는 리비전의 Chromium이 호스트의 `PLAYWRIGHT_BROWSERS_PATH`에 있어야 합니다. 기본값은 Linux의 `~/.cache/ms-playwright`(`XDG_CACHE_HOME`을 설정했다면 그 아래)와 macOS의 `~/Library/Caches/ms-playwright`입니다. 브라우저를 열 때 `Executable doesn't exist`가 나오면 샌드박스 밖에서 pi-team 설치 폴더의 `./node_modules/.bin/playwright-cli install-browser chromium`을 실행하세요.
+
+브라우저 프로필, 세션, 스냅샷과 스크린샷은 `cd "$TMPDIR"`로 이동한 뒤 임시 폴더에 둡니다. macOS에서 기본 Chromium은 Mach 제한에 걸리므로 임시 Playwright 설정의 `browser.launchOptions.executablePath`에 설치된 `chrome-headless-shell`의 절대 경로를 지정하고 `args`에 `--single-process`, `--disable-gpu`, `--disable-crash-reporter`를 넣습니다. `open`에 `--config "$TMPDIR/<설정 파일>"`을 넘깁니다. 이 모드는 렌더러가 별도 프로세스로 격리되지 않으므로 신뢰할 수 있는 로컬 화면만 엽니다.
 
 열기, 화면 확인, 갈무리와 종료를 한 bash 호출에 묶습니다. 실패하더라도 자신이 띄운 브라우저와 서버는 종료합니다. macOS에서는 명령이 끝나거나 구성원이 종료 신호를 처리할 때 샌드박스 프로세스 그룹을 정리합니다. 별도 그룹으로 분리된 자식이나 `SIGKILL`로 강제 종료된 구성원까지 정리한다고 보장하지는 않습니다. 호출이 끝나면 임시 폴더를 삭제하고, 삭제에 실패하면 명령 결과와 별도로 경고합니다. 나중에 필요한 관찰 결과는 보고서에 적습니다. 갱신 뒤에는 main 세션에서 `/reload`하고 구성원을 새로 실행해야 샌드박스 bash와 읽기 전용 보고서 저장이 적용됩니다.
 

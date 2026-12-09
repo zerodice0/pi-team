@@ -42,7 +42,25 @@ function checkoutPaths(cwd: string) {
   }
 }
 
-function linuxHomeBinds(cwd: string, scratch: string, homes: string[], privateDirs: string[], env: NodeJS.ProcessEnv) {
+function bundledPlaywrightPaths() {
+  try {
+    const modules = realpathSync(new URL('./node_modules', import.meta.url));
+    // Open only the npm bin directory and the packages its Playwright links need.
+    const dirs = ['.bin', '@playwright/cli', 'playwright', 'playwright-core'].map(name => join(modules, name));
+    for (const dir of dirs) {
+      if (!statSync(dir).isDirectory() || realpathSync(dir) !== dir) return null;
+      accessSync(dir, constants.R_OK | constants.X_OK);
+    }
+    const bin = join(dirs[0], 'playwright-cli');
+    accessSync(bin, constants.X_OK);
+    return statSync(bin).isFile() && realpathSync(bin) === join(dirs[1], 'playwright-cli.js') ? dirs : null;
+  } catch {
+    return null;
+  }
+}
+
+export function linuxHomeBinds(cwd: string, scratch: string, homes: string[], privateDirs: string[], env: NodeJS.ProcessEnv,
+  playwright: string[]) {
   const atHome = (path: string) => homes.some(home => inside(path, home));
   const paths = new Set<string>();
   const installed = new Set<string>();
@@ -59,6 +77,8 @@ function linuxHomeBinds(cwd: string, scratch: string, homes: string[], privateDi
     if (toolCache && !inside(cwd, real)) installed.add(real);
   };
   for (const path of checkoutPaths(cwd)) add(path, { required: true });
+  for (const path of playwright) add(path);
+  const playwrightBinds = playwright.filter(path => paths.has(path));
   for (const home of homes) add(join(home, '.agents', 'skills'));
   if (env.PLAYWRIGHT_BROWSERS_PATH && isAbsolute(env.PLAYWRIGHT_BROWSERS_PATH)) {
     add(env.PLAYWRIGHT_BROWSERS_PATH, { toolCache: basename(env.PLAYWRIGHT_BROWSERS_PATH) === 'ms-playwright' });
@@ -105,8 +125,9 @@ function linuxHomeBinds(cwd: string, scratch: string, homes: string[], privateDi
   const sockets: string[] = [];
   const unreadable: string[] = [];
   const binds = new Set(roots);
-  const dirs = roots.filter(path => statSync(path).isDirectory());
-  // Do not follow symlinks or walk large dependency, Git metadata or installed tool trees.
+  const dirs = [...new Set([...roots.filter(path => statSync(path).isDirectory()), ...playwrightBinds])];
+  // Inspect the reopened CLI packages even when a checkout bind would skip node_modules.
+  // Otherwise do not follow symlinks or walk large dependency, Git metadata or installed tool trees.
   while (dirs.length) {
     const dir = dirs.pop()!;
     if (installed.has(dir) || basename(dir) === 'node_modules' || basename(dir) === '.git') continue;
@@ -139,8 +160,15 @@ function linuxHomeBinds(cwd: string, scratch: string, homes: string[], privateDi
 }
 
 export function reviewerSandboxArgs(platform: NodeJS.Platform, cwd: string, scratch: string, command: string,
-  homes = reviewerHomes(), env: NodeJS.ProcessEnv = {}) {
-  const shell = ['/bin/bash', '--noprofile', '--norc', '-c', command];
+  homes = reviewerHomes(), env: NodeJS.ProcessEnv = {}, playwright = bundledPlaywrightPaths()) {
+  const shell = () => {
+    if (playwright) {
+      env.PATH = `${playwright[0]}:${env.PATH || '/usr/bin:/bin'}`;
+      // The pinned CLI otherwise calls npm to check for updates when it opens a browser.
+      env.NO_UPDATE_NOTIFIER = '1';
+    }
+    return ['/bin/bash', '--noprofile', '--norc', '-c', command];
+  };
   if (platform === 'linux') {
     const atRun = (paths: string[]) => [...paths, ...paths.filter(path => path.startsWith('/run/')).map(path => `/var${path}`)];
     const privatePaths = existing(atRun(privateDirs), 'isDirectory');
@@ -151,9 +179,9 @@ export function reviewerSandboxArgs(platform: NodeJS.Platform, cwd: string, scra
       '--unshare-user', '--disable-userns', '--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session',
       '--ro-bind', '/', '/', '--dev', '/dev', '--remount-ro', '/dev', '--proc', '/proc', '--remount-ro', '/proc',
       ...dirs.flatMap(path => ['--tmpfs', path]), ...sockets.flatMap(path => ['--ro-bind', '/dev/null', path]),
-      ...linuxHomeBinds(cwd, scratch, homes, privatePaths, env),
+      ...linuxHomeBinds(cwd, scratch, homes, privatePaths, env, playwright ?? []),
       // Scratch is writable even when it lives inside one of the masked paths.
-      '--bind', scratch, scratch, ...dirs.flatMap(path => ['--remount-ro', path]), '--chdir', cwd, '--', ...shell,
+      '--bind', scratch, scratch, ...dirs.flatMap(path => ['--remount-ro', path]), '--chdir', cwd, '--', ...shell(),
     ];
   }
   if (platform === 'darwin') return ['-p', `(version 1)
@@ -165,7 +193,7 @@ export function reviewerSandboxArgs(platform: NodeJS.Platform, cwd: string, scra
 ${[...homes, '/private/tmp', '/tmp', '/private/var/folders', '/var/folders'].map(path =>
     `(deny network-outbound (remote unix-socket (subpath ${JSON.stringify(path)})))`).join('\n')}
 (allow network-outbound (remote unix-socket (subpath ${JSON.stringify(scratch)})))
-(deny process-exec (subpath ${JSON.stringify(scratch)}) (literal "/bin/launchctl") (literal "/usr/bin/osascript") (literal "/usr/bin/open"))`, ...shell];
+(deny process-exec (subpath ${JSON.stringify(scratch)}) (literal "/bin/launchctl") (literal "/usr/bin/osascript") (literal "/usr/bin/open"))`, ...shell()];
   throw new Error(`Reviewer bash requires a sandbox; ${platform} is not supported.`);
 }
 

@@ -30,5 +30,8 @@
     "@types/node": "22.20.5",
     "typebox": "1.3.27",
     "typescript": "6.0.3"
+  },
+  "dependencies": {
+    "@playwright/cli": "0.1.25"
   }
 }

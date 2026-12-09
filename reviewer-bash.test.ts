@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,9 @@ import { test } from 'node:test';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { memberToolGuard } from './child.ts';
 import { reviewerBashEntry } from './presets.ts';
-import reviewerBash, { reviewerBashOperations, reviewerSandboxArgs } from './reviewer-bash.ts';
+import reviewerBash, { linuxHomeBinds, reviewerBashOperations, reviewerSandboxArgs } from './reviewer-bash.ts';
+
+const playwrightBin = realpathSync(new URL('./node_modules/.bin', import.meta.url));
 
 function guard() {
   const api = {
@@ -78,6 +81,8 @@ test('reviewer bash wraps the command and cleans scratch even if the wrapper fai
     scratch = env?.TMPDIR;
     assert.ok(scratch && existsSync(scratch));
     assert.equal(env?.HOME, scratch);
+    assert.equal(env?.PATH?.split(':')[0], playwrightBin);
+    assert.equal(env?.NO_UPDATE_NOTIFIER, '1');
     for (const key of Object.keys(unsafe)) assert.equal(env?.[key], undefined, key);
     assert.deepEqual(args.slice(args.indexOf('--ro-bind'), args.indexOf('--ro-bind') + 3), ['--ro-bind', '/', '/']);
     assert.deepEqual(args.slice(args.indexOf('--bind'), args.indexOf('--bind') + 3), ['--bind', scratch, scratch]);
@@ -87,7 +92,9 @@ test('reviewer bash wraps the command and cleans scratch even if the wrapper fai
   const result = await operations.exec(command, process.cwd(), { env: unsafe, onData() {} });
   assert.equal(result.exitCode, 1);
   assert.ok(scratch && !existsSync(scratch));
-  const mac = reviewerSandboxArgs('darwin', '/repo', '/private/tmp/pi-review', 'echo ok', ['/Users/reviewer']);
+  const env = { PATH: '/usr/bin:/bin' };
+  const mac = reviewerSandboxArgs('darwin', '/repo', '/private/tmp/pi-review', 'echo ok', ['/Users/reviewer'], env);
+  assert.equal(env.PATH, `${playwrightBin}:/usr/bin:/bin`);
   assert.equal(mac[0], '-p');
   assert.ok(mac[1].includes('(deny file-write*)\n(allow file-write* (subpath "/private/tmp/pi-review"))'));
   assert.ok(mac[1].includes('(deny mach-lookup mach-register appleevent-send)'));
@@ -98,6 +105,39 @@ test('reviewer bash wraps the command and cleans scratch even if the wrapper fai
   }
   assert.match(mac[1], /deny process-exec \(subpath "\/private\/tmp\/pi-review"\).*\/bin\/launchctl.*\/usr\/bin\/osascript.*\/usr\/bin\/open/);
   assert.deepEqual(mac.slice(2), ['/bin/bash', '--noprofile', '--norc', '-c', 'echo ok']);
+});
+
+test('Linux reopens the bundled Playwright directories read-only and masks their sockets', async t => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'pw-'));
+  const server = createServer();
+  t.after(async () => {
+    try {
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+  const repo = join(home, 'repo');
+  const install = join(home, 'pi');
+  const scratch = join(home, 'scratch');
+  for (const dir of [scratch, join(install, '.git'), join(repo, '.git')]) mkdirSync(dir, { recursive: true });
+  const paths = ['.bin', '@playwright/cli', 'playwright', 'playwright-core'].map(name => join(install, 'node_modules', name));
+  for (const path of paths) mkdirSync(path, { recursive: true });
+  const socket = join(paths[3], 's');
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
+  for (const cwd of [repo, install]) {
+    const args = linuxHomeBinds(cwd, scratch, [home], [], {}, paths);
+    const hasReadOnly = (source: string, target = source) => args.some((arg, i) =>
+      arg === '--ro-bind' && args[i + 1] === source && args[i + 2] === target);
+    for (const path of cwd === repo ? paths : [install]) assert.ok(hasReadOnly(path), path);
+    assert.ok(hasReadOnly('/dev/null', socket));
+  }
+});
+
+test('Bash exits 127 when no CLI is on PATH', () => {
+  const env = { PATH: '/dev/null', LC_ALL: 'C' };
+  const args = reviewerSandboxArgs('darwin', '/repo', '/private/tmp/pi-review', 'playwright-cli --version', [], env, null);
+  const result = spawnSync(args[2], args.slice(3), { env, encoding: 'utf8' });
+  assert.equal(result.status, 127);
+  assert.match(result.stderr, /playwright-cli: command not found/);
 });
 
 test('reviewer bash refuses execution if the required sandbox is missing', async () => {
@@ -120,9 +160,30 @@ test('a cleanup failure is reported without replacing the command result or erro
 });
 
 const platformTool = process.platform === 'linux' ? '/usr/bin/bwrap' : process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : '';
-test('the real sandbox blocks repository writes and host IPC paths but allows scratch writes', {
-  skip: process.env.PI_TEAM_REVIEWER_SANDBOX_TEST !== '1' || !existsSync(platformTool),
-}, async t => {
+const skipRealSandbox = process.env.PI_TEAM_REVIEWER_SANDBOX_TEST !== '1' || !existsSync(platformTool);
+test('the real sandbox can run the bundled Playwright CLI with no network', { skip: skipRealSandbox }, async t => {
+  const cwd = mkdtempSync(join(realpathSync(userInfo().homedir), '.pr-cli-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+  const output: Buffer[] = [];
+  const ops = reviewerBashOperations(process.platform, undefined, async (tool, args, cwd, { env, onData }) => {
+    if (process.platform === 'linux') args.unshift('--unshare-net');
+    else args[1] += '\n(deny network*)';
+    const result = spawnSync(tool, args, { cwd, env, timeout: 10_000 });
+    if (result.stdout) onData(result.stdout);
+    if (result.stderr) onData(result.stderr);
+    if (result.error) throw result.error;
+    return { exitCode: result.status ?? 1 };
+  });
+  const r = await ops.exec(`test ! -e "$npm_config_cache" && playwright-cli --version && test ! -e "$npm_config_cache"`, cwd, {
+    onData: data => output.push(data),
+  });
+  const text = Buffer.concat(output).toString().trim();
+  assert.equal(r.exitCode, 0, text);
+  assert.equal(text, manifest.dependencies['@playwright/cli']);
+});
+
+test('the real sandbox blocks repository writes and host IPC paths but allows scratch writes', { skip: skipRealSandbox }, async t => {
   const linux = process.platform === 'linux';
   const home = mkdtempSync(join(userInfo().homedir, '.pr-'));
   const tmp = mkdtempSync('/tmp/pi-r-ipc-');

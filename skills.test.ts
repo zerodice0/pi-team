@@ -136,6 +136,10 @@ test('member report instructions follow their actual tool capabilities', () => {
         assert.ok(def.tools.includes('bash') && def.skills.includes('playwright'));
         assert.match(prompt, /working[^\n]*diff|uncommitted changes directly with git diff/);
         assert.match(prompt, /cited line, traced failure path, or reproduced by execution/);
+        const { systemPrompt } = roleAgent('mix', role, { ...item, prompt: '' }, mode);
+        assert.match(systemPrompt, /call the pinned pi-team `playwright-cli` from PATH.*do not use `npx` or `playwright_cli\.sh`/);
+        assert.doesNotMatch(prompt, /\/scripts\/playwright_cli\.sh|playwright-cli\.js/);
+        assert.match(systemPrompt, /`--browser chromium` in headless mode.*On macOS.*chrome-headless-shell/);
       }
       assert.match(prompt, /Save the full report and step notes as separate, unique Markdown files under ~\/\.cache\/pi-team\/reports\//);
       assert.match(prompt, /In the full report, use Result; Checks \(outcomes and not run\); Open issues\./);
