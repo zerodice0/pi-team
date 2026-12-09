@@ -147,8 +147,8 @@ const controlKey = (root: string) => {
   return readData<string>(path) ?? (writeData(path, randomBytes(16).toString('hex'), true), readData<string>(path)!);
 };
 const identity = (root: string, config: BuiltInConfig) => createHash('sha256').update(JSON.stringify([`${decisionNamespace}-v3`, root, config.bind, config.port, controlKey(root)])).digest('hex');
-const health = () => new Promise<string>(resolve => {
-  const socket = createConnection({ host: '127.0.0.1', port: decisionLockPort });
+const health = (lockPort: number) => new Promise<string>(resolve => {
+  const socket = createConnection({ host: '127.0.0.1', port: lockPort });
   let value = '';
   const done = () => { socket.destroy(); resolve(value); };
   socket.setTimeout(250, done).on('error', done).on('end', done);
@@ -177,12 +177,13 @@ async function nodeExecutable() {
   }
 }
 
-export async function ensureDecisionServer(root: string, config: BuiltInConfig) {
+// Integration tests supply an isolated control port so they never touch the host's shared daemon.
+export async function ensureDecisionServer(root: string, config: BuiltInConfig, lockPort = decisionLockPort) {
   mkdir(root);
   const real = realpathSync(root);
   const expected = identity(real, config);
   const matching = async () => {
-    const found = await health();
+    const found = await health(lockPort);
     if (found && found !== expected) throw new Error('Another pi-team decision server is active with a different configuration or data directory.');
     return found === expected;
   };
@@ -199,14 +200,16 @@ export async function ensureDecisionServer(root: string, config: BuiltInConfig) 
     const stderr = openSync(log, 'a', 0o600);
     try {
       const entry = fileURLToPath(new URL('./decision-daemon.ts', import.meta.url));
-      const child = spawn(node, [entry, real, JSON.stringify(config)], {
+      const args = [entry, real, JSON.stringify(config)];
+      if (lockPort !== decisionLockPort) args.push(String(lockPort));
+      const child = spawn(node, args, {
         detached: true, stdio: ['ignore', 'ignore', stderr], windowsHide: true,
       });
       child.on('error', logFailure);
       child.unref();
     } finally { closeSync(stderr); }
   } else {
-    void startDecisionDaemon(real, config, true).catch(logFailure);
+    void startDecisionDaemon(real, config, true, lockPort).catch(logFailure);
   }
   const until = Date.now() + 4000;
   do {
@@ -216,7 +219,7 @@ export async function ensureDecisionServer(root: string, config: BuiltInConfig) 
   throw new Error(`Decision server did not start. See ${log} for details.`);
 }
 
-export async function startDecisionDaemon(root: string, config: BuiltInConfig, inProcess = false) {
+export async function startDecisionDaemon(root: string, config: BuiltInConfig, inProcess = false, lockPort = decisionLockPort) {
   let server: ReturnType<typeof decisionServer> | undefined;
   let ready = false;
   const expected = identity(root, config);
@@ -225,7 +228,7 @@ export async function startDecisionDaemon(root: string, config: BuiltInConfig, i
     server.once('error', reject);
     server.listen({ host, port, exclusive: true }, () => { server.removeListener('error', reject); resolve(); });
   });
-  await listen(control, decisionLockPort, '127.0.0.1');
+  await listen(control, lockPort, '127.0.0.1');
   try {
     pruneDecisions(root);
     server = decisionServer(root, config);

@@ -18,7 +18,7 @@ import { decisionServer, ensureDecisionServer } from './decision-server.ts';
 import { createTailscaleRunner, type TailscaleRunner } from './decision-setup.ts';
 import { mainHerdrState } from './herdr-status.ts';
 import { teamCompletions } from './index.ts';
-import { decisionConfig, decisionLifetime, decisionLockPort, defaultDecisionPort, formName, makeSlug, mkdir, pageDir, pageSlugs, publicDir, readOutcome, readPage, retired, saveOutcome, savePage, type Owner, type Pending } from './decision-store.ts';
+import { decisionConfig, decisionLifetime, defaultDecisionPort, formName, makeSlug, mkdir, pageDir, pageSlugs, publicDir, readOutcome, readPage, retired, saveOutcome, savePage, type Owner, type Pending } from './decision-store.ts';
 
 const run = promisify(execFile);
 const loopback = '127.0.0.1';
@@ -41,12 +41,18 @@ function temporary(t: TestContext) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
-async function listen(server: ReturnType<typeof createServer>) {
+async function listen(server: ReturnType<typeof createNetServer> | ReturnType<typeof createServer>) {
   server.listen(0, loopback);
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   return address.port;
+}
+async function availablePort() {
+  const reserve = createNetServer();
+  const port = await listen(reserve);
+  const closed = once(reserve, 'close'); reserve.close(); await closed;
+  return port;
 }
 function connected(port: number) {
   return new Promise<boolean>(resolve => {
@@ -331,13 +337,14 @@ test('the daemon serves a git checkout copy without node_modules and logs real b
   const port = await listen(reserve);
   t.after(() => { reserve.close(); });
   const cfg = { bind: loopback, port };
-  const args = ['--input-type=module', '-e', `import { ensureDecisionServer } from './decision-server.ts'; await ensureDecisionServer(${JSON.stringify(root)}, ${JSON.stringify(cfg)});`];
+  const lockPort = await availablePort();
+  const args = ['--input-type=module', '-e', `import { ensureDecisionServer } from './decision-server.ts'; await ensureDecisionServer(${JSON.stringify(root)}, ${JSON.stringify(cfg)}, ${lockPort});`];
   await assert.rejects(run(process.execPath, args, { cwd: copy, timeout: 6000 }), /Decision server did not start\. See .*daemon\.log/);
   assert.match(readFileSync(join(root, 'daemon.log'), 'utf8'), new RegExp(`EADDRINUSE.*${port}`));
   const released = once(reserve, 'close'); reserve.close(); await released;
 
   // Keep the subprocess handle so the test can always stop its own daemon.
-  const child = spawn(process.execPath, ['decision-daemon.ts', root, JSON.stringify(cfg)], { cwd: copy, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, ['decision-daemon.ts', root, JSON.stringify(cfg), String(lockPort)], { cwd: copy, stdio: ['ignore', 'ignore', 'pipe'] });
   const exited = once(child, 'exit');
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
@@ -352,12 +359,13 @@ test('an embedded runtime without a Node CLI falls back to a server that does no
   const dir = temporary(t);
   const reserve = createServer();
   const port = await listen(reserve);
+  const lockPort = await availablePort();
   const released = once(reserve, 'close'); reserve.close(); await released;
   const cfg = { bind: loopback, port };
   const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
     import { ensureDecisionServer } from './decision-server.ts';
     Object.defineProperty(process.versions, 'bun', { value: 'test' });
-    await ensureDecisionServer(${JSON.stringify(dir)}, ${JSON.stringify(cfg)});
+    await ensureDecisionServer(${JSON.stringify(dir)}, ${JSON.stringify(cfg)}, ${lockPort});
     console.log((await fetch('http://${loopback}:${port}/')).status);
   `], { cwd: repo, env: { ...process.env, PATH: '' }, timeout: 5000 });
   assert.equal(stdout.trim(), '404');
@@ -367,10 +375,9 @@ test('an embedded runtime without a Node CLI falls back to a server that does no
 test('a process that holds the control port cannot pass as the decision server by echoing public settings', async t => {
   const dir = temporary(t);
   const squatter = createNetServer(socket => socket.end(createHash('sha256').update(JSON.stringify([['pi-team', 'decision'].join('-') + '-v2', realpathSync(dir), loopback, 47999])).digest('hex')));
-  squatter.listen({ host: loopback, port: decisionLockPort, exclusive: true });
-  try { await once(squatter, 'listening'); } catch (e) { return t.skip(String(e)); }
+  const lockPort = await listen(squatter);
   t.after(() => { squatter.close(); });
-  await assert.rejects(ensureDecisionServer(dir, { bind: loopback, port: 47999 }), /different configuration or data directory/);
+  await assert.rejects(ensureDecisionServer(dir, { bind: loopback, port: 47999 }, lockPort), /different configuration or data directory/);
   assert.match(readFileSync(join(dir, 'control.key'), 'utf8'), /^"[a-f0-9]{32}"\n$/);
 });
 
@@ -933,10 +940,12 @@ test('real shared daemon, browser-like curl submission and Pi extension delivery
   const dir = mkdtempSync(join(tmpdir(), 'pi-decision-e2e-'));
   const reserve = createServer();
   const port = await listen(reserve);
+  const lockPort = await availablePort();
   const closed = once(reserve, 'close'); reserve.close(); await closed;
   const config = () => ({ bind: loopback, port });
-  const first = session(dir, 'main:e2e', config);
-  const second = session(dir, 'lead:e2e', config);
+  const ensure: typeof ensureDecisionServer = (root, cfg) => ensureDecisionServer(root, cfg, lockPort);
+  const first = session(dir, 'main:e2e', config, ensure);
+  const second = session(dir, 'lead:e2e', config, ensure);
   try {
     writeFileSync(join(dir, 'frame.png'), png);
     first.start(); second.start();
@@ -964,6 +973,6 @@ test('real shared daemon, browser-like curl submission and Pi extension delivery
     first.stop(); second.stop();
     rmSync(dir, { recursive: true, force: true });
     // The detached daemon owns the lock and shuts itself down when its last page finishes.
-    await delay(async () => !await connected(port) && !await connected(decisionLockPort), 34_000);
+    await delay(async () => !await connected(port) && !await connected(lockPort), 34_000);
   }
 });
