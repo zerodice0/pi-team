@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { nativeRun, teamMember } from './child.ts';
+import { memberToolGuard, nativeRun, teamMember } from './child.ts';
 import { findMainTeam } from './main-team.ts';
 import { readPresets, registerModels } from './presets.ts';
 import { git } from './registry.ts';
@@ -14,6 +14,7 @@ export default async function models(pi: ExtensionAPI) {
   if (team) teamMember(pi, team, presets);
   else {
     registerModels(pi, presets, undefined, { skipOrchestrator: true });
+    memberToolGuard(pi, presets);
     skillGate(pi);
   }
   await nativeRun(pi);

@@ -10,7 +10,7 @@ pi install git:github.com/zerodice0/pi-team
 npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
 ```
 
-pi는 저장소를 `~/.pi/agent/git/github.com/zerodice0/pi-team`에 받아 두고, `pi update --extensions`로 다른 확장과 함께 최신 `main`으로 갱신합니다. pi-team만 갱신하려면 `pi update git:github.com/zerodice0/pi-team`을 실행합니다. 갱신한 뒤 실행 중인 세션은 `/reload`해야 새 코드를 쓰며, 그때까지 입력창 위에 갱신 알림 줄이 나옵니다.
+pi는 저장소를 `~/.pi/agent/git/github.com/zerodice0/pi-team`에 받아 두고, `pi update --extensions`로 다른 확장과 함께 최신 `main`으로 갱신합니다. pi-team만 갱신하려면 `pi update git:github.com/zerodice0/pi-team`을 실행합니다. 갱신한 뒤 실행 중인 세션은 `/reload`해야 새 코드를 쓰며, 그때까지 입력창 위에 갱신 알림 줄이 나옵니다. reviewer의 샌드박스 bash와 읽기 전용 구성원의 보고서용 `write`를 적용하려면 기존 main 세션에서 `/reload`한 뒤 구성원을 새로 실행하세요.
 
 pi-team은 구성원을 직접 실행하므로 다른 확장이 필요하지 않습니다. 예전 안내에 따라 설치한 pi-subagents는 pi-team이 더 이상 쓰지 않습니다. 다른 용도로 쓰지 않는다면 `pi remove npm:pi-subagents`로 지워도 됩니다.
 
@@ -142,7 +142,7 @@ export PI_CACHE_RETENTION=long
 - `tools` 목록에 `bash`, `write`, `edit`을 넣는 것
 - preset을 통째로 대체하거나 상속하면서 역할을 다시 정의할 때, 하위 층에서 그 역할에 없던 `bash`, `write`, `edit`이 생기는 것. 하위 층이 `tools` 목록으로 제한한 역할은 그 제한을 유지합니다
 - 하위 층에 없던 `image` 역할을 추가하는 것. 이 역할은 사용자의 Codex 인증으로 이미지를 만드는 확장을 실으므로 거부합니다
-- 하위 층이나 상속받은 preset에 없는 새 역할을 `tools`와 `readOnly` 없이 추가하는 것. 이런 역할은 기본 도구(write·edit·bash 포함)를 받지 않고 읽기 전용으로 시작하며, 이 경우도 경고로 알립니다. `tools`에 읽기 도구만 적으면 그대로 적용합니다.
+- 하위 층이나 상속받은 preset에 없는 새 역할을 `tools`와 `readOnly` 없이 추가하는 것. 이런 역할은 읽기 전용으로 시작합니다. `write`는 보고서 폴더로 한정하며 `edit`와 `bash`는 주지 않습니다. 이 경우도 경고로 알립니다. `tools`에 읽기 도구만 적으면 그대로 적용합니다.
 
 무시한 항목은 해당 preset의 경고로 한 번 알려 주며, `/team preset show`와 팀 시작 결과에 나옵니다. 모델, 스킬, `prompt`, `max`, `description`과 새 역할 추가는 적용되지만, 새 역할은 위처럼 읽기 전용으로 시작합니다. 확장, MCP, 권한 확대가 필요하면 `~/.pi/agent/teams/presets.json`에 씁니다. 호스트 파일과 기본 preset에는 이 제한이 없습니다.
 
@@ -161,7 +161,7 @@ export PI_CACHE_RETENTION=long
 | `optionalSkills` | 팀원에게 줄 선택 스킬 이름을 나열합니다. `skills`와 같은 이름 형식을 쓰지만, 검색할 수 없거나 모델 호출이 비활성화된 스킬은 팀원의 목록과 `team_skills`의 기본 목록에서 뺍니다. 같은 이름을 `skills`에도 넣으면 필수 스킬로 남습니다. |
 | `core` | 핵심 스킬의 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 본문이 매 턴 실리므로 역할의 기본 작업 방식을 정하는 스킬만 넣습니다. 기본 preset에서 `animator`는 `opentoonz-native-animation`을, `modeler`는 `blender-core`와 `model-delivery-checks`를, `video-editor`는 `video-edit-process`를 핵심 스킬로 씁니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
 | `mcp` | 팀원 전용 확장 이름 목록. MCP 서버를 쓰는 `blender`와 `rea`, 그리고 읽기 전용 검토 도구 `repo_*`를 등록하는 `review`가 있습니다. `review`는 `scout`, `reviewer`, `ux-reviewer`, `security-reviewer`에 지정되어 있으며, 이 도구들은 쓰기 도구가 아니므로 `readOnly` 판정과 보고 파일 요구에 영향을 주지 않습니다. [검토 도구](roles-and-skills.md#읽기-전용-검토-도구와-운영-명령) |
-| `tools`, `extensions`, `readOnly`, `max`, `prompt` | 도구 목록, 팀원 전용 확장, 읽기 전용 여부, 동시 실행 상한, 추가 프롬프트. `readOnly`는 `write`와 `edit` 도구만 뺍니다. `bash`를 함께 준 역할(기본 preset의 `security-reviewer`)은 bash로 파일을 쓸 수 있으므로, 읽기 전용은 강제 장치가 아니라 프롬프트로 지키는 약속입니다. |
+| `tools`, `extensions`, `readOnly`, `max`, `prompt` | 도구 목록, 팀원 전용 확장, 읽기 전용 여부, 동시 실행 상한, 추가 프롬프트. `readOnly`는 `edit`를 빼고 `write`를 `~/.cache/pi-team/reports/` 아래로 제한합니다. 기본 `reviewer`의 `bash`는 샌드박스에서만 실행합니다. `security-reviewer`처럼 `bash`를 별도로 받은 다른 역할에는 이 샌드박스가 적용되지 않으므로, bash로 파일을 바꾸지 않는다는 조건은 프롬프트로 지킵니다. |
 
 ```json
 "modeler": {

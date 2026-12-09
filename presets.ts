@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
@@ -248,11 +249,11 @@ export function presetCatalog(cwd: string): Catalog {
       const restored: string[] = [];
       const was = lower ? lowerRoles(name) : {};
       for (const [role, before] of Object.entries(was)) {
-        const now = resolved[role];
+        let now = resolved[role];
         if (!now) continue;
-        if (before.readOnly === true && now.readOnly !== true) { resolved[role] = { ...now, readOnly: true }; restored.push(`${role}: readOnly dropped`); continue; }
+        if (before.readOnly === true && now.readOnly !== true) { now = resolved[role] = { ...now, readOnly: true }; restored.push(`${role}: readOnly dropped`); }
         const had = memberTools(role, before).base;
-        const widened = [...widenedTools].filter(tool => !had.includes(tool) && memberTools(role, now).base.includes(tool));
+        const widened = [...widenedTools].filter(tool => !(tool === 'write' && now.readOnly) && !had.includes(tool) && memberTools(role, now).base.includes(tool));
         if (!widened.length) continue;
         resolved[role] = { ...now, tools: memberTools(role, now).base.filter(tool => !widened.includes(tool)) };
         restored.push(`${role}: ${widened.join('/')} dropped`);
@@ -273,7 +274,7 @@ export function presetCatalog(cwd: string): Catalog {
       const messages = Object.values(dropped);
       if (messages.length) catalog.dropped[name] = dropped;
       const skipped = [...(ignored[name] ?? []), ...restored];
-      const notes = [...messages, ...(added.length ? [`${repoPath} adds ${added.join(', ')} without a tools list or readOnly, so ${added.length > 1 ? 'they are' : 'it is'} read-only (no write, edit or bash). Set tools or readOnly in the file, or put write access in ${hostPath}.`] : []), ...(skipped.length ? [`${repoPath} may not load extensions or MCP servers, lift readOnly, or add bash, write or edit to a role's tools; ignored: ${skipped.join('; ')}. Put these in ${hostPath}.`] : [])];
+      const notes = [...messages, ...(added.length ? [`${repoPath} adds ${added.join(', ')} without a tools list or readOnly, so ${added.length > 1 ? 'they are' : 'it is'} read-only (write limited to reports, no edit or bash). Set tools or readOnly in the file, or put write access in ${hostPath}.`] : []), ...(skipped.length ? [`${repoPath} may not load extensions or MCP servers, lift readOnly, or add bash, write or edit to a role's tools; ignored: ${skipped.join('; ')}. Put these in ${hostPath}.`] : [])];
       if (notes.length) catalog.warnings[name] = notes.map(message => `Warning: ${message}`);
       if (typeof def.description === 'string') catalog.descriptions[name] = def.description;
     } catch (e) { catalog.problems[name] = e instanceof Error ? e.message : String(e); }
@@ -305,19 +306,20 @@ export const childEntry = fileURLToPath(new URL('./child.ts', import.meta.url));
 // The member extension of main-mode members: registers the role virtual models (members never load the
 // parent's extensions, so without it team/<preset>.<role> is unknown there) and reports the run.
 export const modelsEntry = fileURLToPath(new URL('./models.ts', import.meta.url));
+export const reviewerBashEntry = fileURLToPath(new URL('./reviewer-bash.ts', import.meta.url));
 function memberTools(role: string, item: Role) {
   const defaults = role === 'image' ? ['read', 'codex_generate_image'] : item.readOnly ? ['read', 'grep', 'find', 'ls'] : ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'];
-  const excludeTools = item.readOnly ? ['write', 'edit'] : [];
+  const excludeTools = item.readOnly ? ['edit'] : [];
   const mcp = item.mcp ?? [];
   const base = [...new Set([...(item.tools ?? defaults), ...mailTools, ...mcp.flatMap(name => mcpServers[name].tools),
-    ...(role === 'vision' ? ['read'] : []), ...(role === 'image' ? ['codex_generate_image'] : [])])]
+    ...(item.readOnly ? ['write'] : []), ...(role === 'vision' ? ['read'] : []), ...(role === 'image' ? ['codex_generate_image'] : [])])]
     .filter(tool => !excludeTools.includes(tool));
   return { base, excludeTools };
 }
 const readOnlyTools = new Set(['read', 'grep', 'find', 'ls', ...mailTools, ...reviewToolNames]);
 export const reportFilesRequired = (role: string, item?: Role) =>
   !item || !!item.extensions?.length || memberTools(role, item).base.some(tool =>
-    !readOnlyTools.has(tool) && !(tool === 'bash' && item.readOnly));
+    !readOnlyTools.has(tool) && !(item.readOnly && (tool === 'write' || tool === 'bash')));
 
 // Deliver project rules through context inheritance, core skills in the prompt, and the task as a brief.
 export function roleAgent(preset: string, role: string, item: Role, mode: 'team' | 'main' = 'team', repo?: RepoSkills, catalog = roleSkillCatalog(repo?.root)) {
@@ -331,11 +333,13 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
   const mcp = item.mcp ?? [];
   const filesRequired = reportFilesRequired(role, item);
   // A tool can save artifacts without being able to write a text report (for example image generation).
-  const canWriteReport = !item.readOnly && base.some(tool => tool === 'write' || tool === 'edit' || tool === 'bash');
+  const canWriteReport = base.some(tool => tool === 'write' || tool === 'edit' || tool === 'bash');
+  const sandboxed = role === 'reviewer' && base.includes('bash');
   // Roles that only read and search are never held back by the skill choice, so they do not need its tool.
   const tools = base.some(gatedTool) ? [...base, skillSkipTool] : base;
   const gated = tools.includes(skillSkipTool);
-  const memberExtensions = [...new Set([...(main ? [modelsEntry] : []), ...(item.extensions ?? []), ...mcp.map(name => mcpServers[name].extension), ...(role === 'image' ? [imageEntry] : [])])];
+  const memberExtensions = [...new Set([...(main ? [modelsEntry] : []), ...(item.extensions ?? []), ...mcp.map(name => mcpServers[name].extension),
+    ...(role === 'image' ? [imageEntry] : []), ...(sandboxed ? [reviewerBashEntry] : [])])];
   const lead = main ? 'the main session' : 'the lead';
   const systemPrompt = [
     main
@@ -348,10 +352,12 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     ...core.found.map(s => `Core skill ${s.name}: this is how you work in this role, so follow it. Its whole text is below; do not read its SKILL.md again. Its other files are in ${s.dir}; resolve its relative paths there.\n\n${s.body}`),
     gated && skills.length ? `Your listed skills are how this role works, not optional reading. Before your first command, edit or other tool that changes anything, check them against the brief and the project rules and read the whole SKILL.md of each one that fits with the read tool (no offset or limit), starting with any skill the project rules or the brief name for this kind of work; if none fits, call ${skillSkipTool} with the reason. Other tools are refused until then.` : '',
     gated && (skills.length || core.found.length) ? 'A skill you follow sets the method; the brief\'s time box sets how much you do. When time is short, cut the scope of the work and report what is left; do not skip the steps or the documents the skill requires, and do not read them in part. A SKILL.md often sends you to documents in its own folder (references/…) for part of the work: read the ones it names for your task whole before that step. After your context is compacted the skill text is gone from it, so you will be asked to read again what your current step needs.' : '',
-    'Follow the brief\'s Limits: append to the notes file after each step and stop to report before the time box ends, even if unfinished. If the brief leaves a choice open, take the safer option and state it.',
-    canWriteReport
-      ? 'Save the full report before replying. Use the report path in the brief. If none is given, use a unique Markdown file under ~/.cache/pi-team/reports/: that report file is allowed even if it is outside the repository or worktree write scope. Keep writing any other reports and artifacts the work requires.'
-      : 'Put the full report in your final answer, but keep it concise.',
+    `Follow the brief's Limits: ${canWriteReport ? 'append to the notes file after each step and ' : ''}stop to report before the time box ends, even if unfinished. If the brief leaves a choice open, take the safer option and state it.`,
+    item.readOnly
+      ? 'Save the full report and step notes as separate, unique Markdown files under ~/.cache/pi-team/reports/. Use the paths from the brief only if they are inside that directory; otherwise choose unique paths there. To append, read your current notes and use write to save them with the new entry added; edit is unavailable.'
+      : canWriteReport
+        ? 'Save the full report before replying. Use the report path in the brief. If none is given, use a unique Markdown file under ~/.cache/pi-team/reports/: that report file is allowed even if it is outside the repository or worktree write scope. Keep writing any other reports and artifacts the work requires.'
+        : 'Put the full report in your final answer, but keep it concise.',
     canWriteReport
       ? 'If you saved the full report, the short final answer is itself the summary: give the outcome, only the facts, blockers or questions the coordinator needs for the next step or to tell the user, and a line "Full report: <path>" with the absolute path. Do not add a separate Summary or repeat the full report. If you could not save it, put the full report in your final answer, but keep it concise.'
       : '',
@@ -362,6 +368,7 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     'Keep your context small; it is re-read on every turn. Read large files with line ranges or rg instead of printing whole files, except a skill you follow: read its SKILL.md whole, since the later sections carry the procedure and the documents to read next. Do not reread a file or image you already have unless it changed. When you are resumed for a follow-up, build on what you already read.',
     role === 'vision' ? 'Use `read` on the supplied image path and describe the actual visual content.' : '',
     role === 'image' ? 'Use codex_generate_image with save="custom", saveDir="artifacts", outputFormat="png". Report the saved PNG path or the exact tool error; do not substitute another image generator.' : '',
+    sandboxed ? `For headless Chromium on Linux use ${join(homedir(), '.agents', 'skills', 'playwright', 'scripts', 'playwright_cli.sh')} (not the skill's $CODEX_HOME). The sandbox gives each bash call a fresh HOME and TMPDIR. Run browser commands from TMPDIR, open with --browser chromium and never use --headed. On macOS, use a host-installed Playwright CLI (for example, run its playwright-cli.js with node); execution from scratch is blocked. Use a temporary Playwright --config with the installed chrome-headless-shell executable and --single-process, --disable-gpu, and --disable-crash-reporter in browser.launchOptions.args (see docs/roles-and-skills.md); visit only trusted local pages in this mode. Keep navigation, snapshots, screenshots, and cleanup in the same bash call; temporary files are deleted when the call ends. Close the browser and stop the servers you started, even after a failed check, as the global test cleanup rules require.` : '',
     ...mcp.map(name => mcpServers[name].prompt.replaceAll('team worktree', main ? 'repository' : 'team worktree')),
     item.prompt?.trim().replaceAll('team worktree', main ? 'repository' : 'team worktree'),
     repo?.names.length ? `The repository ships its own skills (${repo.names.join(', ')}). When a task matches one, read it before starting; where it and a general skill both fit, follow the repository's.` : '',

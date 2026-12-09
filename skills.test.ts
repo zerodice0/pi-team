@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { getAgentDir, loadSkills } from '@earendil-works/pi-coding-agent';
 import { blenderTools, toolName } from './blender-mcp/extension.ts';
 import { routingGuide } from './lifecycle.ts';
-import { presetCatalog, reportFilesRequired, roleAgent, type Role } from './presets.ts';
+import { presetCatalog, reportFilesRequired, reviewerBashEntry, roleAgent, type Role } from './presets.ts';
 import { blenderSkillsDir, coreSkills, inside, isRepoSkill, leadSkillArgs, repoSkills, repoSkillsForRole, roleSkillsDir, skillCatalog } from './skills.ts';
 import defaults from './presets.default.json' with { type: 'json' };
 
@@ -127,12 +127,21 @@ test('member report instructions follow their actual tool capabilities', () => {
     for (const role of ['scout', 'reviewer', 'vision', 'ux-reviewer', 'security-reviewer', 'art-reviewer'] as const) {
       const item = { ...base[role], models: [] };
       assert.equal(reportFilesRequired(role, item), false);
-      const prompt = roleAgent('mix', role, item, mode).systemPrompt;
-      assert.match(prompt, /Put the full report in your final answer, but keep it concise/);
-      assert.match(prompt, /Open with a Summary well under 1,500 characters: the outcome or verdict in 1–2 sentences, open issues and remaining risks\. Say none where applicable\. Do not repeat the Summary at the end\./);
+      const def = roleAgent('mix', role, item, mode);
+      const prompt = def.systemPrompt;
+      assert.ok(def.tools.includes('write'));
+      assert.ok(!def.tools.includes('edit') && def.excludeTools.includes('edit'));
+      assert.equal(def.memberExtensions.includes(reviewerBashEntry), role === 'reviewer');
+      if (role === 'reviewer') {
+        assert.ok(def.tools.includes('bash') && def.skills.includes('playwright'));
+        assert.match(prompt, /working[^\n]*diff|uncommitted changes directly with git diff/);
+        assert.match(prompt, /cited line, traced failure path, or reproduced by execution/);
+      }
+      assert.match(prompt, /Save the full report and step notes as separate, unique Markdown files under ~\/\.cache\/pi-team\/reports\//);
       assert.match(prompt, /In the full report, use Result; Checks \(outcomes and not run\); Open issues\./);
       assert.match(prompt, /put the verdict and every P0 or P1 finding with its evidence in the final answer/);
-      assert.doesNotMatch(prompt, /changed files|artifacts|Full report: <path>/i);
+      assert.match(prompt, /If you saved the full report[^\n]+Full report: <path>/);
+      assert.doesNotMatch(prompt, /changed files|artifacts/i);
     }
     const image = roleAgent('mix', 'image', { ...base.image, models: [] }, mode).systemPrompt;
     assert.match(image, /Put the full report in your final answer, but keep it concise/);

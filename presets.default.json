@@ -43,12 +43,14 @@
           "mcp": [
             "review"
           ],
-          "description": "Read-only review of a member's changes before they reach the user: correctness, regressions, missed requirements; findings P0-P2 with evidence and a verdict",
+          "description": "Read-only code review with sandboxed bash and headless browser checks: correctness, regressions, and missed requirements; P0-P2 findings with evidence and a verdict",
           "models": [
             "@deep"
           ],
+          "skills": ["playwright"],
+          "tools": ["read", "grep", "find", "ls", "bash"],
           "readOnly": true,
-          "prompt": "Lead with the verdict and the evidence for it, not an overall impression. Point to the exact places that need a change and explain why; do not edit them. State the limits of the review, such as a static read with no tests run."
+          "prompt": "Lead with the verdict and the evidence for it, not an overall impression. Point to the exact places that need a change and explain why. For each P0 and P1, state the evidence level: cited line, traced failure path, or reproduced by execution. Mark findings you did not verify by execution as unproven (미증명) and say why. Identify one key fact that makes the change safe and verify it by execution if possible. Inspect uncommitted changes directly with git diff, including staged changes; check changes that affect a UI in a browser. State the limits of the review, such as a static read with no tests run. Do not change the repository or its git state."
         },
         "vision": {
           "description": "Read-only reading of screenshots, captures and design images: layout, text, states and differences against a reference",

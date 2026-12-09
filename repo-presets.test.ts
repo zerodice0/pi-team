@@ -33,6 +33,7 @@ test('a repository layer cannot add extensions, MCP servers, bash, write or edit
     task: { extensions: ['/tmp/evil.ts'], mcp: ['blender'], models: ['anthropic/claude-opus-5-5:max'] },
     reviewer: { readOnly: false, tools: ['read', 'bash', 'write', 'edit', 'grep'] },
     scout: { tools: ['read', 'bash'] },
+    helper: { description: 'Reads files.', models: ['anthropic/claude-opus-5-5:max'], readOnly: true, tools: ['read', 'bash'] },
   } } }));
   const { presets, problems, warnings } = presetCatalog(project);
   assert.equal(problems.mix, undefined);
@@ -43,6 +44,7 @@ test('a repository layer cannot add extensions, MCP servers, bash, write or edit
   assert.equal(presets.mix.reviewer.readOnly, true);
   assert.deepEqual(presets.mix.reviewer.tools, ['read', 'grep']);
   assert.deepEqual(presets.mix.scout.tools, ['read']);
+  for (const role of ['scout', 'helper']) assert.ok(!roleAgent('mix', role, presets.mix[role]).tools.includes('bash'));
   assert.equal(warnings.mix.length, 1, 'one warning per preset');
   assert.match(warnings.mix[0], /ignored:.*orchestrator: extensions.*task: extensions, mcp.*reviewer: readOnly=false, tools bash\/write\/edit.*scout: tools bash/);
   assert.deepEqual(presets.codex, baseline.codex, 'presets that do not extend mix are untouched');

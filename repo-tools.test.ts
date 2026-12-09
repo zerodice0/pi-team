@@ -26,9 +26,9 @@ test('the read-only review roles get the repository tools and stay read-only', (
     assert.equal(role.readOnly, true, name);
     const agent = roleAgent('default', name, role as never, 'team');
     for (const tool of reviewToolNames) assert.ok(agent.tools.includes(tool), `${name} lacks ${tool}`);
-    assert.ok(!agent.tools.some(tool => tool === 'write' || tool === 'edit'), `${name} must not write`);
-    assert.ok(agent.excludeTools.includes('write') && agent.excludeTools.includes('edit'));
-    assert.equal(reportFilesRequired(name, role as never), false, `${name} would be asked to write report files`);
+    assert.ok(agent.tools.includes('write') && !agent.tools.includes('edit'), `${name} can save reports but not edit`);
+    assert.ok(agent.excludeTools.includes('edit') && !agent.excludeTools.includes('write'));
+    assert.equal(reportFilesRequired(name, role as never), false, `${name} would be asked to report changed files`);
     assert.ok(agent.memberExtensions.some(path => path.endsWith('repo-tools/extension.ts')), `${name} does not load the tools`);
     assert.match(agent.systemPrompt, /repo_search, repo_show/);
   }
@@ -41,7 +41,7 @@ test('the read-only review roles get the repository tools and stay read-only', (
 test('a reviewer or scout is not forced through the skill choice to use the repository tools', () => {
   for (const tool of reviewToolNames) assert.equal(gatedTool(tool), false, tool);
   const scout = roleAgent('default', 'scout', roles.scout as never, 'team');
-  assert.ok(!scout.tools.includes('skill_skip'));
+  assert.ok(scout.tools.includes('skill_skip'), 'writing reports still follows the skill choice');
 });
 
 type Registered = { name: string; parameters: { properties: Record<string, unknown>; required?: string[] }; execute: (id: string, params: Record<string, unknown>, signal: undefined, update: undefined, ctx: { cwd: string }) => Promise<{ content: { text: string }[] }> };

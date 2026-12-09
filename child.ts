@@ -1,9 +1,10 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { lstatSync, realpathSync } from 'node:fs';
 import { registerMailbox } from './mailbox.ts';
 import { participant } from './participant.ts';
-import { imageDisabled, readPresets, registerModels, reportFilesRequired, type Presets } from './presets.ts';
+import { imageDisabled, readPresets, registerModels, reportFilesRequired, reviewerBashEntry, type Presets } from './presets.ts';
 import { getTeam, root, writeJson, type Team } from './registry.ts';
 import { board, widget } from './board.ts';
 import { trackRun } from './stats.ts';
@@ -22,6 +23,51 @@ export default async function child(pi: ExtensionAPI) {
 // A member reports to the run folder it was started for.
 export async function nativeRun(pi: ExtensionAPI) {
   if (process.env[RUN_DIR_ENV]) (await loadNativeRuntime()).memberRun(pi);
+}
+
+// Check every existing component (including the report directory) before Pi creates any missing ones.
+// Do not follow links below HOME, and do not overwrite hard links or non-regular files.
+function reportPath(path: unknown, cwd: string) {
+  // Pi's write tool also accepts @ paths, file: URLs and Unicode spaces. Reject ambiguous spellings
+  // instead of validating one path while the built-in tool normalizes it to another.
+  if (typeof path !== 'string' || path === '~' || !isAbsolute(cwd) || /^(?:@|file:)/i.test(path) ||
+      /[\u0000\u00a0\u2000-\u200a\u202f\u205f\u3000]/u.test(path + cwd)) return false;
+  try {
+    const home = homedir();
+    if (process.platform === 'win32' && path.startsWith('/')) return false;
+    const target = resolve(cwd, path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\')) ? join(home, path.slice(2)) : path);
+    const base = join('.cache', 'pi-team', 'reports');
+    const realHome = realpathSync(home);
+    const parts = [home, realHome].map(dir => relative(join(dir, base), target))
+      .find(path => path && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
+    if (!parts) return false;
+    const components = join(base, parts).split(sep);
+    let resolved = realHome;
+    return components.every((part, i) => {
+      resolved = join(resolved, part);
+      const entry = lstatSync(resolved, { throwIfNoEntry: false });
+      return !entry || (i < components.length - 1 ? entry.isDirectory() : entry.isFile() && entry.nlink === 1);
+    });
+  } catch { return false; }
+}
+
+// Both worktree and main-mode members must enforce the same policy, even without a team record.
+export function memberToolGuard(pi: ExtensionAPI, presets: Presets) {
+  pi.on('tool_call', (e, ctx) => {
+    if (e.toolName !== 'bash' && e.toolName !== 'write' && e.toolName !== 'edit') return;
+    const [preset, role] = ctx.model?.provider === 'team' ? ctx.model.id.split('.') : [];
+    const roles = preset && Object.hasOwn(presets, preset) ? presets[preset] : undefined;
+    const item = roles && role && Object.hasOwn(roles, role) ? roles[role] : undefined;
+    if (!item) return { block: true, reason: 'Could not verify the member tool permissions.' };
+    // If Pi could not load the override it may still expose the built-in bash. Never run that for reviewer.
+    if (e.toolName === 'bash' && role === 'reviewer' &&
+        pi.getAllTools().find(tool => tool.name === 'bash')?.sourceInfo?.path !== reviewerBashEntry) {
+      return { block: true, reason: 'Reviewer bash sandbox extension did not load; refusing to run unsandboxed.' };
+    }
+    if (!item.readOnly || e.toolName === 'bash') return;
+    if (e.toolName === 'edit') return { block: true, reason: 'Read-only roles cannot use edit.' };
+    if (!reportPath((e.input as Record<string, unknown>).path, ctx.cwd)) return { block: true, reason: 'Read-only roles can write only regular files under ~/.cache/pi-team/reports/, without links.' };
+  });
 }
 
 export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
@@ -45,6 +91,7 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets) {
   registerModels(pi, presets, state.routed, { skipOrchestrator: main });
   registerMailbox(pi, state.owner, state.update);
   memberCompaction(pi);
+  memberToolGuard(pi, presets);
   skillGate(pi);
   pi.registerCommand('team', { description: 'Open the team board', async handler(args, ctx) {
     if (args.trim() === 'board') await board(ctx, team.id, state.owner());
