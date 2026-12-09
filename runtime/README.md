@@ -17,7 +17,7 @@ pi-team이 구성원을 실행하고, 제어하고, 상태를 읽는 부분입�
 
 평범한 세션은 이 백엔드를 싣지 않습니다. worktree 팀장은 시작할 때, 메인 모드는 처음 켤 때 `native-lead.ts`를 동적 import합니다. 구성원은 `PI_TEAM_RUN_DIR`이 있을 때만 구성원 쪽 코드를 싣습니다(팀 구성원은 `child.ts`, 메인 모드 구성원은 `models.ts`에서).
 
-구성원 프로세스에는 `PI_SUBAGENT_CHILD=1`도 넘깁니다. 다른 확장(예: pi-autolearn의 임베딩 질문)이 이 값으로 자식 세션을 알아보고 대화형 기능을 끄기 때문입니다.
+구성원 프로세스에는 `PI_SUBAGENT_CHILD=1`도 넘깁니다. [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)는 서버 주소가 없는 대화형 세션에서 임베딩 검색이 켜져 있으면 첫 검색 때 서버를 쓸지 묻습니다. `PI_SUBAGENT_CHILD=1`로 시작한 구성원 세션에서는 묻지 않습니다.
 
 ## 시험
 
