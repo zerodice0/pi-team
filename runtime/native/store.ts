@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { locked, mkdir, names, processAlive, readJson, root, teamDir, teams, writeJson } from '../../registry.ts';
+import type { AcpEffort, AcpSessionOpened } from '../acp/contract.ts';
 
 export type RunState = 'starting' | 'running' | 'done' | 'failed' | 'paused' | 'timed_out' | 'stopped' | 'lost';
 export const finalStates: ReadonlySet<RunState> = new Set(['done', 'failed', 'paused', 'timed_out', 'stopped', 'lost']);
@@ -20,6 +21,8 @@ export interface RunSpec {
   /** Set on resume: the run whose session this one continues. */
   resumedFrom?: string;
   sessionFile?: string;
+  runtime?: 'acp:agy';
+  acp?: { model?: string; effort?: AcpEffort; exposeTools: string[]; writeRoots: string[] };
   createdAt: number;
   /** The process the launcher started, and its start time. Signals go to this, not to the pid in status.json, which the member rewrites. */
   pid?: number; identity?: string;
@@ -28,6 +31,14 @@ export interface RunSpec {
 export interface RunStatus {
   v: 1; state: RunState; pid?: number; identity?: string; at: number; startedAt?: number; endedAt?: number;
   sessionFile?: string; step?: string; error?: string;
+  agentSessionId?: string;
+  mcpServer?: string;
+  opened?: AcpSessionOpened;
+  /** No ACP session ID was recorded for the previous run, so the host requested a new session. */
+  resumeFallback?: { reason: 'missing_agent_session_id'; previousResultIncluded: boolean };
+  /** Bridge-dropped mail steers. The original messages are still in the team's inbox files. */
+  droppedMailIds?: string[];
+  quota?: { remainingFraction?: number; resetAt?: string; at: number };
   /** A tool call that has shown no output for a while; shown by member_status, the panel and the board. */
   attention?: { tool: string; since: number; callId: string };
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number };

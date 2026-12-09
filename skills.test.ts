@@ -58,7 +58,7 @@ test('only the built-in modeler gets the reconstruction bundle and resolves it w
   assert.deepEqual(readdirSync(reconstructionDir).sort(), reconstruction);
   for (const [preset, definition] of Object.entries(defaults.presets)) {
     if (!('roles' in definition)) continue;
-    type SkillFields = Pick<Role, 'skills' | 'optionalSkills' | 'core'> & { models?: unknown };
+    type SkillFields = Pick<Role, 'skills' | 'optionalSkills' | 'core'> & { description?: string; models?: unknown };
     for (const [name, role] of Object.entries<SkillFields | null>(definition.roles)) {
       const assigned = [...(role?.skills ?? []), ...(role?.optionalSkills ?? []), ...(role?.core ?? [])];
       if (preset !== 'base' || name !== 'modeler') {
@@ -110,7 +110,7 @@ test('reconstruction guidance and the quality planner name available modeler ski
 });
 
 test('lead and main mode route character and machine work to modeler when the role is present', () => {
-  const presets = { mix: defaults.presets.base.roles };
+  const presets = { mix: { task: defaults.presets.base.roles.task, modeler: item } };
   for (const prefix of ['pi-team.mix-', 'pi-team.']) {
     const guide = routingGuide(presets, 'mix', prefix);
     const line = guide.split('\n').find(line => line.startsWith(`- ${prefix}modeler:`));

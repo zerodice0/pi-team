@@ -24,19 +24,25 @@ type RoleDefinition = ReturnType<typeof roleAgent>;
 export function launchDefinition(def: RoleDefinition, catalog: ReturnType<typeof roleSkillCatalog>, extraSkills: string[] = [], entry = childEntry): MemberDefinition {
   // The first skill of a name in catalog order wins: repository, then role skills, then host.
   const byName = new Map<string, string>();
-  for (const skill of catalog()) if (!byName.has(skill.name)) byName.set(skill.name, dirname(skill.filePath));
+  for (const skill of catalog()) if (!byName.has(skill.name)) byName.set(skill.name, skill.filePath);
   const missing = extraSkills.filter(name => !byName.has(name));
   const names = [...new Set([...def.skills, ...extraSkills])];
   return {
     model: def.model, systemPrompt: def.systemPrompt, tools: def.tools, excludeTools: def.excludeTools,
     extensions: [...new Set([entry, ...def.memberExtensions])],
-    skillDirs: [...new Set(names.flatMap(name => byName.get(name) ?? []))],
+    skillDirs: [...new Set(names.flatMap(name => byName.has(name) ? [dirname(byName.get(name)!)] : []))],
     skipped: missing,
+    ...(def.acp ? { acp: { ...def.acp, skills: names.flatMap(name => byName.has(name) ? [{ name, path: byName.get(name)! }] : []) } } : {}),
   };
 }
 
 export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Presets, owner: { row(): { pid: number; startedAt?: number } | undefined; reopened?(): void }) {
-  const { registerMemberTools, runDelivery } = await loadNativeRuntime();
+  const { agySupport, registerMemberTools, runDelivery } = await loadNativeRuntime();
+  const agy = agySupport(pi);
+  pi.on('before_agent_start', event => {
+    const prompt = agy.prompt(presets[team.preset]);
+    if (prompt) event.systemPromptOptions.sections['pi-team-agy'] = prompt;
+  });
   const delivery = runDelivery(pi, {
     team: () => team.id,
     isOwner() {
@@ -51,13 +57,16 @@ export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Pr
     // A team that reported done is working again once a member starts.
     launched: () => owner.reopened?.(),
     prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]) {
+      const item = presets[team.preset][role];
+      const agyHost = item?.runtime === 'acp:agy' ? agy.host() : undefined;
       const retention = memberCacheRetention();
       return {
+        ...(agyHost ? { agyHost } : {}),
         team: team.id, role, preset: team.preset, cwd: team.worktree,
         definition: memberDefinition(team, presets, role, extraSkills),
         env: { PI_TEAM_ID: team.id, PI_CACHE_RETENTION: retention, [MEMBER_CACHE_ENV]: retention },
         projectTrusted: ctx.isProjectTrusted(),
-        roleMax: presets[team.preset][role]?.max,
+        roleMax: item?.max,
       };
     },
   });
@@ -76,7 +85,8 @@ export interface MainSide {
 }
 /** Main mode: the same member_* tools, for the main session's own team. */
 export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
-  const { registerMemberTools, runDelivery } = await loadNativeRuntime();
+  const { agySupport, registerMemberTools, runDelivery } = await loadNativeRuntime();
+  const agy = agySupport(pi);
   const delivery = runDelivery(pi, { team: side.team, isOwner: side.owns, ownerSession: () => { const id = side.team(); return id ? getLead(id)?.sessionId : undefined; } });
   registerMemberTools(pi, {
     team() {
@@ -91,17 +101,19 @@ export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
       if (!id) throw new Error('member_* tools work only in main mode (/team main <preset>).');
       const def = definitions.get(role);
       if (!def) throw new Error(dropped?.[role] ?? `Role ${role} is not available in preset ${preset}. Use one of: ${[...definitions.keys()].join(', ')}.`);
+      const agyHost = def.acp ? agy.host() : undefined;
       // main.json's member setting reaches this process's environment (cache.ts), not the shell value.
       const retention = process.env[MEMBER_CACHE_ENV] || memberCacheRetention();
       return {
         team: id, role, preset, cwd: ctx.cwd,
-        definition: launchDefinition(def, roleSkillCatalog(side.cwd), extraSkills, modelsEntry),
-        env: { ...env, PI_CACHE_RETENTION: retention, [MEMBER_CACHE_ENV]: retention },
+        ...(agyHost ? { agyHost } : {}),
+        definition: launchDefinition(def, roleSkillCatalog(side.cwd), extraSkills, agyHost ? childEntry : modelsEntry),
+        env: { ...env, ...(agyHost ? { PI_TEAM_ID: id } : {}), PI_CACHE_RETENTION: retention, [MEMBER_CACHE_ENV]: retention },
         projectTrusted: ctx.isProjectTrusted(),
         roleMax: presets[preset]?.[role]?.max,
       };
     },
   });
-  return delivery;
+  return { delivery, agyPrompt: agy.prompt };
 }
 

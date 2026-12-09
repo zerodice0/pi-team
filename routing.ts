@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { effectiveModels, isLevel, parseModel, readOverrides, routeTable, setOverride, type RoleOverride, type Scope } from './overrides.ts';
-import { candidates, presetCatalog, readPresets, type Role } from './presets.ts';
+import { agyRoute, agyRouteError, candidates, presetCatalog, readPresets, type Role } from './presets.ts';
 import { getLead, getTeam, isLive, log, members, teamTitle } from './registry.ts';
 
 // Where /team effort, /team model and /team routes act:
@@ -35,6 +35,7 @@ const leadElsewhere = (t: RouteTarget) => new Error(`The lead of ${t.label} runs
 // Change one role's effort (null resets it). The orchestrator of this very session is pi's own thinking level.
 export function applyEffort(pi: ExtensionAPI, t: RouteTarget, role: string, level: ThinkingLevel | null, leadLevel?: () => ThinkingLevel | undefined, actor?: RouteActor) {
   const item = t.roles[role];
+  if (item?.runtime === 'acp:agy') throw new Error(agyRouteError(role));
   if (role === 'orchestrator' && t.self) {
     const next = level ?? (t.self === 'lead' ? leadLevel?.() : undefined) ?? firstLevel(item);
     pi.setThinkingLevel(next);
@@ -47,6 +48,7 @@ export function applyEffort(pi: ExtensionAPI, t: RouteTarget, role: string, leve
 // Put one model in front of a role's candidates (null resets). In main mode the orchestrator is the main model.
 export async function applyModel(pi: ExtensionAPI, ctx: ExtensionContext, t: RouteTarget, role: string, candidate: string | null, actor?: RouteActor) {
   const item = t.roles[role];
+  if (item?.runtime === 'acp:agy') throw new Error(agyRouteError(role));
   if (role === 'orchestrator' && t.self) {
     const pick = candidates([candidate ?? item.models[0]], ctx.modelRegistry)[0];
     if (!pick) throw new Error(`${candidate ?? item.models[0]} is not available or not signed in here.`);
@@ -68,7 +70,7 @@ export function applyPreset(ctx: ExtensionContext, t: RouteTarget, preset: strin
   const clear = { model: undefined, level: undefined, models: undefined, preset: undefined };
   const leadNote = 'The lead keeps its session model.';
   if (!preset) {
-    for (const role of Object.keys(t.roles)) setOverride(t.scope, role, clear);
+    for (const role of piRouteRoles(t.roles)) setOverride(t.scope, role, clear);
     return [leadNote, record(t, 'all roles: back to the team preset\'s models', actor)];
   }
   const catalog = presetCatalog(t.cwd);
@@ -76,22 +78,23 @@ export function applyPreset(ctx: ExtensionContext, t: RouteTarget, preset: strin
   if (!source) throw new Error(catalog.problems[preset] ? `Preset ${preset} is invalid: ${catalog.problems[preset]}` : `Unknown preset ${preset}. Presets: ${Object.keys(catalog.presets).join(', ')}.`);
   const notes = [...(catalog.warnings[preset] ?? [])];
   const kept: string[] = [];
-  for (const role of Object.keys(t.roles)) {
+  for (const role of piRouteRoles(t.roles)) {
     // The lead keeps its session model; it changes that with /model or team_route model orchestrator.
     if (role === 'orchestrator') continue;
-    if (!source[role]) { kept.push(role); continue; }
+    if (!source[role] || source[role].runtime === 'acp:agy') { kept.push(role); continue; }
     setOverride(t.scope, role, { ...clear, models: source[role].models, preset });
     if (!candidates(source[role].models, ctx.modelRegistry).length) notes.push(`${role}: no ${preset} candidate is signed in here; the role cannot run until one is`);
   }
-  const extra = Object.keys(source).filter(r => !Object.hasOwn(t.roles, r));
+  const extra = piRouteRoles(source).filter(r => !Object.hasOwn(t.roles, r));
   return [leadNote, record(t, `member roles: ${preset} models${kept.length ? ` (kept the team preset for ${kept.join(', ')})` : ''}`, actor), ...notes,
     ...(extra.length ? [`${preset} roles this team does not have (not added): ${extra.join(', ')}`] : [])];
 }
+export const piRouteRoles = (roles: Record<string, Role>) => Object.keys(roles).filter(r => roles[r].runtime !== 'acp:agy');
 export const levelOf = (candidate: string) => candidate.split(':').pop() as ThinkingLevel;
 
 // One row per role for the routes view: the chain the router would walk, what is live now.
 export interface RouteRow {
-  role: string; override?: RoleOverride; level: ThinkingLevel;
+  role: string; acp?: string; override?: RoleOverride; level?: ThinkingLevel;
   steps: { key: string; level: string; usable: boolean; cooling: boolean; chosen: boolean }[];
   running: string[];
 }
@@ -101,6 +104,9 @@ export function routeRows(t: RouteTarget, registry: ExtensionContext['modelRegis
   const team = 'team' in t.scope ? t.scope.team : undefined;
   const live = team ? members(team).filter(m => isLive(m)) : [];
   return Object.entries(t.roles).map(([role, item]) => {
+    const running = role === 'orchestrator' ? (t.current?.model ? [`${t.current.model}${t.current.level ? `:${t.current.level}` : ''}`] : [])
+      : live.filter(m => m.role === role).map(m => `${m.model ?? '?'}${m.level ? `:${m.level}` : ''}`);
+    if (item.runtime === 'acp:agy') return { role, acp: agyRoute(item), level: item.effort, steps: [], running };
     const o = overrides[role];
     const chain = effectiveModels(item, o);
     const ready = candidates(chain, registry);
@@ -112,8 +118,6 @@ export function routeRows(t: RouteTarget, registry: ExtensionContext['modelRegis
     // The orchestrator is a session model: this session's own level, or the level the lead last ran at.
     const selfLevel = role !== 'orchestrator' ? undefined : t.self ? thinking : t.current?.level;
     const level = (selfLevel ?? o?.level ?? (pick ? levelOf(chain[pick.index]) : levelOf(chain[0]))) as ThinkingLevel;
-    const running = role === 'orchestrator' ? (t.current?.model ? [`${t.current.model}${t.current.level ? `:${t.current.level}` : ''}`] : [])
-      : live.filter(m => m.role === role).map(m => `${m.model ?? '?'}${m.level ? `:${m.level}` : ''}`);
     return { role, override: o, level, steps, running };
   });
 }
@@ -135,8 +139,9 @@ export async function routeCommand(pi: ExtensionAPI, ctx: ExtensionContext, verb
   const [role, value] = words;
   const usage = `Usage: /team ${verb} <role|all> <${verb === 'effort' ? 'level' : 'provider/model[:level] or alias[:level]'}|reset> [--team <id>]`;
   if (!role || !value || words.length > 2) throw new Error(usage);
-  const roles = role === 'all' ? Object.keys(t.roles) : [role];
+  const roles = role === 'all' ? piRouteRoles(t.roles) : [role];
   for (const r of roles) if (!Object.hasOwn(t.roles, r)) throw new Error(`Unknown role ${r}. Roles: ${Object.keys(t.roles).join(', ')}.`);
+  if (t.roles[role]?.runtime === 'acp:agy') throw new Error(agyRouteError(role));
   const reset = value === 'reset';
   if (verb === 'effort' && !reset && !isLevel(value)) throw new Error(`Unknown level ${value}. Use off, minimal, low, medium, high, xhigh or max.`);
   const notes: string[] = [];

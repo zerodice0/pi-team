@@ -29,6 +29,10 @@
           ],
           "max": 3
         },
+        "agy": {
+          "description": "Implementation and edits with agy (Antigravity CLI); do not delegate read-only work",
+          "runtime": "acp:agy"
+        },
         "scout": {
           "mcp": [
             "review"

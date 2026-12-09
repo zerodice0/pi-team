@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { matchesKey, visibleWidth } from '@earendil-works/pi-tui';
 import { edge, fg, pad, row, type Line, type Segment, type Tone } from './frame.ts';
-import { levels, presetCatalog } from './presets.ts';
+import { agyRouteError, levels, presetCatalog } from './presets.ts';
 import { setOverride } from './overrides.ts';
 import { applyEffort, applyModel, cacheNote, levelOf, routeRows, type RouteRow, type RouteTarget } from './routing.ts';
 
@@ -46,9 +46,9 @@ export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, target
           if (!t) body.push({ left: [['  '], ['Nothing to route: turn on /team main <preset> or start a team.', 'label']] });
           else {
             const wRole = Math.max(4, ...rows.map(r => r.role.length));
-            const nowText = (r: RouteRow) => { const s = r.steps.find(x => x.chosen); return s ? `${short(s.key)}·${r.level}` : 'no signed-in model'; };
+            const nowText = (r: RouteRow) => { if (r.acp) return r.acp; const s = r.steps.find(x => x.chosen); return s ? `${short(s.key)}·${r.level}` : 'no signed-in model'; };
             const wNow = Math.min(26, Math.max(3, ...rows.map(r => visibleWidth(nowText(r)))));
-            const runText = (r: RouteRow) => r.running.length ? r.running.map(m => `${short(m.replace(/:[a-z]+$/, ''))}·${levelOf(m)}`).join(', ') : '';
+            const runText = (r: RouteRow) => r.running.length ? r.running.map(m => r.acp ? m : `${short(m.replace(/:[a-z]+$/, ''))}·${levelOf(m)}`).join(', ') : '';
             const wRun = Math.min(28, Math.max(7, ...rows.map(r => visibleWidth(runText(r)))));
             const wBack = Math.max(8, inner - 2 - wRole - wNow - wRun - 8);
             body.push({ left: [['  '], [pad('ROLE', wRole), 'dim'], ['  '], [pad('NEXT', wNow), 'dim'], ['  '], [pad('FALLBACK', wBack), 'dim'], ['  '], ['RUNNING', 'dim']] });
@@ -59,7 +59,7 @@ export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, target
               const at = offset + i;
               const chosen = r.steps.find(s => s.chosen);
               const changed = !!(r.override?.level || r.override?.model || r.override?.preset);
-              const nowTone: Tone = !chosen ? 'crit' : changed ? 'warn' : 'name';
+              const nowTone: Tone = !chosen && !r.acp ? 'crit' : changed ? 'warn' : 'name';
               const back = r.steps.filter(s => !s.chosen).map(s => `${short(s.key)}·${s.level}${!s.usable ? ' (no auth)' : s.cooling ? ' (cooling)' : ''}`).join(' → ') || '—';
               const rail: Segment = at === selected ? ['▌ ', 'title'] : ['  '];
               body.push({ left: [rail, [pad(r.role, wRole), at === selected ? 'name' : 'label', at === selected], ['  '], [pad(nowText(r), wNow), nowTone], ['  '],
@@ -88,14 +88,15 @@ export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, target
           if (matchesKey(key, 'up')) selected = Math.max(0, selected - 1);
           else if (matchesKey(key, 'down')) selected = Math.min(rows.length - 1, selected + 1);
           else if (matchesKey(key, 'tab')) { ti = (Math.min(ti, list.length - 1) + 1) % list.length; selected = 0; offset = 0; say(''); }
+          else if (r?.acp && (matchesKey(key, 'left') || matchesKey(key, 'right') || key === 'm' || key === 'r')) say(agyRouteError(r.role), 'warn');
           else if (r && (matchesKey(key, 'left') || matchesKey(key, 'right'))) {
-            const i = levels.indexOf(r.level as (typeof levels)[number]);
+            const i = levels.indexOf(r.level!);
             const next = levels[Math.max(0, Math.min(levels.length - 1, i + (matchesKey(key, 'right') ? 1 : -1)))];
             if (next !== r.level) act(() => applyEffort(pi, t, r.role, next, leadLevel));
           }
           else if (r && key === 'm') { done({ pick: { role: r.role, target: ti, selected } }); return; }
           else if (r && key === 'r') act(() => { applyEffort(pi, t, r.role, null, leadLevel); return r.role === 'orchestrator' && t.self ? `${r.role}: effort reset (use m to change the ${t.self} model)` : (setOverride(t.scope, r.role, null), `${r.role}: reset to the preset`); });
-          else if (key === 'R') act(() => { for (const x of rows) { if (x.role === 'orchestrator' && t.self) applyEffort(pi, t, x.role, null, leadLevel); if (x.role !== 'orchestrator') setOverride(t.scope, x.role, null); } return 'all roles reset to the preset'; });
+          else if (key === 'R') act(() => { for (const x of rows) { if (x.acp) continue; if (x.role === 'orchestrator' && t.self) applyEffort(pi, t, x.role, null, leadLevel); if (x.role !== 'orchestrator') setOverride(t.scope, x.role, null); } return 'all roles reset to the preset'; });
           tui.requestRender();
         },
         invalidate() {},

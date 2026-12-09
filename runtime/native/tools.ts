@@ -11,6 +11,7 @@ import { readText } from '../../registry.ts';
 import { sendControl } from './control.ts';
 import { resultMessage, type RunDelivery } from './delivery.ts';
 import { endRun, killTiming } from './terminate.ts';
+import { quotaPercent } from '../runs-view.ts';
 import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
 import { currentStatus, findRun, isLiveState, listRuns, runFile, sessionsDir, type RunRecord, type RunSpec } from './store.ts';
 
@@ -84,6 +85,7 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     const sessionFile = old.status.sessionFile ?? old.spec.sessionFile;
     if (!sessionFile || !inFolder(sessionFile, sessionsDir(old.team))) throw new Error(`Run ${old.runId} has no session of this team to resume.`);
     const prepared = deps.prepare(old.spec.role, ctx, old.spec.skills);
+    if (!!prepared.definition.acp !== (old.spec.runtime === 'acp:agy')) throw new Error(`Run ${run} uses a different runtime from the current role; start a new run instead.`);
     const { skipped } = prepared.definition;
     const request = { ...prepared, skills: old.spec.skills?.filter(name => !skipped.includes(name)), task: message, label: old.spec.label, background, timeoutMs: minutes(timeoutMinutes),
       ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
@@ -132,8 +134,11 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       }
       const r = own(p.run);
       const u = r.status.usage;
+      const acp = r.spec.runtime === 'acp:agy';
+      const quota = acp ? quotaPercent(r.status.quota?.remainingFraction) : undefined;
       return text([statusLine(r), r.status.error && `Error: ${r.status.error}`, `Result: ${runFile(r.team, r.runId, 'result.md')}`,
-        u && `Usage: ${u.turns} turns, $${u.cost.toFixed(2)}`, r.spec.resumedFrom && `Resumed from ${r.spec.resumedFrom}`].filter(Boolean).join('\n'));
+        u && `Usage: ${u.turns} turns, ${acp ? `${(u.input + u.output).toLocaleString('en-US')} tokens` : `$${u.cost.toFixed(2)}`}`,
+        quota && `Quota: ${quota} remaining`, r.spec.resumedFrom && `Resumed from ${r.spec.resumedFrom}`].filter(Boolean).join('\n'));
     } });
   pi.registerTool({ name: 'member_wait', label: 'Wait for members',
     description: 'Wait up to 120 s for the given runs, or all live runs, to end. Returns the result of each run that ended meanwhile; it is not sent again.',

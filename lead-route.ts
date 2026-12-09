@@ -2,10 +2,10 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { Type } from 'typebox';
 import { effectiveModels, isLevel, parseModel, readOverrides, routeTable } from './overrides.ts';
-import { levels } from './presets.ts';
+import { agyRouteError, levels } from './presets.ts';
 import type { Team } from './registry.ts';
 import { fromMainSession } from './mailbox.ts';
-import { applyEffort, applyModel, applyPreset, cacheNote, routeRows, teamTarget, type RouteActor } from './routing.ts';
+import { applyEffort, applyModel, applyPreset, cacheNote, piRouteRoles, routeRows, teamTarget, type RouteActor } from './routing.ts';
 
 // The lead's side of /team routes: it shows where each role's requests go and changes a role's model
 // or effort, or routes the team through another preset's models. A change the user asked for needs
@@ -91,8 +91,9 @@ export function registerLeadRoute(pi: ExtensionAPI, team: Team, leadLevel: () =>
         notes = applyPreset(ctx, t, value === 'reset' ? null : value, actor);
       } else {
         if (!p.role) throw new Error(`${p.action} needs a role.`);
-        const roles = p.role === 'all' ? Object.keys(t.roles) : [p.role];
+        const roles = p.role === 'all' ? piRouteRoles(t.roles) : [p.role];
         for (const r of roles) if (!Object.hasOwn(t.roles, r)) throw new Error(`Unknown role ${r}. Roles: ${Object.keys(t.roles).join(', ')}.`);
+        if (t.roles[p.role]?.runtime === 'acp:agy') throw new Error(agyRouteError(p.role));
         const reset = value === 'reset';
         if (p.action === 'effort' && !reset && !isLevel(value)) throw new Error(`Unknown level ${value}. Use off, minimal, low, medium, high, xhigh or max.`);
         if (reset && !p.approval) throw new Error('A reset can raise a role back to the preset\'s level; ask the user and pass their words as approval.');
@@ -100,7 +101,7 @@ export function registerLeadRoute(pi: ExtensionAPI, team: Team, leadLevel: () =>
         const overrides = readOverrides(t.scope);
         // Check every role before changing any, so a refused "all" changes nothing.
         const plan = roles.map(r => {
-          const now = rows.get(r)!.level;
+          const now = rows.get(r)!.level!;
           const next = p.action === 'effort' ? (reset ? null : value as ThinkingLevel)
             : reset ? null : parseModel(value, t.cwd, now);
           if (!p.approval && next !== null) {

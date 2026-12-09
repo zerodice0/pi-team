@@ -6,3 +6,4 @@ export { registerMemberTools, type MemberToolDeps } from './tools.ts';
 export { launch, LaunchRefused, type LaunchRequest, type MemberDefinition } from './launch.ts';
 export { sendControl, type Control } from './control.ts';
 export { currentStatus, findRun, isLiveState, listRuns, runIds, type RunRecord, type RunSpec, type RunStatus } from './store.ts';
+export { agySupport } from '../acp/hello.ts';

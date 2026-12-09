@@ -21,11 +21,12 @@ export interface RunView {
   sessionFile?: string;
   /** Tokens and cost the run recorded when it settled; a live run has none yet. */
   usage?: { input: number; output: number; cost: number };
+  acp?: { tokens?: number; remainingFraction?: number };
   error?: string;
   cwd?: string;
 }
-type Spec = { role?: string; label?: string; createdAt?: number; cwd?: string };
-type Status = { state?: string; pid?: number; identity?: string; at?: number; startedAt?: number; endedAt?: number; step?: string; sessionFile?: string; error?: string; usage?: RunView['usage']; attention?: { tool: string; since: number } };
+type Spec = { runtime?: 'acp:agy'; role?: string; label?: string; createdAt?: number; cwd?: string };
+type Status = { state?: string; pid?: number; identity?: string; at?: number; startedAt?: number; endedAt?: number; step?: string; sessionFile?: string; error?: string; usage?: RunView['usage']; quota?: { remainingFraction?: number }; attention?: { tool: string; since: number } };
 type FinishedRun = { ino: bigint; changedAt: bigint; row: RunView };
 const LIVE = new Set(['starting', 'running']);
 const STARTING_GRACE_MS = 30_000;
@@ -67,6 +68,7 @@ function runViews(team: string, now: number, delivered: boolean, only?: string, 
       const row: RunView = { runId, role: spec.role, label: spec.label ?? '', state: running && !live ? 'lost' : status.state, live,
         startedAt: status.startedAt ?? spec.createdAt, ...(live && status.step ? { step: status.step } : {}),
         ...(live && status.attention ? { quiet: { tool: status.attention.tool, since: status.attention.since } } : {}),
+        ...(spec.runtime === 'acp:agy' ? { acp: { tokens: status.usage && status.usage.input + status.usage.output, remainingFraction: status.quota?.remainingFraction } } : {}),
         ...(delivered ? { endedAt: status.endedAt, sessionFile: status.sessionFile, usage: status.usage, error: status.error, cwd: spec.cwd } : {}) };
       rows.push(row);
       if (!running && stamp) finished?.set(runId, { ino: stamp.ino, changedAt: stamp.ctimeNs, row });
@@ -74,3 +76,6 @@ function runViews(team: string, now: number, delivered: boolean, only?: string, 
   }
   return rows.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
 }
+
+export const quotaPercent = (fraction: number | undefined) =>
+  fraction !== undefined && Number.isFinite(fraction) ? `${Math.round(fraction * 100)}%` : undefined;

@@ -23,6 +23,8 @@ const TICK_MS = 15_000;
 const LEAD_INSTRUCTION = '[Team lead instruction]';
 /** The same for text the user typed in the member view: it is the user's own instruction. */
 const USER_INSTRUCTION = '[User instruction]';
+export const instructionText = (text: string, from?: 'user') => `${from === 'user' ? USER_INSTRUCTION : LEAD_INSTRUCTION}\n${text}`;
+export const checkpointLeadMs = (timeoutMs: number) => Math.min(5 * 60_000, timeoutMs / 2);
 
 interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; turns: number }
 type Entry = { type: string; timestamp?: string; message?: { role?: string; content?: unknown; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string } };
@@ -75,7 +77,7 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
   };
   const applyControls = () => {
     for (const control of takeControls(join(dir, 'control'))) {
-      if (control.type === 'steer' || control.type === 'follow_up') pi.sendUserMessage(`${control.from === 'user' ? USER_INSTRUCTION : LEAD_INSTRUCTION}\n${control.message}`, { deliverAs: control.type === 'steer' ? 'steer' : 'followUp' });
+      if (control.type === 'steer' || control.type === 'follow_up') pi.sendUserMessage(instructionText(control.message, control.from), { deliverAs: control.type === 'steer' ? 'steer' : 'followUp' });
       else if (control.type === 'interrupt') end('paused');
       else { end('stopped'); ctxRef?.shutdown(); }
     }
@@ -95,7 +97,7 @@ export function memberRun(pi: ExtensionAPI, dir = process.env[RUN_DIR_ENV], cloc
     if (spec.timeoutMs) {
       const waiting = [...open.values()].filter(c => WAIT_TOOLS.has(c.tool)).reduce((sum, c) => sum + now - c.startedAt, 0);
       const worked = now - startedAt - waited - waiting;
-      const lead = spec.timeoutMs >= 2 * 5 * 60_000 ? 5 * 60_000 : spec.timeoutMs / 2;
+      const lead = checkpointLeadMs(spec.timeoutMs);
       if (!checkpointed && worked >= spec.timeoutMs - lead) {
         checkpointed = true;
         pi.sendUserMessage(CHECKPOINT, { deliverAs: 'steer' });
