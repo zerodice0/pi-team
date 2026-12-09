@@ -133,15 +133,24 @@ test('member report instructions follow their actual tool capabilities', () => {
       assert.ok(!def.tools.includes('edit') && def.excludeTools.includes('edit'));
       assert.equal(def.memberExtensions.includes(reviewerBashEntry), role === 'reviewer');
       if (role === 'reviewer') {
-        assert.ok(def.tools.includes('bash') && def.skills.includes('playwright'));
+        assert.ok(def.tools.includes('bash'));
+        assert.ok(!def.skills.includes('playwright'));
+        assert.doesNotMatch(prompt, /before your first command|call skill_skip/i);
         assert.match(prompt, /working[^\n]*diff|uncommitted changes directly with git diff/);
         assert.match(prompt, /cited line, traced failure path, or reproduced by execution/);
         const { systemPrompt } = roleAgent('mix', role, { ...item, prompt: '' }, mode);
         assert.match(systemPrompt, /call the pinned pi-team `playwright-cli` from PATH.*do not use `npx` or `playwright_cli\.sh`/);
         assert.doesNotMatch(prompt, /\/scripts\/playwright_cli\.sh|playwright-cli\.js/);
-        assert.match(systemPrompt, /`--browser chromium` in headless mode.*On macOS.*chrome-headless-shell/);
+        assert.match(systemPrompt, /`--browser chromium` in headless mode/);
+        if (process.platform === 'darwin') {
+          assert.match(systemPrompt, /On macOS.*chrome-headless-shell.*visit only trusted local pages/);
+        } else {
+          assert.doesNotMatch(systemPrompt, /On macOS|chrome-headless-shell|--single-process/);
+        }
+        assert.doesNotMatch(systemPrompt, /docs\/roles-and-skills\.md/);
       }
-      assert.match(prompt, /Save the full report and step notes as separate, unique Markdown files under ~\/\.cache\/pi-team\/reports\//);
+      assert.match(prompt, /Save the full report and step notes as separate unique Markdown files under ~\/\.cache\/pi-team\/reports\/ \(use brief paths only inside it\)/);
+      assert.match(prompt, /To append, read the notes and write them back with the new entry; edit is unavailable/);
       assert.match(prompt, /In the full report, use Result; Checks \(outcomes and not run\); Open issues\./);
       assert.match(prompt, /put the verdict and every P0 or P1 finding with its evidence in the final answer/);
       assert.match(prompt, /If you saved the full report[^\n]+Full report: <path>/);
@@ -207,6 +216,24 @@ test('mobile and QA members get HAM and must confirm a granted claim before usin
   }
 });
 
+test('web game playtest resolves from the bundled skill and stays out of role prompts', () => {
+  const name = 'web-game-playtest';
+  const { skills } = loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: [roleSkillsDir], includeDefaults: false });
+  const skill = skills.find(s => s.name === name && !s.disableModelInvocation);
+  assert.equal(skill?.filePath, join(roleSkillsDir, name, 'SKILL.md'));
+  assert.match(skill.description, /web game.*QA.*code-generated pixel effects/);
+  const body = readFileSync(skill.filePath, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+  for (const role of ['game-dev', 'qa-tester'] as const) {
+    const item = { ...defaults.presets.base.roles[role], models: [] };
+    for (const mode of ['team', 'main'] as const) {
+      const agent = roleAgent('mix', role, item, mode);
+      assert.ok(agent.skills.includes(name), `${mode}.${role}`);
+      assert.doesNotMatch(agent.systemPrompt, /web-game-playtest/);
+      assert.ok(!agent.systemPrompt.includes(body), `${mode}.${role} must not inline the skill`);
+    }
+  }
+});
+
 test('QA uses the pinned CLI by absolute path without replacing built-in bash', () => {
   const qa = { ...defaults.presets.base.roles['qa-tester'], models: [] };
   const bin = join(realpathSync(new URL('./node_modules/.bin', import.meta.url)), 'playwright-cli');
@@ -215,7 +242,8 @@ test('QA uses the pinned CLI by absolute path without replacing built-in bash', 
     assert.ok(agent.tools.includes('bash'));
     assert.ok(!agent.memberExtensions.includes(reviewerBashEntry));
     assert.ok(agent.systemPrompt.includes(`NO_UPDATE_NOTIFIER=1 '${bin.replaceAll("'", `'\\''`)}'`));
-    assert.match(agent.systemPrompt, /do not download the CLI with `npx` or `playwright_cli\.sh`/);
+    assert.match(agent.systemPrompt, /do not run playwright-cli from PATH, through `npx`, or via `playwright_cli\.sh`/);
+    assert.equal(agent.systemPrompt.split('`npx`').length - 1, 1);
     assert.match(agent.systemPrompt, /--browser chromium; never use --headed/);
     assert.match(agent.systemPrompt, /snapshots and screenshots under artifacts\//);
   }
@@ -229,7 +257,9 @@ test('QA reports a missing pinned CLI without offering a fallback', async t => {
   copyFileSync(new URL('./bundled-playwright.ts', import.meta.url), isolated);
   const { bundledPlaywrightPaths, qaPlaywrightInstruction } = await import(pathToFileURL(isolated).href);
   assert.equal(bundledPlaywrightPaths(), null);
-  assert.match(qaPlaywrightInstruction(), /Report the missing pi-team dependency and skip browser checks; do not substitute another CLI/);
+  const instruction = qaPlaywrightInstruction();
+  assert.match(instruction, /Report the missing dependency and skip browser checks; do not substitute another CLI/);
+  assert.match(instruction, /do not substitute another CLI or try `npx` or `playwright_cli\.sh`/);
 });
 
 test('repo skills override bundled skills for both listed and core skills, without giving a lead the bundle', t => {

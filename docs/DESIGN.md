@@ -97,7 +97,7 @@ flowchart TB
   - `rea`(`rea-mcp/extension.ts`)는 REA 도구 260여 개를 하나씩 등록하지 않고 중계 도구 `rea_tools`(검색), `rea_tool_schema`, `rea_call`만 등록합니다. 10분(`PI_TEAM_REA_IDLE_MINUTES`) 동안 호출이 없으면 종료하고, 호출 제한 시간은 1시간입니다. Ghidra 경로(`GHIDRA_INSTALL_DIR`)와 JDK 25 이상(`JAVA_HOME`)을 자동으로 찾아 넘깁니다. Ghidra JVM은 별도 프로세스 그룹이지만, REA가 SIGTERM을 받거나 stdin이 닫히면 함께 종료합니다.
 - **역할 정의:** `presets.ts` `roleAgent`가 역할마다 모델(`team/<preset>.<role>`), 도구 허용 목록, 제외 도구(`readOnly` 역할은 `edit`), 스킬, 구성원 확장, 시스템 프롬프트를 만들고, `member_run`이 이를 구성원 실행 인수로 옮깁니다. orchestrator는 정의를 만들지 않습니다. agent 파일은 더 이상 만들지 않으며, 예전에 pi-subagents용으로 만든 `~/.pi/agent/agents/pi-team/<preset>/<role>.md`는 메인 세션이 로드될 때 지웁니다(`removeGeneratedAgents`). 사용자가 넣은 파일은 남깁니다.
 - **읽기 전용 구성원:** `child.ts`의 도구 호출 훅은 `write`를 `~/.cache/pi-team/reports/` 아래 일반 파일로 한정합니다. 상위 경로와 대상 파일에서 심볼릭 링크를 거부하고 대상 파일의 하드 링크도 거부합니다. 메인 모드 구성원도 같은 훅을 씁니다. 변경 파일 목록을 요구하는 기준은 이 보고서 전용 쓰기 때문에 달라지지 않습니다.
-- **reviewer 실행:** `reviewer-bash.ts`가 같은 이름의 Pi `bash`를 등록하고, 바깥 셸 없이 샌드박스 실행 파일을 직접 시작합니다. Linux에서는 bwrap으로 루트를 읽기 전용으로 다시 연결하고 PID와 SysV IPC를 분리합니다. `--unshare-ipc`로 유닉스 소켓은 분리되지 않으므로 `/tmp`, `/var/tmp`, `/run/user`와 실제 홈을 가립니다. 검토에 필요한 홈 경로만 읽기 전용으로 다시 연결하며 그 안에서 발견한 소켓은 가립니다. macOS에서는 sandbox-exec 프로필로 기존 파일 쓰기, 실제 홈과 시스템 임시 경로 아래 유닉스 소켓 연결(호출 전용 임시 폴더는 허용), 임시 폴더에 놓은 파일의 직접 실행, Apple Events 전송, Mach 서비스 조회·등록과 지정된 실행 위임 도구를 차단합니다. 두 플랫폼 모두 호출마다 전용 임시 폴더를 할당하고, 알려진 소켓 주소 환경 변수는 제거하되 루프백을 포함한 네트워크는 공유합니다. 훅은 reviewer가 샌드박스 확장 없이 일반 bash를 호출하는 것을 거부합니다. 저장소 preset은 이전처럼 bash를 추가할 수 없습니다. [실행 절차와 남는 제한](roles-and-skills.md#reviewer의-실행-검증)을 참고하세요.
+- **reviewer 실행:** [reviewer 샌드박스](#reviewer-샌드박스)를 참고하세요.
 - **virtual model 라우팅:**
   - `reason` 값이 `continuation`이나 `direct`(압축 등)이고 직전 응답 모델이 후보에 있으면 그 모델을 유지합니다. 같은 턴 안에서 모델을 바꾸면 prompt cache를 잃기 때문입니다.
   - 그 밖의 `user`와 `continuation`은 인증이 있고 cooldown 중이 아닌 첫 후보를 고릅니다.
@@ -114,6 +114,18 @@ flowchart TB
   - 실패한 팀원의 `sideEffects`가 false면 같은 역할을 다시 실행합니다. route가 cooldown 모델을 건너뛰므로 자동으로 다음 후보가 쓰입니다.
   - true면 다시 실행하지 않고 사용자에게 보고합니다.
 - **위임 도구(lead):** 팀장은 `member_*` 도구로만 위임합니다. 도구 인자에는 모델이나 다른 preset을 지정할 자리가 없습니다. 현재 preset에 없는 역할, orchestrator, 비활성화된 image 역할은 `native-lead.ts` `memberDefinition`이 거부합니다. 처음에는 `tool_call` hook으로 pi-subagents의 `subagent` 호출을 검사했지만, 그 검사는 런타임을 바꾸면서 지웠습니다.
+
+### reviewer 샌드박스
+
+`reviewer-bash.ts`가 같은 이름의 Pi `bash`를 등록하고, 바깥 셸 없이 샌드박스 실행 파일을 직접 시작합니다. 호출마다 새 임시 폴더를 `HOME`과 `TMPDIR`로 쓰고, 알려진 소켓 주소 환경 변수를 제거합니다. 훅은 reviewer가 샌드박스 확장 없이 일반 bash를 호출하는 것을 거부하며, 저장소 preset은 bash를 추가할 수 없습니다.
+
+- **Linux:** bwrap은 루트를 읽기 전용으로 다시 연결하고 PID와 SysV IPC를 분리합니다. `--unshare-ipc`로 유닉스 소켓은 분리되지 않으므로 `/tmp`, `/var/tmp`, `/run/user`와 실제 홈을 가립니다. 검토에 필요한 현재 체크아웃(연결된 Git worktree의 공용 `.git` 포함), `~/.agents/skills`, Playwright 캐시와 CLI 등만 읽기 전용으로 다시 연결합니다. 다시 연 경로에서 발견한 소켓과 권한이 없어 확인하지 못한 디렉터리는 가립니다. 개인 Git 설정은 다시 열지 않습니다. 실제 홈 자체, 홈 전체를 관리하는 Git 저장소, 공용 임시 폴더처럼 가린 위치의 작업 트리에서는 경로를 오류로 알리고 시작하지 않습니다.
+- **macOS:** sandbox-exec는 기존 파일 쓰기, 실제 홈과 시스템 임시 경로(`/private/tmp`, `/private/var/folders` 및 별칭) 아래 유닉스 소켓 연결, 호출용 임시 폴더에 놓인 파일의 직접 실행을 차단합니다. 실제 홈의 파일은 읽을 수 있고, 호출용 임시 폴더의 소켓에는 연결할 수 있습니다. Apple Events 전송, Mach 서비스 조회·등록, `launchctl`, `osascript`, `open`의 실행도 제한합니다.
+- **한계:** 네트워크를 공유하므로 루프백 TCP 서비스, Linux의 abstract 유닉스 소켓, 가리지 않은 경로 기반 소켓과 이미 넘겨받은 통신 권한은 남을 수 있습니다. Linux에서는 호출 지연을 줄이기 위해 다시 연 경로 가운데 `.git`, 체크아웃의 일반 `node_modules`, `ms-playwright` 캐시와 Rustup의 `toolchains`를 검사하지 않습니다. pi-team의 `node_modules/.bin`과 Playwright 패키지 폴더는 예외로 검사합니다. 검사하지 않은 경로의 소켓과 검사 뒤에 생긴 소켓은 가려지지 않습니다.
+
+샌드박스는 pi-team의 고정 `playwright-cli`를 PATH 맨 앞에 노출합니다. CLI가 없으면 Bash가 종료 코드 127을 반환하며, 다른 샌드박스 명령은 계속 쓸 수 있습니다. 브라우저 프로필과 갈무리는 `TMPDIR`에 두고, 열기부터 종료까지 한 bash 호출에서 처리합니다. macOS에서는 Mach 제한 때문에 임시 설정의 `browser.launchOptions.executablePath`에 설치된 `chrome-headless-shell`의 절대 경로를 넣고, `args`에 `--single-process`, `--disable-gpu`, `--disable-crash-reporter`를 지정한 뒤 `open`에 `--config`로 넘깁니다. 이 모드의 렌더러는 별도 프로세스로 격리되지 않습니다.
+
+macOS에서는 명령이 끝나거나 구성원이 종료 신호를 처리할 때 샌드박스 프로세스 그룹을 정리합니다. 별도 그룹으로 분리된 자식이나 `SIGKILL`로 강제 종료된 구성원까지 정리한다고 보장하지는 않습니다. 호출 종료 시 임시 폴더를 삭제하고, 실패하면 명령 결과와 별도로 경고합니다. 실제 샌드박스 검사는 해당 호스트에서 `PI_TEAM_REVIEWER_SANDBOX_TEST=1 npm test -- reviewer-bash.test.ts`로 실행할 수 있습니다. 설치 요건과 사용자 절차는 [reviewer의 실행 검증](roles-and-skills.md#reviewer의-실행-검증)을 참고하세요.
 
 ### 임시 라우팅 조정(`overrides.ts`, `override-store.ts`, `routing.ts`)
 

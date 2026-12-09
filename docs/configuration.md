@@ -10,11 +10,11 @@ pi install git:github.com/zerodice0/pi-team
 npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
 ```
 
-pi는 저장소를 `~/.pi/agent/git/github.com/zerodice0/pi-team`에 받아 두고, `pi update --extensions`로 다른 확장과 함께 최신 `main`으로 갱신합니다. pi-team만 갱신하려면 `pi update git:github.com/zerodice0/pi-team`을 실행합니다. 갱신한 뒤 실행 중인 세션은 `/reload`해야 새 코드를 쓰며, 그때까지 입력창 위에 갱신 알림 줄이 나옵니다. reviewer의 샌드박스 bash와 읽기 전용 구성원의 보고서용 `write`를 적용하려면 기존 main 세션에서 `/reload`한 뒤 구성원을 새로 실행하세요.
+pi는 저장소를 `~/.pi/agent/git/github.com/zerodice0/pi-team`에 받아 두고, `pi update --extensions`로 다른 확장과 함께 최신 `main`으로 갱신합니다. pi-team만 갱신하려면 `pi update git:github.com/zerodice0/pi-team`을 실행합니다. 갱신 뒤에는 입력창 위에 알림이 표시되며, 실행 중인 세션에서 `/reload`해야 새 코드를 씁니다. reviewer의 샌드박스 bash와 읽기 전용 구성원의 보고서용 `write`는 메인 세션을 다시 불러온 뒤 새로 실행한 구성원에게 적용됩니다.
 
 pi-team은 구성원을 직접 실행하므로 다른 확장이 필요하지 않습니다. 예전 안내에 따라 설치한 pi-subagents는 pi-team이 더 이상 쓰지 않습니다. 다른 용도로 쓰지 않는다면 `pi remove npm:pi-subagents`로 지워도 됩니다.
 
-Pi는 Git으로 설치하거나 갱신할 때 pi-team의 런타임 의존성을 설치합니다. `reviewer`는 npm이 pi-team 설치 폴더의 `node_modules/.bin`에 연결한 버전 고정 Playwright CLI를 씁니다. 브라우저 바이너리는 따로 설치해야 합니다. [reviewer의 실행 검증](roles-and-skills.md#reviewer의-실행-검증)을 참고하세요.
+Pi는 Git으로 설치하거나 갱신할 때 pi-team의 런타임 의존성을 설치합니다. `reviewer`는 npm이 pi-team 설치 폴더의 `node_modules/.bin`에 연결한 버전 고정 Playwright CLI를 씁니다. 브라우저 바이너리는 따로 설치해야 합니다. [Chromium 설치](roles-and-skills.md#chromium-설치)를 참고하세요.
 
 pi-team을 고치며 쓰는 개발 기기에서는 저장소를 직접 받아 `pi install <경로>`로 연결합니다. Pi는 로컬 체크아웃의 의존성을 설치하지 않으므로, 최초 연결이나 의존성이 바뀐 갱신 뒤에는 해당 체크아웃에서 `npm install`을 실행하세요.
 

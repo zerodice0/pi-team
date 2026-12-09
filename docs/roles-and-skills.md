@@ -4,7 +4,7 @@
 
 ## 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `video-edit-process`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `video-edit-process`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
 기준 이미지에서 에셋을 재현하는 `cc-blender` 묶음에는 [RobLe3/cc-blender-skill](https://github.com/RobLe3/cc-blender-skill)의 스킬 21개가 들어 있습니다. [MIT 라이선스](../role-skills/cc-blender/LICENSE)를 따릅니다. 가져온 커밋과 pi-team에 맞게 바꾼 내용은 [출처 및 갱신 안내](../role-skills/cc-blender/PROVENANCE.md)에 기록했습니다.
 
@@ -47,13 +47,15 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-su
 
 `game-dev`는 모든 기본 preset에서 [`game-hud-feedback`](../role-skills/game-hud-feedback/SKILL.md)도 핵심 스킬이 아닌 `skills` 목록으로 받습니다. 현재 값을 즉시 표시하면서 직전에 줄어든 양을 잠시 남기는 고스트 게이지 패턴을 다룹니다. 연속 공격, 큰 피해, 회복, 사망 시의 동작을 프레임 스트립과 정상 속도 영상으로 확인합니다.
 
-게임 구현은 `game-dev`에 맡기고, 게임 설계 문서(GDD), 프로토타입, 핵심 루프, 밸런스, 플레이어 동기, 플레이테스트 계획은 구현에 참여하지 않은 새 `ux-reviewer`가 평가합니다. 두 역할의 `optionalSkills`에 지정한 `experience-engine`은 호스트에 별도로 설치하는 외부 스킬입니다. 설치되어 있고 모델이 호출할 수 있을 때만 각 역할의 목록에 표시되며, `ux-reviewer`는 설계를 평가할 때 이 스킬을 골라 쓸 수 있습니다. 저장소에는 스킬 이름만 등록하며 사본을 포함하지 않습니다. 설치하려면 다음 명령을 실행합니다.
+`game-dev`와 `qa-tester`는 모든 기본 preset에서 [`web-game-playtest`](../role-skills/web-game-playtest/SKILL.md)를 핵심 스킬이 아닌 `skills` 목록으로 받습니다. 웹 게임을 검증하거나 변경한 게임 동작을 QA에 인계할 때, 또는 코드로 만든 픽셀 이펙트를 점검할 때 읽습니다. 일반 웹 UI를 검증할 때는 이 스킬을 읽지 않습니다.
+
+게임 구현은 `game-dev`에 맡기고, 게임 설계 문서(GDD), 프로토타입, 핵심 루프, 밸런스, 플레이어 동기, 플레이테스트 계획은 구현에 참여하지 않은 새 `ux-reviewer`가 평가합니다. `ux-reviewer`의 `optionalSkills`에만 지정한 `experience-engine`은 호스트에 별도로 설치하는 외부 스킬입니다. 설치되어 있고 모델이 호출할 수 있을 때만 목록에 표시되며, `ux-reviewer`는 설계를 평가할 때 이 스킬을 골라 쓸 수 있습니다. 저장소에는 스킬 이름만 등록하며 사본을 포함하지 않습니다. 설치하려면 다음 명령을 실행합니다.
 
 ```sh
 npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 ```
 
-[`pixel-art-procedure`](../role-skills/pixel-art-procedure/SKILL.md)는 기본 preset의 `game-dev`, `animator`, `image`에 핵심 스킬이 아닌 `skills` 항목으로 등록됩니다. `image`가 없는 `claude` 계열에서는 앞의 두 역할만 받습니다. 사용자가 픽셀 아트를 요청했을 때만 읽습니다. 작업 전에 셀 크기, 피벗과 발 기준선, 알파, 프레임 순서와 표시 시간, 실제 표시 배율을 정하고, 기존 엔진과 아틀라스 형식을 유지한 채 같은 카메라와 재생 시점에서 결과를 확인합니다.
+[`pixel-art-procedure`](../role-skills/pixel-art-procedure/SKILL.md)는 기본 preset의 `game-dev`, `animator`, `image`에 핵심 스킬이 아닌 `skills` 항목으로 등록됩니다. `image`가 없는 `claude` 계열에서는 앞의 두 역할만 받습니다. 사용자가 픽셀 아트를 요청했을 때만 읽습니다. 작업 전에 셀 크기, 피벗과 발 기준선, 알파, 프레임 순서와 표시 시간, 실제 표시 배율을 정하고, 기존 엔진과 아틀라스 형식을 유지한 채 같은 카메라와 재생 시점에서 결과를 비교합니다.
 
 `video-editor`는 모든 기본 preset에서 `@deep` 슬롯을 쓰고, [핵심 편집 절차](../role-skills/video-edit-process/SKILL.md)와 필수 스킬 `fluent-korean`을 받습니다. `optionalSkills`에 지정한 `shorts`는 설치되어 있고 모델이 호출할 수 있을 때만 목록에 추가합니다. 없어도 핵심 절차로 편집할 수 있습니다. MCP는 사용하지 않습니다.
 
@@ -112,27 +114,17 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 
 ### qa-tester의 브라우저 검증
 
-`qa-tester`는 일반 bash에서 pi-team이 고정한 `@playwright/cli`를 사용합니다. 역할 지침에 나온 절대 경로로 `playwright-cli`를 실행하고, 호출할 때마다 `NO_UPDATE_NOTIFIER=1`로 npm 업데이트 조회를 끕니다. `npx`, `playwright_cli.sh`, PATH에 있는 다른 CLI로 대체하지 않습니다. pi-team 설치 폴더에서 CLI나 필요한 패키지를 찾지 못하면 누락 사실을 보고하고 브라우저 검증은 건너뜁니다. 호환 Chromium만 없다면 아래의 브라우저 캐시 안내를 따릅니다.
+`qa-tester`는 일반 bash에서 pi-team이 고정한 Playwright CLI로 화면을 확인합니다. pi-team 설치 폴더에서 CLI나 필요한 패키지를 찾지 못하면 누락 사실을 보고하고 브라우저 검증을 건너뜁니다.
 
 ### reviewer의 실행 검증
 
-기본 `reviewer`는 커밋하지 않은 변경도 `git diff`와 `git diff --cached`로 직접 확인합니다. 샌드박스에서 테스트나 재현 스크립트를 실행할 수 있으며, 화면을 바꾼 변경은 pi-team과 함께 설치된 `playwright-cli`로 헤드리스 Chromium에서 확인합니다. Linux에서는 `/usr/bin/bwrap`, macOS에서는 `/usr/bin/sandbox-exec`가 필요합니다. 도구가 없거나 샌드박스를 시작하지 못하면 일반 bash로 다시 실행하지 않습니다. 이 제한은 `reviewer`의 bash에만 적용됩니다.
+`reviewer`는 커밋하지 않은 변경을 확인하고, 샌드박스에서 테스트나 재현 스크립트를 실행하거나 헤드리스 Chromium으로 화면을 확인할 수 있습니다. Linux에서는 `/usr/bin/bwrap`, macOS에서는 `/usr/bin/sandbox-exec`가 필요합니다. 샌드박스를 시작하지 못하면 일반 bash로 대신 실행하지 않으며, 작업 트리가 실제 홈 자체나 홈 전체를 관리하는 Git 저장소, 공용 임시 폴더에 있으면 시작하지 않습니다. 샌드박스에서 CLI를 찾지 못하면 브라우저 검증만 할 수 없습니다.
 
-bash 호출마다 새로 만든 폴더를 `HOME`과 `TMPDIR`로 씁니다. 저장소를 포함한 기존 파일에는 직접 쓸 수 없습니다.
+샌드박스는 기존 파일에 쓰지 못하게 하지만 호스트와 네트워크를 공유하므로 신뢰하지 않는 코드를 실행하는 용도로 쓰지 마세요. macOS의 브라우저 검증에는 `chrome-headless-shell`이 필요하며, 이 모드에서는 신뢰할 수 있는 로컬 화면만 엽니다. [샌드박스 동작과 제한](DESIGN.md#reviewer-샌드박스)을 참고하세요.
 
-- **Linux:** 실제 홈 전체와 `/tmp`, `/var/tmp`, `/run/user` 등을 가립니다. 홈 안에서 현재 체크아웃(연결된 Git worktree의 공용 `.git` 포함), `~/.agents/skills`, Playwright 브라우저 캐시와 필요한 CLI 경로만 읽기 전용으로 다시 연결합니다. 검사에서 발견한 유닉스 소켓과, 권한이 없어 내용을 확인하지 못한 디렉터리는 가립니다. 작업 디렉터리가 가려야 할 경로라면 그 경로를 오류로 알립니다. 개인 Git 설정은 다시 열지 않습니다. 실제 홈 자체나 홈 전체를 관리하는 Git 저장소, 공용 임시 폴더처럼 별도로 가린 위치의 작업 트리에서는 bash를 시작할 수 없습니다.
-- **macOS:** 실제 홈의 파일은 읽을 수 있지만, 홈이나 `/private/tmp`, `/private/var/folders`(`/tmp`, `/var/folders` 별칭 포함) 아래 유닉스 소켓에는 연결할 수 없습니다. 호출마다 만든 임시 폴더 안의 소켓만 이 제한에서 제외합니다. 임시 폴더에 복사한 파일을 직접 실행하는 것도 막습니다. Apple Events 전송, Mach 서비스 조회·등록, 시스템의 `launchctl`, `osascript`, `open` 실행 제한은 유지합니다.
-- **남는 위험:** 이 샌드박스는 실수로 인한 쓰기를 막는 장치이지, 신뢰하지 않는 코드를 실행하는 일반 목적 격리 환경이 아닙니다. 네트워크를 공유하므로 루프백 TCP 서비스와 Linux의 abstract 유닉스 소켓에는 여전히 접근할 수 있습니다. 가리지 않은 곳의 경로 기반 소켓과 이미 넘겨받은 통신 권한도 남을 수 있습니다. Linux에서는 호출 지연을 줄이기 위해 다시 연 경로 중 `.git`, 체크아웃의 일반 `node_modules`, Playwright의 `ms-playwright` 캐시와 Rustup의 `toolchains`는 검사하지 않습니다. pi-team의 `node_modules/.bin`과 Playwright 패키지 폴더는 예외로 검사합니다. 검사하지 않은 경로의 소켓이나 검사 뒤에 새로 생긴 소켓은 가려지지 않습니다.
+### Chromium 설치
 
-Linux와 macOS 모두 PATH 맨 앞에 놓인 pi-team의 `playwright-cli`를 바로 실행합니다. `playwright-cli open <URL> --browser chromium`으로 열고 `--headed`는 쓰지 않습니다. 외부 `playwright` 스킬은 사용법만 참고하고, `npx`나 `playwright_cli.sh`로 CLI를 다시 내려받지 않습니다. PATH에서 `playwright-cli`를 찾지 못하면 Bash가 `command not found`를 출력하고 종료 코드 127을 반환합니다. 이 경우 일반 샌드박스 명령은 계속 쓸 수 있습니다.
-
-CLI와 맞는 리비전의 Chromium이 호스트의 `PLAYWRIGHT_BROWSERS_PATH`에 있어야 합니다. 기본값은 Linux의 `~/.cache/ms-playwright`(`XDG_CACHE_HOME`을 설정했다면 그 아래)와 macOS의 `~/Library/Caches/ms-playwright`입니다. 브라우저를 열 때 `Executable doesn't exist`가 나오면 샌드박스 밖에서 pi-team 설치 폴더의 `./node_modules/.bin/playwright-cli install-browser chromium`을 실행하세요.
-
-브라우저 프로필, 세션, 스냅샷과 스크린샷은 `cd "$TMPDIR"`로 이동한 뒤 임시 폴더에 둡니다. macOS에서 기본 Chromium은 Mach 제한에 걸리므로 임시 Playwright 설정의 `browser.launchOptions.executablePath`에 설치된 `chrome-headless-shell`의 절대 경로를 지정하고 `args`에 `--single-process`, `--disable-gpu`, `--disable-crash-reporter`를 넣습니다. `open`에 `--config "$TMPDIR/<설정 파일>"`을 넘깁니다. 이 모드는 렌더러가 별도 프로세스로 격리되지 않으므로 신뢰할 수 있는 로컬 화면만 엽니다.
-
-열기, 화면 확인, 갈무리와 종료를 한 bash 호출에 묶습니다. 실패하더라도 자신이 띄운 브라우저와 서버는 종료합니다. macOS에서는 명령이 끝나거나 구성원이 종료 신호를 처리할 때 샌드박스 프로세스 그룹을 정리합니다. 별도 그룹으로 분리된 자식이나 `SIGKILL`로 강제 종료된 구성원까지 정리한다고 보장하지는 않습니다. 호출이 끝나면 임시 폴더를 삭제하고, 삭제에 실패하면 명령 결과와 별도로 경고합니다. 나중에 필요한 관찰 결과는 보고서에 적습니다. 갱신 뒤에는 main 세션에서 `/reload`하고 구성원을 새로 실행해야 샌드박스 bash와 읽기 전용 보고서 저장이 적용됩니다.
-
-실제 샌드박스 검사는 해당 실행 파일이 있는 호스트에서 `PI_TEAM_REVIEWER_SANDBOX_TEST=1 npm test -- reviewer-bash.test.ts`로 실행할 수 있습니다.
+두 역할 모두 CLI와 호환되는 Chromium을 사용합니다. `PLAYWRIGHT_BROWSERS_PATH`로 설치 위치를 지정할 수 있으며, 기본 캐시는 Linux의 `~/.cache/ms-playwright`(또는 `$XDG_CACHE_HOME/ms-playwright`)와 macOS의 `~/Library/Caches/ms-playwright`입니다. `Executable doesn't exist`가 나오면 샌드박스 밖에서 pi-team 설치 폴더의 `./node_modules/.bin/playwright-cli install-browser chromium`을 실행하세요.
 
 ### 운영 명령
 

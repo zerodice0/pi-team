@@ -26,6 +26,25 @@ const hostFile = join(root, 'presets.json');
 const v2 = (presets: unknown) => JSON.stringify({ version: 2, presets });
 const baseline = presetCatalog(project).presets;
 
+test('built-in presets list web game playtest only for game-dev and qa-tester, never as core', () => {
+  const name = 'web-game-playtest';
+  for (const [preset, roles] of Object.entries(baseline)) {
+    const listed = Object.entries(roles).filter(([, role]) => role.skills?.includes(name)).map(([role]) => role);
+    assert.deepEqual(listed.sort(), ['game-dev', 'qa-tester'], preset);
+    for (const [role, item] of Object.entries(roles)) {
+      assert.ok(!item.core?.includes(name) && !item.optionalSkills?.includes(name), `${preset}.${role}`);
+    }
+  }
+});
+
+test('built-in presets reserve experience-engine for ux-reviewer and omit the reviewer Playwright skill', () => {
+  for (const [preset, roles] of Object.entries(baseline)) {
+    assert.ok(!roles.reviewer.skills?.includes('playwright'), preset);
+    assert.ok(!roles['game-dev'].optionalSkills?.includes('experience-engine'), preset);
+    assert.ok(roles['ux-reviewer'].optionalSkills?.includes('experience-engine'), preset);
+  }
+});
+
 test('a repository layer cannot add extensions, MCP servers, bash, write or edit, or lift readOnly', t => {
   t.after(() => rmSync(repoFile, { force: true }));
   writeFileSync(repoFile, v2({ mix: { roles: {

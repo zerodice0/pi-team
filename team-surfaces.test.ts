@@ -459,7 +459,7 @@ test('main mode hides host skills from the active preset only in the prompt', as
   assert.equal((await turn(runtime)).skills, original);
 });
 
-test('game roles run without experience-engine and list it only when model-invocable', async t => {
+test('game roles run without experience-engine and only ux-reviewer lists it when model-invocable', async t => {
   const cwd = checkout('experience-engine');
   const load = () => presetCatalog(cwd);
   const s = session(cwd, 'experience-engine-owner', true, load, 'mix');
@@ -488,7 +488,8 @@ test('game roles run without experience-engine and list it only when model-invoc
   for (const disabled of [true, false]) {
     writeFileSync(join(skillDir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test fixture.${disabled ? '\ndisable-model-invocation: true' : ''}\n---\nFixture body.\n`);
     await mainPrompt(s.emit);
-    for (const role of roles) assert.equal(s.agents.get(role)?.skills.includes(name), !disabled, role);
+    assert.ok(!s.agents.get('game-dev')?.skills.includes(name));
+    assert.equal(s.agents.get('ux-reviewer')?.skills.includes(name), !disabled);
   }
 });
 
@@ -625,6 +626,7 @@ test('both coordinator prompts delegate command-heavy work and consolidate user 
 test('the lead prompt puts approved decisions and done criteria before editing guidance and the brief form', () => {
   const team = { ...fixture('lead-editing', checkout('lead-editing')), preset: 'test' };
   const prompt = leadPrompt(team, sessionPresets);
+  assert.deepEqual(prompt.split('\n').filter(line => /read-only roles.*~\/\.cache\/pi-team\/reports\//i.test(line)).map(line => line.split(' - ')[0]), ['## Report']);
   assert.match(prompt, /Do not introduce conditions the user did not give when editing a brief or report\./);
   assert.match(prompt, /state the user's decisions and done criteria before supporting detail\.[^\n]+120 tests passed; no live session was checked\."\nBefore revising,[^\n]+checks not run\.[^\n]+\nEvery member task uses these headings/);
 });

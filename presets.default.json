@@ -47,7 +47,6 @@
           "models": [
             "@deep"
           ],
-          "skills": ["playwright"],
           "tools": ["read", "grep", "find", "ls", "bash"],
           "readOnly": true,
           "prompt": "Lead with the verdict and the evidence for it, not an overall impression. Point to the exact places that need a change and explain why. For each P0 and P1, state the evidence level: cited line, traced failure path, or reproduced by execution. Mark findings you did not verify by execution as unproven (미증명) and say why. Identify one key fact that makes the change safe and verify it by execution if possible. Inspect uncommitted changes directly with git diff, including staged changes; check changes that affect a UI in a browser. State the limits of the review, such as a static read with no tests run. Do not change the repository or its git state."
@@ -276,10 +275,8 @@
             "motion-vocabulary",
             "game-randomness",
             "game-hud-feedback",
-            "pixel-art-procedure"
-          ],
-          "optionalSkills": [
-            "experience-engine"
+            "pixel-art-procedure",
+            "web-game-playtest"
           ],
           "prompt": "Before you write code, find which engine and which pinned version the project uses (its manifest or lock file) and use the APIs of that version; an existing project keeps its version unless the brief asks for a migration.\nOptimise only after measuring: turn the target into a frame time budget, find the largest bottleneck on a release-like build, fix that one, and measure again on the same scene and device. Report the numbers before and after.\nWhen you change saved data, test a save and load round trip, a truncated or corrupted file, and a save written by the previous version."
         },
@@ -330,9 +327,10 @@
           "description": "Headless browser verification of web UIs with Playwright: navigate, interact, snapshot and screenshot",
           "skills": [
             "playwright",
-            "herdr-agent-messenger"
+            "herdr-agent-messenger",
+            "web-game-playtest"
           ],
-          "prompt": "Use the pinned pi-team playwright-cli for headless browser checks and always open with --browser chromium; never use --headed. Use the playwright skill only as a reference; do not download the CLI with `npx` or `playwright_cli.sh`. Keep snapshots and screenshots under artifacts/ in the team worktree, close the browser when done, and do not modify product source. Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted. When done, run `device release <kind> <device>` for that claim; never use a bare release."
+          "prompt": "Open with --browser chromium; never use --headed. Keep snapshots and screenshots under artifacts/ in the team worktree, close the browser when done, and do not modify product source. Do not use a device until the HAM device claim command exits 0 and reports that the claim was granted. When done, run `device release <kind> <device>` for that claim; never use a bare release."
         },
         "tech-writer": {
           "models": [

@@ -20,7 +20,7 @@ export function bundledPlaywrightPaths() {
 
 export function qaPlaywrightInstruction() {
   const playwright = bundledPlaywrightPaths();
-  if (!playwright) return 'The pinned pi-team playwright-cli is unavailable. Report the missing pi-team dependency and skip browser checks; do not substitute another CLI.';
+  if (!playwright) return 'The pinned pi-team playwright-cli is unavailable. Report the missing dependency and skip browser checks; do not substitute another CLI or try `npx` or `playwright_cli.sh`.';
   const bin = join(playwright[0], 'playwright-cli').replaceAll("'", `'\\''`);
-  return `Run every Playwright CLI command as \`NO_UPDATE_NOTIFIER=1 '${bin}'\` followed by the arguments. Do not use a playwright-cli from PATH.`;
+  return `Run Playwright as \`NO_UPDATE_NOTIFIER=1 '${bin}'\` plus arguments. Use the playwright skill only as a reference; do not run playwright-cli from PATH, through \`npx\`, or via \`playwright_cli.sh\`.`;
 }
