@@ -5,7 +5,7 @@ import { status, teamLabel } from './board.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
-import { activity, clip, decisionLines, divider, edge, elapsedText, fg, glyph, headline, live, showsTest, mainQuestionLine, mainRosterEmpty, modelName, noMembersLine, oneLine, roleSkillsLine, row, routesLine, shortTokens, spin, SPIN_MS, teamDetails, teamHeadingRight, teamTokens, type Info, type Line, type Segment } from './frame.ts';
+import { activity, clip, decisionLines, divider, edge, elapsedText, fg, glyph, headline, live, showsTest, mainQuestionLine, mainRosterEmpty, memberActivity, modelName, noMembersLine, oneLine, roleLabels, roleSkillsLine, roleText, row, routesLine, shortTokens, spin, SPIN_MS, teamDetails, teamHeadingRight, teamTokens, type Info, type Line, type RoleLabel, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
 import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
@@ -33,20 +33,22 @@ const MODEL = 17;
 type PanelPerson = Pick<Participant, 'key' | 'model' | 'level' | 'fallback' | 'tool' | 'path' | 'error' | 'task' | 'step' | 'stepSince' | 'progress' | 'quiet'> & { tokens?: number };
 const modelCell = (p: PanelPerson): Segment[] => [[clip(modelName(p.model, p.level), MODEL), p.fallback ? 'warn' : 'label']];
 const panelTest = showsTest;
-function memberLine(p: PanelPerson, state: string, seed = 0, now = Date.now()): Line {
+function memberLine(p: PanelPerson, state: string, seed: number, now: number, role?: RoleLabel): Line {
   const [still, tone] = glyph[state] ?? ['?', 'label'];
   const mark = state === 'working' ? spin(seed, now) : still;
   const busy = state === 'working' || state === 'waiting';
   const test = panelTest(p, state, now);
   const key = clip(p.key, KEY);
+  const name = role ? roleText(role, 16) : test ? key : key.padEnd(KEY);
+  const step = role ? memberActivity(p, state, now) : activity(p, state, now);
   return {
-    left: [[test ? ' ' : '    '], [mark, tone], [' '], [test ? key : key.padEnd(KEY), 'name'], [' '], [activity(p, state, now), busy ? 'name' : 'label']],
+    left: [[test ? ' ' : '    '], [mark, tone], [' '], [name, 'name'], [role ? ' · ' : ' ', 'dim'], [step, busy ? 'name' : 'label']],
     // Give the progress line room for counts and time by moving the model to the second line.
     right: test ? undefined : modelCell(p),
   };
 }
-function taskLine(p: PanelPerson, inner: number, now: number, test: boolean): Line | undefined {
-  const seconds = test ? undefined : stepSeconds(p, now);
+function taskLine(p: PanelPerson, inner: number, now: number, test: boolean, showAge: boolean): Line | undefined {
+  const seconds = test || !showAge ? undefined : stepSeconds(p, now);
   const elapsed = seconds === undefined ? undefined : elapsedText(seconds);
   const tokens = p.tokens ? `${shortTokens(p.tokens)} tok` : '';
   const facts = [elapsed, tokens].filter(Boolean).join(' · ');
@@ -58,7 +60,7 @@ function taskLine(p: PanelPerson, inner: number, now: number, test: boolean): Li
   return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']], right };
 }
 export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail',
-  listed: readonly Team[] = [d.team], routeSummary?: TeamRoutes, own = false): Line[] {
+  listed: readonly Team[] = [d.team], routeSummary?: TeamRoutes, own = false, rowLimit = Infinity): Line[] {
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   const { state, mark, tone, summary, summaryTone, finished } = headline(d);
   const used = teamTokens(d);
@@ -83,31 +85,52 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   const lead = d.lead;
   const showLead = lead && (!empty || activity(lead, d.state, now) !== 'idle');
   const shownNow = (p: Participant) => live.has(p.state) || !!participantProgress(p, now)?.finished;
-  const people: { p: Parameters<typeof memberLine>[0]; state: string }[] = [
+  const main = d.team.kind === 'main';
+  const person = (p: Participant) => ({ p, state: p.state, role: main ? p.role : undefined });
+  const people: { p: PanelPerson; state: string; role?: string }[] = [
     ...(showLead ? [{ p: { ...lead, key: 'lead' }, state: d.state }] : []),
-    ...rows.filter(shownNow).map(p => ({ p, state: p.state })),
-    ...d.pending.map(r => ({ p: { key: r.role, task: r.label }, state: 'starting' })),
+    ...rows.filter(shownNow).map(person),
+    ...d.pending.map(r => ({ p: { key: r.role, task: r.label }, state: 'starting', role: main ? r.role : undefined })),
   ];
   const done = rows.filter(p => !shownNow(p));
   const shown = people.slice(0, LIVE_ROWS);
   const tail: Line[] = [];
   if (people.length > shown.length) tail.push({ left: [['      '], [`+${people.length - shown.length} more live`, 'label']] });
   // With nothing live, finished members are the story; otherwise fold them into one line.
-  if (done.length && people.length <= 1 && done.length <= LIVE_ROWS - shown.length) shown.push(...done.map(p => ({ p, state: p.state })));
-  else if (done.length) tail.push({ left: [['    '], [glyph.done[0], 'good'], [' '], [`${done.length} finished: ${done.map(p => p.key).join(', ')}`, 'label']] });
+  if (done.length && people.length <= 1 && done.length <= LIVE_ROWS - shown.length) shown.push(...done.map(person));
+  else if (done.length) {
+    const names = [...new Set(done.map(p => main ? p.role : p.key))].join(', ');
+    tail.push({ left: [['    '], [glyph.done[0], 'good'], [' '], [`${done.length} finished: ${names}`, 'label']] });
+  }
   // Finished runs whose result the lead has not received yet; it arrives on the lead's next turn.
   if (d.undelivered.length) tail.push({ left: [['    '], ['⧗', 'ok'], [' '], [`${d.undelivered.length} result${d.undelivered.length > 1 ? 's' : ''} on the way: ${d.undelivered.map(r => r.role).join(', ')}`, 'label']] });
-  const members = [...shown.flatMap(({ p, state }, i) => {
-    const line = memberLine(p, state, i + 1, now);
+  let nextRow = lines.length;
+  const roster = shown.map(({ p, state, role }) => {
     const test = !!panelTest(p, state, now);
-    const detail = live.has(state) || test ? taskLine(p, inner, now, test) : undefined;
+    const detail = live.has(state) || test ? taskLine(p, inner, now, test, !role || state === 'working') : undefined;
+    const visible = nextRow < rowLimit;
+    nextRow += detail ? 2 : 1;
+    return { p, state, role, detail, visible };
+  });
+  const roles = roleLabels(roster.map(({ role, visible }) => visible ? role : undefined));
+  const members = [...roster.flatMap(({ p, state, role, detail }, i) => {
+    const line = memberLine(p, state, i + 1, now, roles[i] ?? (role ? { role } : undefined));
     return detail ? [line, detail] : [line];
   }), ...tail];
   if (members.length) lines.push(...members);
   else if (!empty) lines.push({ left: [['    '], ['lead has not started yet', 'label']] });
   const mail = d.sent.findLast(e => !isFollowUp(e));
   if (mail) {
-    const label = mailLabeler(d.events, listed);
+    const mailLabel = mailLabeler(d.events, listed);
+    const label = (address?: string) => {
+      const [key, team] = address?.split('@') ?? [];
+      if (main && team === d.team.id && key !== 'lead') {
+        const role = roles[shown.findIndex(({ p, state }) => state !== 'starting' && p.key === key)];
+        if (role) return roleText(role, 16);
+        return rows.find(p => p.key === key)?.role ?? key.replace(/-\d+$/, '');
+      }
+      return mailLabel(address);
+    };
     lines.push({ left: [['  ✉ ', 'dim'], [`${label(mail.from)} → ${label(mail.to)}`, 'label'], ['  '], [oneLine(maskSecrets(mail.subject ?? mail.body ?? '')), 'label']] });
   }
   return lines;
@@ -153,9 +176,9 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
     return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
   };
   const rank = (d: Info) => mine(d) ? -1 : local(d) ? 0 : d.state === 'done' ? 2 : 1;
-  const teamBlock = (d: Info, inner: number, now: number) => {
+  const teamBlock = (d: Info, inner: number, now: number, rowLimit?: number) => {
     const own = mine(d);
-    return teamLines(d, inner, now, local(d) ? 'detail' : 'summary', data.map(t => t.team), own ? ownRoutes : undefined, own);
+    return teamLines(d, inner, now, local(d) ? 'detail' : 'summary', data.map(t => t.team), own ? ownRoutes : undefined, own, rowLimit);
   };
   // Heartbeats rewrite lead.json and members every two seconds without changing what the panel shows.
   // Ask for a frame only when the drawn content changes; pi still calls render() on every frame it draws.
@@ -227,7 +250,11 @@ export function teamPanel(pi: ExtensionAPI, current?: string) {
             if (body.length + need > teamRoom) {
               const left = blocks.length - i;
               // A first team taller than the room is cut rather than dropped.
-              if (i === 0) addBlock(block.slice(0, teamRoom - 1), i);
+              if (i === 0) {
+                const limit = teamRoom - 1;
+                const first = !loadError && data[0]?.team.kind === 'main' ? teamBlock(data[0], inner, now, limit) : block;
+                addBlock(first.slice(0, limit), i);
+              }
               if (body.length < teamRoom) body.push({ left: [['  '], [i === 0 ? '… more in /team board' : `+${left} more team${left === 1 ? '' : 's'} · /team board`, 'label']] });
               break;
             }

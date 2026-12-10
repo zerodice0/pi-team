@@ -1,5 +1,5 @@
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
-import { activity, clip, elapsedText, fg, glyph, live, oneLine, spin, type Info, type Tone } from './frame.ts';
+import { activity, clip, elapsedText, fg, glyph, live, memberActivity, oneLine, roleLabels, roleText, spin, type Info, type RoleLabel, type Tone } from './frame.ts';
 import { stepSeconds } from './registry.ts';
 import { quotaPercent, type RunView } from './runtime/index.ts';
 import { maskSecrets } from './step.ts';
@@ -11,11 +11,12 @@ export const BOARD_ROWS = 2;
 /** Below this terminal height (a phone's SSH screen) the board is a single row. */
 export const TALL = 30;
 const SEP = ' │ ';
-/** Under this width the cells hold only a symbol, the key and the label, so that more of them fit. */
+/** Under this terminal width, more members fit by allowing narrower cells. */
 const NARROW = 60;
 const MIN_CELL = 28;
 const MIN_NARROW_CELL = 16;
 const MAX_CELL = 44;
+const MAX_MAIN_CELL = 52;
 /** A cell this wide also has room for the step and its age. */
 const STEP_CELL = 28;
 const KEY_MAX = 14;
@@ -23,8 +24,8 @@ const KEY_NARROW = 10;
 const LABEL_MIN = 3;
 
 export interface MemberEntry {
-  key: string; state: string; task?: string;
-  /** The tool or phase in one word (`grep`, `thinking`, `waiting`), never its arguments. */
+  key: string; role?: string; state: string; task?: string;
+  /** A compact action (possibly with a filename) or the current phase. */
   step: string;
   /** How long the current step has run, when the member reported one. */
   seconds?: number;
@@ -35,18 +36,20 @@ const firstWord = (text: string) => oneLine(text).split(' ')[0].replace(/:$/, ''
 const atRest = (state: string) => state === 'waiting' || state === 'idle';
 
 /**
- * Live members of one team, those at work first, then waiting, then idle, each by start time. A run that has
- * no member row yet comes last among the working; its member key is not known until the member registers
- * (the member picks the next free `role-N` itself), so it shows `role-?`.
+ * Live members of one team, those at work first, then waiting, then idle, each by start time. Runs that
+ * have not registered yet come last among those working and do not have a member key of their own.
  */
 export function memberEntries(d: Info, now = Date.now()): MemberEntry[] {
+  const main = d.team.kind === 'main';
   const order = (state: string) => state === 'idle' ? 2 : state === 'waiting' ? 1 : 0;
   const rows = d.rows.filter(p => live.has(p.state)).sort((a, b) => order(a.state) - order(b.state) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   return [
-    ...rows.map(p => ({ ...(atRest(p.state) ? { key: p.key, state: p.state, task: p.task, step: p.state }
-      : { key: p.key, state: p.state, task: p.task, step: firstWord(activity(p, p.state, now)), seconds: stepSeconds(p, now) }),
+    ...rows.map(p => ({ key: p.key, ...(main ? { role: p.role } : {}), state: p.state, task: p.task,
+      step: atRest(p.state) ? p.state : main ? memberActivity(p, p.state, now, true) : firstWord(activity(p, p.state, now)),
+      seconds: atRest(p.state) ? undefined : stepSeconds(p, now),
       ...(p.runId && d.acpRuns?.has(p.runId) ? { acp: d.acpRuns.get(p.runId) } : {}) })),
-    ...d.pending.map(r => ({ key: `${r.role}-?`, state: 'starting', task: r.label || undefined, step: 'starting', ...(r.acp ? { acp: r.acp } : {}) })),
+    ...d.pending.map(r => ({ key: `${r.role}-?`, ...(main ? { role: r.role } : {}), state: 'starting', task: r.label || undefined,
+      step: 'starting', ...(r.acp ? { acp: r.acp } : {}) })),
   ].sort((a, b) => order(a.state) - order(b.state));
 }
 
@@ -65,17 +68,46 @@ function counts(entries: readonly MemberEntry[], words: boolean, now: number) {
   return shown.map(([state, c]) => words ? `${c} ${state}` : `${c}${mark(state, now)[0]}`).join(words ? ' · ' : ' ');
 }
 
+// Spend up to half the space after the role on a step. Drop its filename first, then its age;
+// omit the step entirely if even the verb would crowd out the label.
+function fitStep(step: string, age: string, width: number) {
+  if (visibleWidth(step + age) <= width) return step + age;
+  const [verb] = step.split(' ', 1);
+  const spare = width - visibleWidth(verb + age);
+  if (spare >= 3) return fit(step, width - visibleWidth(age)) + age;
+  if (spare >= 0) return verb + age;
+  return visibleWidth(verb) <= width ? verb : '';
+}
+
+function mainParts(e: MemberEntry, role: RoleLabel, task: string, room: number): [string, Tone][] {
+  const sep = room >= 23 ? ' · ' : ' ';
+  const name = roleText(role, Math.max(1, Math.min(room >= STEP_CELL ? KEY_MAX : KEY_NARROW, room - 2 - (task ? visibleWidth(sep) + LABEL_MIN : 0))));
+  const free = room - 2 - visibleWidth(name);
+  const taskW = free - (task ? visibleWidth(sep) : 0);
+  const stepW = taskW - 3;
+  const budget = Math.min(18, stepW - (task ? Math.min(visibleWidth(task), Math.ceil(stepW / 2)) : 0));
+  const age = e.seconds === undefined ? '' : ` ${compactAge(e.seconds)}`;
+  const step = room >= STEP_CELL && budget > 0 ? fitStep(plain(e.step), age, budget) : '';
+  const label = fit(task, taskW - (step ? visibleWidth(step) + 3 : 0));
+  const parts: [string, Tone][] = [[name, 'name']];
+  if (label) parts.push([sep, 'dim'], [label, 'label']);
+  if (step) parts.push([' · ', 'dim'], [step, atRest(e.state) ? 'label' : 'name']);
+  return parts;
+}
+
 /** One cell, at most `width` columns, colored with the panel's palette; `pad` fills it up to `width`. */
-function cell(e: MemberEntry, width: number, now: number, pad: boolean, more = 0): string {
+function cell(e: MemberEntry, width: number, now: number, pad: boolean, more = 0, role?: RoleLabel): string {
   const [symbol, tone] = mark(e.state, now);
   const key = plain(e.key);
   const task = e.task ? plain(e.task) : '';
   const usage = [e.acp?.tokens !== undefined ? `${e.acp.tokens.toLocaleString('en-US')} tok` : undefined, quotaPercent(e.acp?.remainingFraction)].filter(Boolean).join(' ');
   const suffix = more ? ` +${more}` : '';
-  const stats = usage && width >= MIN_NARROW_CELL ? ` ${fit(usage, width - suffix.length - 6)}` : '';
+  const statsW = width - suffix.length;
+  const stats = usage && width >= MIN_NARROW_CELL ? ` ${fit(usage, role && task ? Math.floor(statsW / 3) : statsW - 6)}` : '';
   const room = width - suffix.length - visibleWidth(stats);
   const parts: [string, Tone][] = [[symbol, tone], [' ', 'dim']];
-  if ((stats ? room : width) >= STEP_CELL) {
+  if (role) parts.push(...mainParts(e, role, task, room));
+  else if ((stats ? room : width) >= STEP_CELL) {
     const age = e.seconds === undefined ? '' : ` ${compactAge(e.seconds)}`;
     const step = fit(plain(e.step), Math.max(4, room - 2 - 3 - KEY_MAX)) + age;
     // The step is short now (a tool name), so the label gets everything the key and step leave.
@@ -114,16 +146,19 @@ export function memberLines(entries: readonly MemberEntry[], width: number, rows
   const avail = width - prefix;
   const perRow = Math.max(1, Math.min(slots(head), maxRows === 1 || entries.length <= slots(head) ? entries.length : Math.ceil(entries.length / maxRows)));
   const capacity = perRow * maxRows;
-  const cellW = Math.max(0, Math.min(MAX_CELL, Math.floor(avail / perRow) - SEP.length));
   const shown = Math.min(entries.length, capacity);
+  const visible = entries.slice(0, shown);
+  const roles = roleLabels(visible.map(e => e.role));
+  const maxCell = roles.some(Boolean) ? MAX_MAIN_CELL : MAX_CELL;
+  const cellW = Math.max(0, Math.min(maxCell, Math.floor(avail / perRow) - SEP.length));
   const hidden = entries.length - shown;
   const lines: string[] = [];
   for (let at = 0; at < shown; at += perRow) {
-    const row = entries.slice(at, Math.min(at + perRow, shown));
+    const row = visible.slice(at, at + perRow);
     const left = at === 0 ? fg('name', head) : ' '.repeat(prefix);
     lines.push(left + row.map((e, i) => {
       const last = at + i === shown - 1;
-      return fg('dim', SEP) + cell(e, cellW, now, i < row.length - 1, last ? hidden : 0);
+      return fg('dim', SEP) + cell(e, cellW, now, i < row.length - 1, last ? hidden : 0, roles[at + i]);
     }).join(''));
   }
   return lines.map(line => truncateToWidth(line, Math.max(0, width)));

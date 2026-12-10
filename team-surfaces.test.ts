@@ -116,6 +116,39 @@ test('the empty main panel card has details, routes, and an explanation instead 
   assert.equal(lines.at(-1)?.left.at(-1)?.[1], 'dim');
 });
 
+test('the main panel uses role names, while the Team detail keeps the actual member keys', async t => {
+  const cwd = checkout('main-panel-member-display');
+  const session = 'member-display-owner';
+  setMainDisplaySession(session);
+  t.after(() => setMainDisplaySession(undefined));
+  const team = fixture(mainTeamId(session), cwd, session);
+  lead(team);
+  const now = Date.now();
+  const member = (key: string, overrides: Partial<Participant>) => writeJson(join(teamDir(team.id), 'members', `${key}.json`), {
+    key, role: 'reviewer', pid: process.pid, sessionId: key, at: now, state: 'working', tokens: 0, sideEffects: false, ...overrides,
+  });
+  member('reviewer-7', { startedAt: 1, task: 'v0.10.0 코드 검토', tool: 'read', path: 'lib/foo.ts', step: 'read lib/foo.ts', stepSince: now - 12_000 });
+  const panel = (limit = Infinity) => teamLines(status(team), 56, now, 'detail', [team], undefined, false, limit)
+    .slice(0, limit).map(line => stripVTControlCharacters(row(line, 60))).join('\n');
+  assert.match(panel(), /reviewer · read foo\.ts/);
+  assert.match(panel(), /v0\.10\.0 코드 검토 · 12s/);
+  assert.doesNotMatch(panel(), /reviewer-7|lib\//);
+  member('reviewer-9', { startedAt: 2, task: 'Second check', state: 'waiting' });
+  assert.match(panel(), /reviewer 1 · read foo\.ts/);
+  assert.match(panel(), /reviewer 2 · waiting/);
+  assert.doesNotMatch(panel(), /reviewer-[79]/);
+  assert.match(panel(5), /reviewer · read foo\.ts/);
+  assert.doesNotMatch(panel(5), /reviewer \d|reviewer · waiting/);
+
+  const u = overlay(cwd, session);
+  const running = board(u.ctx, team.id);
+  try {
+    const detail = u.render().join('\n');
+    assert.match(detail, /reviewer-7/);
+    assert.match(detail, /reviewer-9/);
+  } finally { u.close(); await running; }
+});
+
 test('panel and board show member tokens, runs still starting, quiet tools and results not yet delivered', () => {
   const cwd = checkout('runs-view');
   const team = fixture('runs-view', cwd);

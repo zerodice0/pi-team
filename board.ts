@@ -3,7 +3,7 @@ import { Editor, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent }
 import { join } from 'node:path';
 import { send, type Address } from './mailbox.ts';
 import { findSummary, threads } from './lifecycle.ts';
-import { activity, BG, BG_OFF, clip, decisionLines, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleSkillsLine, row, routesLine, shortTokens, teamDetails, teamHeadingRight, teamTokens, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
+import { activity, BG, BG_OFF, clip, decisionLines, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleLabels, roleSkillsLine, roleText, row, routesLine, shortTokens, teamDetails, teamHeadingRight, teamTokens, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, takeLedgerWarnings, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
 import { openRuns, quotaPercent, type RunView } from './runtime/index.ts';
@@ -437,10 +437,14 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
     const viewer = { session: ctx.sessionManager.getSessionId(), team: options.team };
     const active = displayTeams(ctx.cwd, viewer).here.map(status);
     const ownTest = options.test?.();
-    const teamTests = active.flatMap(d => [...(d.lead ? [d.lead] : []), ...d.rows].flatMap(p => {
-      const progress = p.sessionId !== viewer.session && participantProgress(p);
-      return progress ? [`${p.key} ${formatProgress(progress)}`] : [];
-    }));
+    const teamTests = active.flatMap(d => {
+      const testing = [...(d.lead ? [d.lead] : []), ...d.rows].flatMap(p => {
+        const progress = p.sessionId !== viewer.session && participantProgress(p);
+        return progress ? [{ p, progress }] : [];
+      });
+      const roles = roleLabels(testing.map(({ p }) => d.team.kind === 'main' && p !== d.lead ? p.role : undefined));
+      return testing.map(({ p, progress }, i) => `${roles[i] ? roleText(roles[i], 16) : p.key} ${formatProgress(progress)}`);
+    });
     const widgetTitle = (t: Team) => clipText(teamTitle(t), t.kind === 'main' ? 48 : 24);
     const mainTitles = new Map<string, number>();
     for (const { team } of active) if (team.kind === 'main') {

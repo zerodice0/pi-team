@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { diffStatAsync, errorCode, getLead, getTeam, isLive, locked, members, mkdir, readJson, RegistryLockBusy, root, teamDir, writeJson, type Participant, type Team } from './registry.ts';
 import { recordFailure } from './presets.ts';
 import { mainLeadLive, processIdentity } from './main-team.ts';
@@ -223,8 +223,10 @@ export function participant(pi: ExtensionAPI, initialTeam: Team | undefined, rol
     if (!row) return;
     const stepSince = Date.now();
     const target = e.args?.path ?? e.args?.filePath ?? e.args?.saveDir;
-    const active = { tool: maskSecrets(e.toolName), path: typeof target === 'string' ? pathPreview(target).slice(0, 240) : undefined,
-      step: summarizeStep(e.toolName, e.args, cwd, process.env.HOME), stepSince };
+    const safePath = typeof target === 'string' ? pathPreview(target) : undefined;
+    // When a path exceeds the record's limit, keep its filename rather than its first directories.
+    const path = safePath && (safePath.length > 240 ? basename(safePath).slice(0, 240) : safePath);
+    const active = { tool: maskSecrets(e.toolName), path, step: summarizeStep(e.toolName, e.args, cwd, process.env.HOME), stepSince };
     activeTools.set(e.toolCallId, active);
     showTool(active);
     if (['write', 'edit', 'bash'].includes(e.toolName)) row.sideEffects = true;

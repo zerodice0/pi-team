@@ -7,7 +7,7 @@ import { goalDetail, teamFolder, type Team } from './registry.ts';
 import type { TeamRoutes } from './overrides.ts';
 import { mainState, mainStateLabel, optionLetter, type MainState } from './main-state.ts';
 import type { DecisionLink } from './decision.ts';
-import { maskSecrets } from './step.ts';
+import { maskSecrets, memberStep } from './step.ts';
 
 // Shared drawing for the side panel and the board: one titanium surface, a quiet border, gold for
 // the product's name and the current choice, and color only where a state means something.
@@ -33,7 +33,7 @@ export const live = new Set(['working', 'waiting', 'idle', 'starting']);
 /** Whether a member's test progress is on screen, in which case it replaces the step and its age. */
 export const showsTest = (p: { progress?: TestProgress }, state: string, now: number) => {
   const progress = visibleProgress(p.progress, now);
-  return progress && (progress.finished || live.has(state));
+  return progress && (progress.finished || live.has(state)) ? progress : undefined;
 };
 // What is working spins: a braille frame that advances once a
 // second. `seed` offsets rows so they do not turn in lockstep. The board keeps the static ▶.
@@ -76,6 +76,25 @@ export function wrap(text: string, width: number, lines = Infinity) {
   return out;
 }
 export const pad = (text: string, width: number) => { const c = clip(text, width); return c + ' '.repeat(Math.max(0, width - visibleWidth(c))); };
+
+export type RoleLabel = { role: string; ordinal?: number };
+/** Number only the duplicate roles in this visible list. These numbers are not member addresses. */
+export function roleLabels(roles: readonly (string | undefined)[]): (RoleLabel | undefined)[] {
+  const counts = new Map<string, number>();
+  const shown = new Map<string, number>();
+  for (const role of roles) if (role) counts.set(role, (counts.get(role) ?? 0) + 1);
+  return roles.map(role => {
+    if (!role) return undefined;
+    if (counts.get(role) === 1) return { role };
+    const ordinal = (shown.get(role) ?? 0) + 1;
+    shown.set(role, ordinal);
+    return { role, ordinal };
+  });
+}
+export function roleText({ role, ordinal }: RoleLabel, width: number) {
+  const suffix = ordinal === undefined ? '' : ` ${ordinal}`;
+  return width > suffix.length ? clip(oneLine(role), width - suffix.length) + suffix : clip(oneLine(role), width);
+}
 
 export const short = (address?: string) => address?.split('@')[0] ?? '?';
 export const modelName = (model?: string, level?: string) => `${model?.split('/').pop()?.replace(/^claude-/, '') ?? '—'}${model && level ? `·${level}` : ''}`;
@@ -154,6 +173,14 @@ export function activity(p: { tool?: string; path?: string; step?: string; error
   if (p.step) return p.step + quietText(p.quiet, state, now);
   if (p.tool) return (tools[p.tool] ?? `${p.tool}${p.path ? ` ${basename(p.path)}` : ''}`) + quietText(p.quiet, state, now);
   return state === 'failed' && p.error ? `failed: ${oneLine(p.error)}` : idleWords[state] ?? state;
+}
+/** Main-mode member displays share the same simple activity; only the panel shows test and quiet details. */
+export function memberActivity(p: Parameters<typeof activity>[0], state: string, now: number, compact = false) {
+  if (!live.has(state)) return activity(p, state, now);
+  if (compact && (state === 'waiting' || state === 'idle')) return state;
+  const progress = showsTest(p, state, now);
+  if (progress) return compact ? progress.runner : formatProgress(progress, now);
+  return memberStep(p, state) + (compact ? '' : quietText(p.quiet, state, now));
 }
 export function diffShort(diff: string) {
   const plus = /(\d+) insertion/.exec(diff)?.[1];

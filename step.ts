@@ -1,4 +1,4 @@
-import { isAbsolute, relative, sep } from 'node:path';
+import { basename, isAbsolute, relative, sep } from 'node:path';
 import { commandStart, shellStatements, shellWords } from './shell.ts';
 
 const secretWords = 'token|secret|password|passwd|pwd|key|auth|credential|cookie';
@@ -151,6 +151,31 @@ function summarizeCommand(command: string, home?: string) {
   if (body.length === 1) return limit(cd + preview(last), COMMAND_LIMIT);
   const count = ` · ${statements.length} stmts`;
   return `${limit(cd + preview(last), COMMAND_LIMIT - count.length)}${count}`;
+}
+
+/** A compact display step, not the detailed tool preview kept in the member record. */
+export function memberStep({ tool, path, step }: { tool?: string; path?: string; step?: string }, state: string): string {
+  if (state !== 'working') return state === 'stale' ? 'offline' : state;
+  if (!tool) return step ? 'work' : 'thinking';
+  const file = (verb: string) => {
+    const name = path ? limit(maskSecrets(basename(path)), 32) : '';
+    return name ? `${verb} ${name}` : verb;
+  };
+  switch (tool) {
+    case 'bash': return 'run';
+    case 'read': case 'repo_show': return file('read');
+    case 'edit': case 'write': return file(tool);
+    case 'grep': case 'find': case 'repo_search': case 'repo_scan': case 'team_skills': return 'search';
+    case 'ls': return 'list';
+    case 'team_wait': case 'member_wait': return 'waiting';
+    case 'team_send': return 'send';
+    case 'team_inbox': return 'read mail';
+    case 'team_peers': case 'member_status': case 'repo_audit': return 'check';
+    case 'member_run': case 'member_resume': return 'delegate';
+    case 'repo_diff': return 'compare';
+    case 'repo_log': return 'read history';
+    default: return 'work';
+  }
 }
 
 const preferred = ['query', 'pattern', 'path', 'filePath', 'url', 'name', 'action', 'id', 'title', 'label', 'text', 'command'];

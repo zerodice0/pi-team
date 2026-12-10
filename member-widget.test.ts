@@ -97,20 +97,41 @@ test('a main team with no live member draws only the summary line', t => {
   assert.match(s.lines()[0], /^teams: /);
 });
 
-test('one live member is a single board row: counts, key, label, tool and age', t => {
+test('one live member shows its role without its key, with a label, action and age', t => {
   const cwd = checkout('one');
   const main = fixture('m-one', cwd, 'owner-one');
   setMainDisplaySession(main.session);
   const s = session(cwd, 'owner-one');
   t.after(() => { setMainDisplaySession(undefined); s.stop(); });
-  member(main, 'scout', { task: 'Read docs', step: 'bash sleep 30', stepSince: Date.now() - 12_000 });
+  member(main, 'reviewer-7', { task: 'v0.10.0 코드 검토', tool: 'bash', step: 'sleep 30', stepSince: Date.now() - 12_000 });
   s.refresh();
   const lines = s.lines();
   assert.equal(lines.length, 2);
   // The board owns the own team's state, so the line keeps only its name.
   assert.match(plain(lines[0]), /^teams: \S+ main team · \S+ · claude$/);
-  // The step is the tool name and its age; its arguments stay out of the board.
-  assert.match(plain(lines[1]), /^1 working │ \S scout Read docs · bash 1[2-9]s$/);
+  assert.match(plain(lines[1]), /^1 working │ \S reviewer · v0\.10\.0 코드 검토 · run 1[2-9]s$/);
+  assert.doesNotMatch(plain(lines[1]), /reviewer-7|sleep/);
+});
+
+test('a narrow cell preserves the label, then drops the filename and age as needed', () => {
+  const entry: MemberEntry = { key: 'reviewer-7', role: 'reviewer', state: 'working', task: 'v0.10.0 코드 검토', step: 'read foo.ts', seconds: 12 };
+  const render = (width: number) => plain(memberLines([entry], width, 30, 1000)[0]);
+  assert.equal(render(80), '1 working │ ⠙ reviewer · v0.10.0 코드 검토 · read foo.ts 12s');
+  assert.match(render(44), /reviewer · v0\.10\.0.* · read/);
+  assert.doesNotMatch(render(44), /foo\.ts/);
+  assert.match(render(24), /reviewer v0\.10\.0…$/);
+});
+
+test('roles are numbered only for siblings visible in the grid', () => {
+  const entry = (key: string, task: string): MemberEntry => ({ key, task, role: 'reviewer', state: 'working', step: 'run' });
+  const entries = [entry('reviewer-7', 'First'), entry('reviewer-12', 'Second')];
+  const visible = memberLines(entries, 120, 30, 1000).map(plain).join('\n');
+  assert.match(visible, /reviewer 1 · First/);
+  assert.match(visible, /reviewer 2 · Second/);
+  assert.doesNotMatch(visible, /reviewer-(7|12)/);
+  const short = plain(memberLines(entries, 26, 24, 1000)[0]);
+  assert.match(short, /reviewer First.*\+1$/);
+  assert.doesNotMatch(short, /reviewer 1|Second/);
 });
 
 test('the teams line says the board’s counts in its words while the board is hidden', t => {
@@ -172,9 +193,9 @@ test('five live members fill two aligned rows with one symbol per state, and ove
   const rows = clean(s);
   assert.equal(rows.length, 2);
   assert.match(plain(rows[0]), /^3\S 1◆ 1○ │ /);
-  assert.match(plain(rows[0]), /scout-1 task 0 · thinking/);
+  assert.match(plain(rows[0]), /scout 1 · task 0 · thinking/);
   // At work first, then waiting, then idle; every working cell and the counts share one spinner frame.
-  assert.match(plain(rows[1]), /◆ scout-4 · waiting.*│ ○ scout-5 · idle/);
+  assert.match(plain(rows[1]), /◆ scout 4 · waiting.*│ ○ scout 5 · idle/);
   assert.deepEqual(borders(rows[1]), borders(rows[0]).slice(0, borders(rows[1]).length));
   assert.equal(new Set(plain(rows.join('')).match(/[\u2800-\u28ff]/g)).size, 1);
   for (const key of ['scout-6', 'scout-7', 'scout-8', 'scout-9']) member(main, key, { startedAt: 3000, task: 'extra' });
@@ -187,7 +208,7 @@ test('five live members fill two aligned rows with one symbol per state, and ove
   assert.ok(!plain(full.join('\n')).includes('more'));
 });
 
-test('a run with no member row yet is at work, and its key does not invent a number', t => {
+test('a starting run shows its role and gets a display number only when it shares a role', t => {
   const cwd = checkout('pending');
   const main = fixture('m-pending', cwd, 'owner-pending');
   setMainDisplaySession(main.session);
@@ -195,7 +216,10 @@ test('a run with no member row yet is at work, and its key does not invent a num
   t.after(() => { setMainDisplaySession(undefined); s.stop(); });
   pendingRun(main, 'r-abc-0123ab', 'reviewer', 'Check it');
   s.refresh();
-  assert.match(plain(clean(s)[0]), /^1 working │ \S reviewer-\? Check it · starting$/);
+  assert.match(plain(clean(s)[0]), /^1 working │ \S reviewer · Check it · starting$/);
+  member(main, 'reviewer-9', { task: 'Check first' });
+  s.refresh();
+  assert.match(plain(clean(s)[0]), /reviewer 1 · Check first.*reviewer 2 · Check it · starting$/);
 });
 
 test('a short terminal gets one row, and overflow ends in +N', t => {
@@ -231,13 +255,15 @@ test('a member running tests shows the runner and one clock', t => {
   const s = session(cwd, 'owner-progress');
   t.after(() => { setMainDisplaySession(undefined); s.stop(); });
   const now = Date.now();
-  member(main, 'task', { step: 'bash pytest', stepSince: now - 34_000,
+  member(main, 'task-8', { tool: 'bash', step: 'pytest', stepSince: now - 34_000,
     progress: { runner: 'pytest', done: 3, failed: 0, total: 10, startedAt: now - 34_000, updatedAt: now } });
   s.refresh();
   const row = plain(clean(s)[0]);
   assert.match(row, /pytest 3\ds$/);
   assert.doesNotMatch(row, /\d:\d\d|%|failed/);
   assert.equal(memberEntries(status(main))[0].step, 'pytest');
+  assert.match(plain(s.lines()[0]), /^task pytest/);
+  assert.doesNotMatch(plain(s.lines()[0]), /task-8/);
 });
 
 test('agy adds token and quota details while a pi run keeps its existing RunView and widget output', () => {
@@ -340,8 +366,9 @@ test('every width, height and member count keeps the board inside its box with a
   const labels = ['한글로 된 아주 긴 작업 라벨입니다 🚀 계속 이어지는 설명', 'Read the docs', 'curl -H "Authorization: Bearer abc123" https://example.com', undefined];
   const states = ['working', 'waiting', 'working', 'idle', 'working'];
   const make = (count: number): MemberEntry[] => Array.from({ length: count }, (_, i) => ({
-    key: i === 2 ? 'long-member-name-cannot-fit' : `scout-${i + 1}`, state: states[i % states.length],
-    task: labels[i % labels.length], step: states[i % states.length] === 'working' ? 'bash' : states[i % states.length],
+    key: i === 2 ? 'long-member-name-cannot-fit-1' : `scout-${i + 1}`,
+    role: i === 2 ? 'long-member-name-cannot-fit' : 'scout', state: states[i % states.length],
+    task: labels[i % labels.length], step: states[i % states.length] === 'working' ? 'read long-file-name.ts' : states[i % states.length],
     seconds: states[i % states.length] === 'working' ? 75 + i : undefined,
   }));
   const cells = (lines: string[]) => lines.join('').split('│').length - 1;

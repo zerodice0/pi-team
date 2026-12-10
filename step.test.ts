@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { displayedTask, isRevivalNotice, maskSecrets, summarizeStep, taskLabel } from './step.ts';
+import { test } from 'node:test';
+import { displayedTask, isRevivalNotice, maskSecrets, memberStep, summarizeStep, taskLabel } from './step.ts';
 
 const masks: [string, string][] = [
   ['flutter run --dart-define=API_KEY=short-secret', 'flutter run --dart-define=API_KEY=***'],
@@ -87,6 +88,23 @@ assert.equal(summarizeStep('member_run', { role: 'scout', task: 'Full brief' }),
 assert.equal(summarizeStep('mcp_search', { token: 'xyz', query: 'Cover thumbnails' }), 'mcp_search Cover thumbnails');
 assert.equal(summarizeStep('mcp_login', { token: 'xyz' }), 'mcp_login ***');
 assert.equal(summarizeStep('custom', null), 'custom');
+
+test('main member steps show simple actions with only a safe filename for file tools', () => {
+  const working = (tool: string, path?: string, step?: string) => memberStep({ tool, path, step }, 'working');
+  assert.equal(working('bash', undefined, 'npm test -- --token=secret-value'), 'run');
+  assert.equal(working('read', '/home/tester/lib/foo.ts'), 'read foo.ts');
+  assert.equal(working('edit', 'src/bar.ts'), 'edit bar.ts');
+  assert.equal(working('write', 'src/two words.ts'), 'write two words.ts');
+  assert.equal(working('repo_show', 'docs/README.md'), 'read README.md');
+  assert.equal(working('read', './src/API_TOKEN=private.txt'), 'read API_TOKEN=***');
+  assert.equal(working('read'), 'read');
+  assert.equal(working('grep', 'src', 'grep private-pattern'), 'search');
+  assert.equal(working('member_run', undefined, 'task: Private brief'), 'delegate');
+  assert.equal(working('custom', 'src/file.ts', 'custom unsafe details'), 'work');
+  assert.equal(working('team_wait'), 'waiting');
+  assert.equal(memberStep({ tool: 'bash' }, 'waiting'), 'waiting');
+  assert.equal(memberStep({}, 'working'), 'thinking');
+});
 
 assert.equal(taskLabel(undefined, 'Task: ## Goal\n\n- Fix API_TOKEN=privatevalue now.\nSecond line.'), 'Fix API_TOKEN=*** now.');
 assert.equal(taskLabel('Fix API_TOKEN=privatevalue first', 'Backup brief'), 'Fix API_TOKEN=*** first');
