@@ -224,18 +224,18 @@ function summary(d: Info, inner: number): Line[] {
 // Replies are written inside the board so the decisions it shows stay in view while the user answers.
 // Where the reply goes depends on the session: a lead's own team gets it as the user's own message
 // (`own`); any other team's lead gets it through the mailbox.
-type BoardPosition = { team?: string; view: 1; runId?: string };
-type BoardResult = { open: { team: string; runId: string; own: boolean } };
+type BoardPosition = { team?: string; view: 1; runId?: string; all: boolean };
+type BoardResult = { open: { team: string; runId: string; own: boolean }; all: boolean };
 export async function board(ctx: ExtensionContext, initial?: string, sender?: Address, own?: (body: string) => void) {
   if (!ctx.hasUI) throw new Error('The team board requires interactive Pi.');
-  let position: BoardPosition = { team: initial, view: 1 };
+  let position: BoardPosition = { team: initial, view: 1, all: false };
   for (;;) {
     const result = await boardScreen(ctx, position, sender, own);
     if (!result) return;
     const { team, runId, own: writable } = result.open;
     const { showViewer } = await import('./viewer-screen.ts');
     await showViewer(ctx, team, () => ctx, { runId, readOnly: !writable });
-    position = { team, view: 1, runId };
+    position = { team, view: 1, runId, all: result.all };
   }
 }
 async function boardScreen(ctx: ExtensionContext, position: BoardPosition, sender?: Address, own?: (body: string) => void) {
@@ -253,7 +253,7 @@ async function boardScreen(ctx: ExtensionContext, position: BoardPosition, sende
     return history;
   };
   // Teams of this session's repository (its main checkout or any of its worktrees); a toggles all.
-  let all = false;
+  let all = position.all;
   let hidden = 0;
   let inRepo = true;
   let ownRoutes: TeamRoutes | undefined;
@@ -464,7 +464,8 @@ async function boardScreen(ctx: ExtensionContext, position: BoardPosition, sende
           const next = Math.max(0, Math.min(data.length - 1, to));
           if (selected !== next) selectedRun = undefined;
           selected = next;
-          resetScroll();
+          // Teams rendering scrolls only as far as needed to keep the selected card visible.
+          if (view !== 0) resetScroll();
         };
         if (key === 'a' && hidden) {
           const id = entryKey(d);
@@ -482,7 +483,7 @@ async function boardScreen(ctx: ExtensionContext, position: BoardPosition, sende
             view = 1; resetScroll();
           } else if (view === 1) {
             const runId = selectRun(teamRoster(d).runIds);
-            if (runId) { done({ open: { team: d.team.id, runId, own: thisSession(d) } }); return; }
+            if (runId) { done({ open: { team: d.team.id, runId, own: thisSession(d) }, all }); return; }
           }
         }
         else if (matchesKey(key, 'left') && view) move(selected - 1);

@@ -1703,10 +1703,39 @@ test('the board only shows BRANCH for teams with worktrees and the panel counts 
   assert.doesNotMatch(summary([], []), /live members? · \/team board/);
 });
 
+test('the Teams board scrolls only when the selected card leaves the visible range', async () => {
+  const cwd = checkout('scroll-cards');
+  for (let i = 0; i < 14; i++) lead(fixture(`scroll-card-${String(i).padStart(2, '0')}`, cwd));
+  const ui = overlay(cwd);
+  const running = board(ui.ctx);
+  const screen = () => {
+    const lines = ui.render();
+    const selected = lines.find(line => line.startsWith('│ ▌ '));
+    const start = lines.at(-1)?.match(/(\d+)–\d+ of \d+/)?.[1];
+    assert.ok(selected);
+    assert.ok(start);
+    return { selected, start: Number(start) };
+  };
+  try {
+    const first = screen();
+    assert.equal(first.start, 1);
+    for (let i = 0; i < 13; i++) { ui.key('\x1b[B'); screen(); }
+    const last = screen();
+    assert.ok(last.start > first.start);
+    ui.key('\x1b[A');
+    const previous = screen();
+    assert.notEqual(previous.selected, last.selected);
+    assert.equal(previous.start, last.start);
+    for (let i = 0; i < 12; i++) { ui.key('\x1b[A'); screen(); }
+    assert.deepEqual(screen(), first);
+  } finally { ui.close(); await running; }
+});
+
 for (const inHerdr of [false, true]) {
-  test(`the Team board opens and restores a run ${inHerdr ? 'in Herdr' : 'outside Herdr'}`, async t => {
+  test(`the Team board restores the selected run and repository scope ${inHerdr ? 'in Herdr' : 'outside Herdr'}`, async t => {
     herdrEnv(t, inHerdr ? {} : { HERDR_ENV: undefined });
     const cwd = checkout(inHerdr ? 'herdr-run-rows' : 'plain-run-rows');
+    lead(fixture(inHerdr ? 'herdr-other-repo' : 'plain-other-repo', checkout(inHerdr ? 'herdr-other-repo' : 'plain-other-repo')));
     const owner = 'run-rows-owner';
     const team = fixture(mainTeamId(owner), cwd, owner);
     setMainDisplaySession(owner);
@@ -1717,7 +1746,12 @@ for (const inHerdr of [false, true]) {
       const ui = overlay(cwd, own ? owner : 'spectator', 14);
       const running = board(ui.ctx, team.id);
       const marked = () => ui.render(72).find(line => /^│ ▌ /.test(line)) ?? '';
+      const all = own;
+      const scope = all ? /all repositories/ : /this repository/;
       try {
+        assert.match(ui.render(100)[0], /this repository/);
+        if (all) ui.key('a');
+        assert.match(ui.render(100)[0], scope);
         assert.match(marked(), /task-00/);
         assert.match(ui.render(72).join('\n'), /↑↓ select · enter open · pgup\/pgdn scroll/);
         ui.key('\x1b[A');
@@ -1731,11 +1765,12 @@ for (const inHerdr of [false, true]) {
         ui.key('\x1b[A');
         assert.match(marked(), /task-12/);
         ui.key('\r');
-        assert.deepEqual(ui.results[0], { open: { team: team.id, runId: 'r-surface-000012', own } });
         await until(() => ui.opened() === 2);
         ui.close();
         await until(() => ui.opened() === 3);
         assert.match(marked(), /task-12/);
+        assert.match(ui.render(100)[0], scope);
+        assert.deepEqual((ui.results[0] as { open: unknown }).open, { team: team.id, runId: 'r-surface-000012', own });
       } finally { ui.finish(); await running; }
     }
   });
