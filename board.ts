@@ -442,8 +442,13 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
         const progress = p.sessionId !== viewer.session && participantProgress(p);
         return progress ? [{ p, progress }] : [];
       });
-      const roles = roleLabels(testing.map(({ p }) => d.team.kind === 'main' && p !== d.lead ? p.role : undefined));
-      return testing.map(({ p, progress }, i) => `${roles[i] ? roleText(roles[i], 16) : p.key} ${formatProgress(progress)}`);
+      if (d.team.kind !== 'main') return testing.map(({ p, progress }) => `${p.key} ${formatProgress(progress)}`);
+      const tested = new Set(testing.map(({ p }) => p));
+      // A runner keeps its roster number even if its same-role peers are not running tests.
+      const roster = [...d.rows.filter(p => live.has(p.state) || tested.has(p)), ...d.pending.map(r => ({ ...r, key: r.runId }))];
+      const roles = roleLabels(roster);
+      const names = new Map(roster.map(({ key }, i) => [key, roles[i] ? roleText(roles[i], 16) : key]));
+      return testing.map(({ p, progress }) => `${names.get(p.key) ?? p.key} ${formatProgress(progress)}`);
     });
     const widgetTitle = (t: Team) => clipText(teamTitle(t), t.kind === 'main' ? 48 : 24);
     const mainTitles = new Map<string, number>();

@@ -26,7 +26,8 @@ const { setMainDisplaySession, teamDir, writeJson } = registry;
 const { makeSlug, savePage, writeData } = await import('./decision-store.ts');
 const { status, widget } = await import('./board.ts');
 const { openRuns } = await import('./runtime/index.ts');
-const { teamPanel } = await import('./panel.ts');
+const { teamLines, teamPanel } = await import('./panel.ts');
+const { row } = await import('./frame.ts');
 const { memberEntries, memberLines } = await import('./member-widget.ts');
 import type { MemberEntry } from './member-widget.ts';
 const { processIdentity } = await import('./main-team.ts');
@@ -49,9 +50,9 @@ function member(team: Team, key: string, extra: Partial<Participant> = {}) {
   writeJson(join(teamDir(team.id), 'members', `${key}.json`), { key, role: key.replace(/-\d+$/, ''), pid: process.pid,
     sessionId: key, at: Date.now(), state: 'working', tokens: 0, sideEffects: false, ...extra });
 }
-function pendingRun(team: Team, runId: string, role: string, label: string) {
+function pendingRun(team: Team, runId: string, role: string, label: string, createdAt = Date.now()) {
   const dir = join(teamDir(team.id), 'runs', runId);
-  writeJson(join(dir, 'spec.json'), { role, label, createdAt: Date.now() });
+  writeJson(join(dir, 'spec.json'), { role, label, createdAt });
   writeJson(join(dir, 'status.json'), { state: 'starting', pid: process.pid, at: Date.now() });
 }
 
@@ -113,18 +114,51 @@ test('one live member shows its role without its key, with a label, action and a
   assert.doesNotMatch(plain(lines[1]), /reviewer-7|sleep/);
 });
 
-test('a narrow cell preserves the label, then drops the filename and age as needed', () => {
+test('cells give the full label first claim on space and never show partial filenames', () => {
   const entry: MemberEntry = { key: 'reviewer-7', role: 'reviewer', state: 'working', task: 'v0.10.0 코드 검토', step: 'read foo.ts', seconds: 12 };
-  const render = (width: number) => plain(memberLines([entry], width, 30, 1000)[0]);
-  assert.equal(render(80), '1 working │ ⠙ reviewer · v0.10.0 코드 검토 · read foo.ts 12s');
-  assert.match(render(44), /reviewer · v0\.10\.0.* · read/);
-  assert.doesNotMatch(render(44), /foo\.ts/);
-  assert.match(render(24), /reviewer v0\.10\.0…$/);
+  const cells = (e: MemberEntry, widths: number[]) => widths.map(w => plain(memberLines([e], w + 5, 30, 1000)[0]).split(' │ ')[1]);
+  const widths = [28, 32, 36, 44];
+  assert.deepEqual(cells({ ...entry, step: 'run' }, widths), [
+    '⠙ reviewer · v0.10.0 코드…',
+    '⠙ reviewer · v0.10.0 코드 검토',
+    '⠙ reviewer · v0.10.0 코드 검토 · run',
+    '⠙ reviewer · v0.10.0 코드 검토 · run 12s',
+  ]);
+  assert.deepEqual(cells(entry, widths), [
+    '⠙ reviewer · v0.10.0 코드…',
+    '⠙ reviewer · v0.10.0 코드 검토',
+    '⠙ reviewer · v0.10.0 코드 검토',
+    '⠙ reviewer · v0.10.0 코드 검토 · read 12s',
+  ]);
+  const long = { ...entry, task: 'v0.10.0 릴리스 전 전체 코드 검토와 회귀 위험 분석', step: 'read very-long-component-name.ts', seconds: 75 };
+  const labels = cells(long, widths);
+  assert.deepEqual(labels, [
+    '⠙ reviewer · v0.10.0 릴리스…',
+    '⠙ reviewer · v0.10.0 릴리스 전…',
+    '⠙ reviewer · v0.10.0 릴리스 전 전체…',
+    '⠙ reviewer · v0.10.0 릴리스 전 전체 코드 검…',
+  ]);
+  assert.ok(labels.every((label, i) => visibleWidth(label) >= widths[i] - 2));
+  assert.deepEqual(cells({ ...entry, state: 'waiting', step: 'waiting', seconds: undefined }, widths), [
+    '◆ reviewer · v0.10.0 코드…', '◆ reviewer · v0.10.0 코드 검토',
+    '◆ reviewer · v0.10.0 코드 검토', '◆ reviewer · v0.10.0 코드 검토 · waiting',
+  ]);
+  assert.deepEqual(cells({ key: 'scout-1', role: 'scout', state: 'working', task: 'Investigate why the parser drops final lines', step: 'search', seconds: 3 }, widths), [
+    '⠙ scout · Investigate why t…', '⠙ scout · Investigate why the p…',
+    '⠙ scout · Investigate why the parse…', '⠙ scout · Investigate why the parser drops…',
+  ]);
+  assert.equal(plain(memberLines([entry], 80, 30, 1000)[0]), '1 working │ ⠙ reviewer · v0.10.0 코드 검토 · read foo.ts 12s');
+  assert.match(cells(entry, [19])[0], /reviewer v0\.10\.0…$/);
+  const grid = memberLines([{ ...entry, startedAt: 1 },
+    { ...entry, key: 'reviewer-12', startedAt: 2, task: '보안 점검', step: 'search', seconds: 5 },
+    { key: 'scout-1', role: 'scout', state: 'working', task: 'API 조사', step: 'edit bar.ts' }], 80, 30, 1000);
+  assert.deepEqual(plain(grid[0]).split(' │ ').slice(1), ['⠙ reviewer 1 · v0.10.0 코드 검토', '⠙ reviewer 2 · 보안 점검']);
+  assert.equal(visibleWidth(plain(grid[0]).split(' │ ')[1]), 32);
 });
 
 test('roles are numbered only for siblings visible in the grid', () => {
-  const entry = (key: string, task: string): MemberEntry => ({ key, task, role: 'reviewer', state: 'working', step: 'run' });
-  const entries = [entry('reviewer-7', 'First'), entry('reviewer-12', 'Second')];
+  const entry = (key: string, task: string, startedAt: number): MemberEntry => ({ key, task, startedAt, role: 'reviewer', state: 'working', step: 'run' });
+  const entries = [entry('reviewer-7', 'First', 1), entry('reviewer-12', 'Second', 2)];
   const visible = memberLines(entries, 120, 30, 1000).map(plain).join('\n');
   assert.match(visible, /reviewer 1 · First/);
   assert.match(visible, /reviewer 2 · Second/);
@@ -195,7 +229,7 @@ test('five live members fill two aligned rows with one symbol per state, and ove
   assert.match(plain(rows[0]), /^3\S 1◆ 1○ │ /);
   assert.match(plain(rows[0]), /scout 1 · task 0 · thinking/);
   // At work first, then waiting, then idle; every working cell and the counts share one spinner frame.
-  assert.match(plain(rows[1]), /◆ scout 4 · waiting.*│ ○ scout 5 · idle/);
+  assert.match(plain(rows[1]), /◆ scout 5 · waiting.*│ ○ scout 4 · idle/);
   assert.deepEqual(borders(rows[1]), borders(rows[0]).slice(0, borders(rows[1]).length));
   assert.equal(new Set(plain(rows.join('')).match(/[\u2800-\u28ff]/g)).size, 1);
   for (const key of ['scout-6', 'scout-7', 'scout-8', 'scout-9']) member(main, key, { startedAt: 3000, task: 'extra' });
@@ -214,12 +248,16 @@ test('a starting run shows its role and gets a display number only when it share
   setMainDisplaySession(main.session);
   const s = session(cwd, 'owner-pending');
   t.after(() => { setMainDisplaySession(undefined); s.stop(); });
-  pendingRun(main, 'r-abc-0123ab', 'reviewer', 'Check it');
+  const runId = 'r-abc-0123ab';
+  pendingRun(main, runId, 'reviewer', 'Check it', 2);
   s.refresh();
   assert.match(plain(clean(s)[0]), /^1 working │ \S reviewer · Check it · starting$/);
-  member(main, 'reviewer-9', { task: 'Check first' });
+  member(main, 'reviewer-9', { task: 'Later', startedAt: 4 });
   s.refresh();
-  assert.match(plain(clean(s)[0]), /reviewer 1 · Check first.*reviewer 2 · Check it · starting$/);
+  assert.match(plain(clean(s)[0]), /reviewer 2 · Later.*reviewer 1 · Check it · starting$/);
+  member(main, 'reviewer-3', { task: 'Check it', startedAt: 3, runId });
+  s.refresh();
+  assert.match(plain(clean(s)[0]), /reviewer 1 · Check it.*reviewer 2 · Later/);
 });
 
 test('a short terminal gets one row, and overflow ends in +N', t => {
@@ -317,7 +355,7 @@ test('the board goes away while the team panel is on screen and comes back after
   assert.equal(s.lines().length, 2);
 });
 
-test('the real team panel decides: on screen only when it is on and the terminal is big enough', async t => {
+test('the real panel, grid and teams line keep the same ordinals when the panel or member states change', t => {
   const cwd = checkout('real-panel');
   const main = fixture('m-real', cwd, 'owner-real');
   setMainDisplaySession(main.session);
@@ -336,14 +374,39 @@ test('the real team panel decides: on screen only when it is on and the terminal
   // The widget asks the same function, so a small terminal keeps its board even with the panel on.
   const s = session(cwd, 'owner-real', { panelShown: (c, r) => panel.shown(c, r) });
   t.after(() => s.stop());
-  member(main, 'scout', { task: 'Read' });
+  const now = Date.now();
+  const first = { task: 'First', startedAt: 1, tool: 'bash' };
+  const second = { task: 'Second', startedAt: 2, tool: 'bash',
+    progress: { runner: 'pytest' as const, done: 3, failed: 0, total: 10, startedAt: now - 5000, updatedAt: now } };
+  member(main, 'reviewer-7', { ...first, state: 'waiting' });
+  member(main, 'reviewer-12', second);
   s.refresh();
+  const teamsLine = () => plain(s.lines()[0]);
+  const panelText = () => teamLines(status(main), 56, now).map(line => plain(row(line, 60))).join('\n');
   assert.equal(s.lines().length, 1);
+  assert.match(teamsLine(), /^reviewer 2 pytest/);
+  assert.match(panelText(), /reviewer 1 · waiting[^\n]*\n[^\n]*First/);
+  assert.match(panelText(), /reviewer 2 · pytest[^\n]*\n[^\n]*Second/);
+
   s.state.columns = 90;
   assert.equal(s.lines().length, 2);
+  const grid = () => plain(s.lines()[1]);
+  assert.match(grid(), /reviewer 2 · Second · pytest.*reviewer 1 · First · waiting/);
   s.state.columns = 200;
   panel.command('off', ctx);
-  assert.equal(s.lines().length, 2);
+  assert.match(grid(), /reviewer 2 · Second.*reviewer 1 · First/);
+  assert.match(teamsLine(), /^reviewer 2 pytest/);
+
+  member(main, 'reviewer-7', first);
+  member(main, 'reviewer-12', { ...second, state: 'waiting' });
+  s.refresh();
+  assert.match(grid(), /reviewer 1 · First · run.*reviewer 2 · Second · waiting/);
+  assert.match(teamsLine(), /^reviewer 2 pytest/);
+  panel.command('on', ctx);
+  assert.equal(s.lines().length, 1);
+  assert.match(panelText(), /reviewer 1 · run[^\n]*\n[^\n]*First/);
+  assert.match(panelText(), /reviewer 2 · pytest[^\n]*\n[^\n]*Second/);
+  assert.match(teamsLine(), /^reviewer 2 pytest/);
 });
 
 test('another team in the same checkout keeps the one-line summary', t => {

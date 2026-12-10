@@ -158,7 +158,7 @@ export function memberStep({ tool, path, step }: { tool?: string; path?: string;
   if (state !== 'working') return state === 'stale' ? 'offline' : state;
   if (!tool) return step ? 'work' : 'thinking';
   const file = (verb: string) => {
-    const name = path ? limit(maskSecrets(basename(path)), 32) : '';
+    const name = path ? maskSecrets(basename(path)) : '';
     return name ? `${verb} ${name}` : verb;
   };
   switch (tool) {

@@ -147,6 +147,13 @@ test('the main panel uses role names, while the Team detail keeps the actual mem
     assert.match(detail, /reviewer-7/);
     assert.match(detail, /reviewer-9/);
   } finally { u.close(); await running; }
+
+  const longTask = 'v0.10.0 릴리스 전 전체 코드 검토와 회귀 위험 분석을 함께 진행';
+  member('reviewer-7', { startedAt: 1, task: longTask, model: 'provider/sonnet-4', tool: 'read',
+    path: 'lib/very-long-component-name-for-panel-display.ts', stepSince: now - 75_000 });
+  assert.match(panel(), /reviewer 1 · read +sonnet-4/);
+  assert.match(panel(), /v0\.10\.0 릴리스 전 전체 코드 검토와 회귀 위험 분석…/);
+  assert.doesNotMatch(panel(), /very-long|1m 15s/);
 });
 
 test('panel and board show member tokens, runs still starting, quiet tools and results not yet delivered', () => {

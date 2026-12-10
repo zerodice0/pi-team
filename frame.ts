@@ -78,18 +78,23 @@ export function wrap(text: string, width: number, lines = Infinity) {
 export const pad = (text: string, width: number) => { const c = clip(text, width); return c + ' '.repeat(Math.max(0, width - visibleWidth(c))); };
 
 export type RoleLabel = { role: string; ordinal?: number };
-/** Number only the duplicate roles in this visible list. These numbers are not member addresses. */
-export function roleLabels(roles: readonly (string | undefined)[]): (RoleLabel | undefined)[] {
-  const counts = new Map<string, number>();
-  const shown = new Map<string, number>();
-  for (const role of roles) if (role) counts.set(role, (counts.get(role) ?? 0) + 1);
-  return roles.map(role => {
-    if (!role) return undefined;
-    if (counts.get(role) === 1) return { role };
-    const ordinal = (shown.get(role) ?? 0) + 1;
-    shown.set(role, ordinal);
-    return { role, ordinal };
+export type RoleMember = { role?: string; key: string; startedAt?: number; runId?: string };
+/** Number duplicate roles by start time, regardless of the order in which their rows are drawn. */
+export function roleLabels(members: readonly (RoleMember | undefined)[]): (RoleLabel | undefined)[] {
+  const labels: (RoleLabel | undefined)[] = members.map(() => undefined);
+  const groups = new Map<string, { member: RoleMember; index: number }[]>();
+  members.forEach((member, index) => {
+    if (!member?.role) return;
+    const group = groups.get(member.role) ?? [];
+    group.push({ member, index });
+    groups.set(member.role, group);
   });
+  for (const [role, group] of groups) {
+    group.sort(({ member: a }, { member: b }) => (a.startedAt ?? 0) - (b.startedAt ?? 0) ||
+      (a.runId ?? a.key).localeCompare(b.runId ?? b.key) || a.key.localeCompare(b.key));
+    group.forEach(({ index }, i) => { labels[index] = group.length === 1 ? { role } : { role, ordinal: i + 1 }; });
+  }
+  return labels;
 }
 export function roleText({ role, ordinal }: RoleLabel, width: number) {
   const suffix = ordinal === undefined ? '' : ` ${ordinal}`;

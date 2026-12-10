@@ -1,5 +1,5 @@
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
-import { activity, clip, elapsedText, fg, glyph, live, memberActivity, oneLine, roleLabels, roleText, spin, type Info, type RoleLabel, type Tone } from './frame.ts';
+import { activity, clip, elapsedText, fg, glyph, live, memberActivity, oneLine, roleLabels, roleText, spin, type Info, type RoleLabel, type RoleMember, type Tone } from './frame.ts';
 import { stepSeconds } from './registry.ts';
 import { quotaPercent, type RunView } from './runtime/index.ts';
 import { maskSecrets } from './step.ts';
@@ -23,8 +23,8 @@ const KEY_MAX = 14;
 const KEY_NARROW = 10;
 const LABEL_MIN = 3;
 
-export interface MemberEntry {
-  key: string; role?: string; state: string; task?: string;
+export interface MemberEntry extends RoleMember {
+  state: string; task?: string;
   /** A compact action (possibly with a filename) or the current phase. */
   step: string;
   /** How long the current step has run, when the member reported one. */
@@ -44,11 +44,11 @@ export function memberEntries(d: Info, now = Date.now()): MemberEntry[] {
   const order = (state: string) => state === 'idle' ? 2 : state === 'waiting' ? 1 : 0;
   const rows = d.rows.filter(p => live.has(p.state)).sort((a, b) => order(a.state) - order(b.state) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   return [
-    ...rows.map(p => ({ key: p.key, ...(main ? { role: p.role } : {}), state: p.state, task: p.task,
+    ...rows.map(p => ({ key: p.key, ...(main ? { role: p.role, startedAt: p.startedAt, runId: p.runId } : {}), state: p.state, task: p.task,
       step: atRest(p.state) ? p.state : main ? memberActivity(p, p.state, now, true) : firstWord(activity(p, p.state, now)),
       seconds: atRest(p.state) ? undefined : stepSeconds(p, now),
       ...(p.runId && d.acpRuns?.has(p.runId) ? { acp: d.acpRuns.get(p.runId) } : {}) })),
-    ...d.pending.map(r => ({ key: `${r.role}-?`, ...(main ? { role: r.role } : {}), state: 'starting', task: r.label || undefined,
+    ...d.pending.map(r => ({ key: `${r.role}-?`, ...(main ? { role: r.role, startedAt: r.startedAt, runId: r.runId } : {}), state: 'starting', task: r.label || undefined,
       step: 'starting', ...(r.acp ? { acp: r.acp } : {}) })),
   ].sort((a, b) => order(a.state) - order(b.state));
 }
@@ -68,15 +68,11 @@ function counts(entries: readonly MemberEntry[], words: boolean, now: number) {
   return shown.map(([state, c]) => words ? `${c} ${state}` : `${c}${mark(state, now)[0]}`).join(words ? ' · ' : ' ');
 }
 
-// Spend up to half the space after the role on a step. Drop its filename first, then its age;
-// omit the step entirely if even the verb would crowd out the label.
+// Spend only the space the full label leaves. Drop the whole target first, then the age, then the verb.
 function fitStep(step: string, age: string, width: number) {
-  if (visibleWidth(step + age) <= width) return step + age;
+  if (!step) return '';
   const [verb] = step.split(' ', 1);
-  const spare = width - visibleWidth(verb + age);
-  if (spare >= 3) return fit(step, width - visibleWidth(age)) + age;
-  if (spare >= 0) return verb + age;
-  return visibleWidth(verb) <= width ? verb : '';
+  return [step + age, verb + age, verb].find(text => visibleWidth(text) <= width) ?? '';
 }
 
 function mainParts(e: MemberEntry, role: RoleLabel, task: string, room: number): [string, Tone][] {
@@ -84,10 +80,9 @@ function mainParts(e: MemberEntry, role: RoleLabel, task: string, room: number):
   const name = roleText(role, Math.max(1, Math.min(room >= STEP_CELL ? KEY_MAX : KEY_NARROW, room - 2 - (task ? visibleWidth(sep) + LABEL_MIN : 0))));
   const free = room - 2 - visibleWidth(name);
   const taskW = free - (task ? visibleWidth(sep) : 0);
-  const stepW = taskW - 3;
-  const budget = Math.min(18, stepW - (task ? Math.min(visibleWidth(task), Math.ceil(stepW / 2)) : 0));
+  const budget = taskW - visibleWidth(task) - 3;
   const age = e.seconds === undefined ? '' : ` ${compactAge(e.seconds)}`;
-  const step = room >= STEP_CELL && budget > 0 ? fitStep(plain(e.step), age, budget) : '';
+  const step = budget > 0 ? fitStep(plain(e.step), age, budget) : '';
   const label = fit(task, taskW - (step ? visibleWidth(step) + 3 : 0));
   const parts: [string, Tone][] = [[name, 'name']];
   if (label) parts.push([sep, 'dim'], [label, 'label']);
@@ -148,7 +143,7 @@ export function memberLines(entries: readonly MemberEntry[], width: number, rows
   const capacity = perRow * maxRows;
   const shown = Math.min(entries.length, capacity);
   const visible = entries.slice(0, shown);
-  const roles = roleLabels(visible.map(e => e.role));
+  const roles = roleLabels(visible);
   const maxCell = roles.some(Boolean) ? MAX_MAIN_CELL : MAX_CELL;
   const cellW = Math.max(0, Math.min(maxCell, Math.floor(avail / perRow) - SEP.length));
   const hidden = entries.length - shown;

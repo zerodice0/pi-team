@@ -103,7 +103,7 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
   pi.registerTool({ name: 'member_run', label: 'Run member',
     description: 'Start a team member on a task. Returns the run id at once and delivers the result as a message later; background=false waits and returns the result. Call it several times in one turn to run members in parallel.',
     parameters: Type.Object({
-      role: Type.String(), task: Type.String({ description: 'The full brief' }), label: Type.Optional(Type.String({ description: 'Always give a short label in the user’s language' })),
+      role: Type.String(), task: Type.String({ description: 'The full brief' }), label: Type.Optional(Type.String({ description: "Always: a short name for lists, in the user's language" })),
       background: Type.Optional(Type.Boolean()), timeoutMinutes: Type.Optional(Type.Number({ description: 'Only to cap a run on purpose' })),
       skills: Type.Optional(Type.Array(Type.String(), { description: 'Extra skills, added to the role defaults' })),
     }),

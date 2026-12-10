@@ -5,7 +5,7 @@ import { status, teamLabel } from './board.ts';
 import { focusTeamPane, herdrEnvironment, teamPaneClicks } from './herdr-focus.ts';
 import { fromMainSession } from './mailbox.ts';
 import { maskSecrets } from './step.ts';
-import { activity, clip, decisionLines, divider, edge, elapsedText, fg, glyph, headline, live, showsTest, mainQuestionLine, mainRosterEmpty, memberActivity, modelName, noMembersLine, oneLine, roleLabels, roleSkillsLine, roleText, row, routesLine, shortTokens, spin, SPIN_MS, teamDetails, teamHeadingRight, teamTokens, type Info, type Line, type RoleLabel, type Segment } from './frame.ts';
+import { activity, clip, decisionLines, divider, edge, elapsedText, fg, glyph, headline, live, showsTest, mainQuestionLine, mainRosterEmpty, memberActivity, modelName, noMembersLine, oneLine, roleLabels, roleSkillsLine, roleText, row, routesLine, shortTokens, spin, SPIN_MS, teamDetails, teamHeadingRight, teamTokens, type Info, type Line, type RoleLabel, type RoleMember, type Segment } from './frame.ts';
 
 export { activity, diffShort, live, oneLine } from './frame.ts';
 import { displayTeams, mailLabeler, ownTeam, participantProgress, readJson, root, stepSeconds, writeJson, type Participant, type Team } from './registry.ts';
@@ -32,31 +32,43 @@ const KEY = 10;
 const MODEL = 17;
 type PanelPerson = Pick<Participant, 'key' | 'model' | 'level' | 'fallback' | 'tool' | 'path' | 'error' | 'task' | 'step' | 'stepSince' | 'progress' | 'quiet'> & { tokens?: number };
 const modelCell = (p: PanelPerson): Segment[] => [[clip(modelName(p.model, p.level), MODEL), p.fallback ? 'warn' : 'label']];
+const modelSpace = (right: Segment[] | undefined, inner: number) => {
+  const width = visibleWidth(clip(right?.[0][0] ?? '', Math.floor(inner / 2)));
+  return width ? width + 1 : 0;
+};
 const panelTest = showsTest;
-function memberLine(p: PanelPerson, state: string, seed: number, now: number, role?: RoleLabel): Line {
+function memberLine(p: PanelPerson, state: string, seed: number, now: number, inner: number, role?: RoleLabel): Line {
   const [still, tone] = glyph[state] ?? ['?', 'label'];
   const mark = state === 'working' ? spin(seed, now) : still;
   const busy = state === 'working' || state === 'waiting';
   const test = panelTest(p, state, now);
   const key = clip(p.key, KEY);
   const name = role ? roleText(role, 16) : test ? key : key.padEnd(KEY);
-  const step = role ? memberActivity(p, state, now) : activity(p, state, now);
-  return {
-    left: [[test ? ' ' : '    '], [mark, tone], [' '], [name, 'name'], [role ? ' · ' : ' ', 'dim'], [step, busy ? 'name' : 'label']],
-    // Give the progress line room for counts and time by moving the model to the second line.
-    right: test ? undefined : modelCell(p),
-  };
+  const prefix: Segment[] = [[test ? ' ' : '    '], [mark, tone], [' '], [name, 'name'], [role ? ' · ' : ' ', 'dim']];
+  // Test progress gets the whole first line. Move its model to the second.
+  const right = test ? undefined : modelCell(p);
+  let step = role ? memberActivity(p, state, now) : activity(p, state, now);
+  if (role && p.path && !test) {
+    const room = inner - modelSpace(right, inner) - prefix.reduce((sum, [s]) => sum + visibleWidth(s), 0);
+    if (visibleWidth(step) > room) step = memberActivity({ ...p, path: undefined }, state, now);
+  }
+  return { left: [...prefix, [step, busy ? 'name' : 'label']], right };
 }
-function taskLine(p: PanelPerson, inner: number, now: number, test: boolean, showAge: boolean): Line | undefined {
+function taskLine(p: PanelPerson, inner: number, now: number, test: boolean, showAge: boolean, preferTask: boolean): Line | undefined {
   const seconds = test || !showAge ? undefined : stepSeconds(p, now);
   const elapsed = seconds === undefined ? undefined : elapsedText(seconds);
   const tokens = p.tokens ? `${shortTokens(p.tokens)} tok` : '';
-  const facts = [elapsed, tokens].filter(Boolean).join(' · ');
-  if (!p.task && !facts && !test) return undefined;
-  const detail = facts ? p.task ? ` · ${facts}` : facts : '';
+  const withFacts = (values: (string | undefined)[]) => {
+    const facts = values.filter(Boolean).join(' · ');
+    return p.task && facts ? ` · ${facts}` : facts;
+  };
+  let detail = withFacts([elapsed, tokens]);
+  if (!p.task && !detail && !test) return undefined;
   const indent = '      ';
   const right = test ? modelCell(p) : undefined;
-  const task = p.task ? clip(p.task, inner - indent.length - visibleWidth(detail) - (test ? MODEL + 1 : 0)) : '';
+  const room = inner - indent.length - (preferTask ? modelSpace(right, inner) : test ? MODEL + 1 : 0);
+  if (preferTask && p.task && elapsed && visibleWidth(p.task + detail) > room) detail = withFacts([tokens]);
+  const task = p.task ? clip(p.task, room - visibleWidth(detail)) : '';
   return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']], right };
 }
 export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail',
@@ -86,11 +98,11 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   const showLead = lead && (!empty || activity(lead, d.state, now) !== 'idle');
   const shownNow = (p: Participant) => live.has(p.state) || !!participantProgress(p, now)?.finished;
   const main = d.team.kind === 'main';
-  const person = (p: Participant) => ({ p, state: p.state, role: main ? p.role : undefined });
-  const people: { p: PanelPerson; state: string; role?: string }[] = [
+  const person = (p: Participant) => ({ p, state: p.state, member: main ? p : undefined });
+  const people: { p: PanelPerson; state: string; member?: RoleMember }[] = [
     ...(showLead ? [{ p: { ...lead, key: 'lead' }, state: d.state }] : []),
     ...rows.filter(shownNow).map(person),
-    ...d.pending.map(r => ({ p: { key: r.role, task: r.label }, state: 'starting', role: main ? r.role : undefined })),
+    ...d.pending.map(r => ({ p: { key: r.role, task: r.label }, state: 'starting', member: main ? { ...r, key: r.runId } : undefined })),
   ];
   const done = rows.filter(p => !shownNow(p));
   const shown = people.slice(0, LIVE_ROWS);
@@ -105,16 +117,16 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   // Finished runs whose result the lead has not received yet; it arrives on the lead's next turn.
   if (d.undelivered.length) tail.push({ left: [['    '], ['⧗', 'ok'], [' '], [`${d.undelivered.length} result${d.undelivered.length > 1 ? 's' : ''} on the way: ${d.undelivered.map(r => r.role).join(', ')}`, 'label']] });
   let nextRow = lines.length;
-  const roster = shown.map(({ p, state, role }) => {
+  const roster = shown.map(({ p, state, member }) => {
     const test = !!panelTest(p, state, now);
-    const detail = live.has(state) || test ? taskLine(p, inner, now, test, !role || state === 'working') : undefined;
+    const detail = live.has(state) || test ? taskLine(p, inner, now, test, !member || state === 'working', !!member) : undefined;
     const visible = nextRow < rowLimit;
     nextRow += detail ? 2 : 1;
-    return { p, state, role, detail, visible };
+    return { p, state, member, detail, visible };
   });
-  const roles = roleLabels(roster.map(({ role, visible }) => visible ? role : undefined));
-  const members = [...roster.flatMap(({ p, state, role, detail }, i) => {
-    const line = memberLine(p, state, i + 1, now, roles[i] ?? (role ? { role } : undefined));
+  const roles = roleLabels(roster.map(({ member, visible }) => visible ? member : undefined));
+  const members = [...roster.flatMap(({ p, state, member, detail }, i) => {
+    const line = memberLine(p, state, i + 1, now, inner, roles[i] ?? (member?.role ? { role: member.role } : undefined));
     return detail ? [line, detail] : [line];
   }), ...tail];
   if (members.length) lines.push(...members);
