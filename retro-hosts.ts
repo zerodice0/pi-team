@@ -96,7 +96,8 @@ export function fetchRetroHost(host: string, since: Date, now: Date, all: boolea
       for (const match of stdout.toString('latin1').matchAll(framePattern)) marker = match;
       if (!marker) return fail('no-frame', 'missing retrospective JSON frame');
       if (marker[1] !== String(retroSchemaVersion)) {
-        return fail('schema-version', `retrospective schema version mismatch in frame (expected ${retroSchemaVersion})`);
+        const received = marker[1].length <= 20 ? marker[1] : `${marker[1].slice(0, 20)}...`;
+        return fail('schema-version', `retrospective schema version mismatch in frame (received ${received}, expected ${retroSchemaVersion})`);
       }
       const payload = stdout.subarray(marker.index + marker[0].length + 1);
       const result = checkRetroReport(payload.toString('utf8'), since, now);

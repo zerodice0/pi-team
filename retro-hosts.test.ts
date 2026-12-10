@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { retroExport, retroSchemaVersion } from './retro-export.ts';
 import { fetchRetroHost, mergeRetros } from './retro-hosts.ts';
+import { checkRetroReport } from './retro-schema.ts';
 
 const since = new Date('2026-12-07T00:00:00Z');
 const until = new Date('2026-12-08T00:00:00Z');
@@ -90,6 +91,18 @@ exec /bin/sh -c "$last"`, { ...env, RETRO_TEST_STATUS: join(root, 'remote-status
   assert.ok(Buffer.byteLength(JSON.stringify(remote.report)) > 100 * 1024);
 });
 
+test('JSON parser diagnostics detect truncation with or without line and column', t => {
+  const text = '{"host":"partial';
+  let message: string;
+  t.mock.method(JSON, 'parse', () => { throw new SyntaxError(message); });
+  for (const suffix of ['', ` (line 1 column ${text.length + 1})`]) {
+    message = `Unterminated string in JSON at position ${text.length}${suffix}`;
+    assert.deepEqual(checkRetroReport(text, since, until), { kind: 'truncated-json', detail: 'truncated retrospective JSON' });
+  }
+  message = `Bad escaped character in JSON at position ${text.length - 1}`;
+  assert.deepEqual(checkRetroReport(text, since, until), { kind: 'invalid-json', detail: 'invalid retrospective JSON' });
+});
+
 test('host fetch separates framing, JSON, version, schema, time-window and size errors', async t => {
   const root = scratch(t);
   const env = fakeSsh(root, `exec cat "$RETRO_TEST_WIRE"`);
@@ -105,8 +118,9 @@ test('host fetch separates framing, JSON, version, schema, time-window and size 
     ['truncated-json', frame(), /0 bytes received/],
     ['invalid-json', `${frame()}{"host": nope`, /invalid retrospective JSON/],
     ['invalid-json', `${frame()}not valid JSON`, /invalid retrospective JSON/],
-    ['schema-version', `${frame()}${frame(77)}${JSON.stringify(report)}`, /schema version mismatch in frame/],
-    ['schema-version', frame() + JSON.stringify({ ...report, schemaVersion: 77 }), /schema version mismatch/],
+    ['schema-version', `${frame()}${frame(77)}${JSON.stringify(report)}`, /schema version mismatch in frame \(received 77, expected 1\)/],
+    ['schema-version', `\nPI_TEAM_RETRO_JSON_V${'7'.repeat(100)}\n`, /schema version mismatch in frame \(received 7{20}\.\.\., expected 1\)/],
+    ['schema-version', frame() + JSON.stringify({ ...report, schemaVersion: 77 }), /schema version mismatch \(received 77, expected 1\)/],
     ['schema', frame() + JSON.stringify({ ...report, host: null }), /schema mismatch at \/host/],
     ['schema', frame() + JSON.stringify({ ...report, roleTotals: { total: 1, omitted: 0, items: [] } }), /inconsistent table totals/],
     ['window', frame() + JSON.stringify({ ...report, window: { ...report.window, until: since.toISOString() } }), /time window mismatch/],

@@ -86,7 +86,7 @@ function endedEarly(error: unknown, length: number) {
   if (!(error instanceof SyntaxError)) return false;
   // Node's JSON parser also reports an end position for incomplete strings, escapes and containers.
   // Use its position, not the input's last character: syntax errors inside an open object aren't truncation.
-  const at = / in JSON at position (\d+) \(line \d+ column \d+\)$/.exec(error.message);
+  const at = / in JSON at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(error.message);
   return error.message === 'Unexpected end of JSON input' || (at !== null && Number(at[1]) === length);
 }
 
@@ -100,7 +100,7 @@ export function checkRetroReport(text: string, since: Date, until: Date): { repo
   try {
     const version = data !== null && typeof data === 'object' && 'schemaVersion' in data ? data.schemaVersion : undefined;
     if (typeof version === 'number' && version !== retroSchemaVersion) {
-      return { kind: 'schema-version', detail: `retrospective schema version mismatch (expected ${retroSchemaVersion})` };
+      return { kind: 'schema-version', detail: `retrospective schema version mismatch (received ${version}, expected ${retroSchemaVersion})` };
     }
     if (!Check(schema, data)) {
       const path = Errors(schema, data)[0]?.instancePath;
