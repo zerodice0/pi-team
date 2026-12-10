@@ -170,7 +170,7 @@ function fakeContext(steps: Step[], hasUI = true) {
   return { ctx, seen, notices, left: () => queue.length };
 }
 const presetNames = () => ['alpha', 'beta'];
-function setup(initial: object | string | undefined, steps: Step[], extra: Partial<Pick<import('./main-setup.ts').SetupOptions, 'decisionSetup' | 'agyReason' | 'agyNeeded'>> = {}) {
+function setup(initial: object | string | undefined, steps: Step[], extra: { decisionSetup?: (ctx: ExtensionContext) => Promise<void> } = {}) {
   const path = join(folder(), 'main.json');
   if (initial !== undefined) writeFileSync(path, typeof initial === 'string' ? initial : JSON.stringify(initial, null, 2) + '\n');
   const fake = fakeContext(steps);
@@ -184,7 +184,6 @@ test('the first screen lists every item with its current value and closes withou
   assert.deepEqual(s.fake.seen[0].options, [
     '기본 preset: alpha',
     '캐시 보존: 메인 세션 long, 구성원 지정 안 함 (cacheRetention이 있어 short)',
-    'Antigravity(agy) 역할: 켬',
     '회고 호스트: box, me@other',
     '장기 실행 알림: 비용 $3, 압축 2회',
     '결정 페이지: 127.0.0.1:47831',
@@ -195,7 +194,7 @@ test('the first screen lists every item with its current value and closes withou
   const empty = setup(undefined, [['select', undefined]]);
   await empty.run();
   assert.equal(empty.fake.seen[0].options?.[0], '기본 preset: 없음');
-  assert.equal(empty.fake.seen[0].options?.[4], '장기 실행 알림: 기본값, 비용 $20, 압축 5회');
+  assert.equal(empty.fake.seen[0].options?.[3], '장기 실행 알림: 기본값, 비용 $20, 압축 5회');
   assert.equal(existsSync(empty.path), false);
 });
 
@@ -269,7 +268,7 @@ test('long-run notifications: off, defaults, and custom values with validation',
     ['select', '닫기'],
   ]);
   await s.run();
-  const labels = s.fake.seen.filter(x => x.kind === 'select' && x.title === 'pi-team 설정').map(x => x.options![4]);
+  const labels = s.fake.seen.filter(x => x.kind === 'select' && x.title === 'pi-team 설정').map(x => x.options![3]);
   assert.deepEqual(labels, ['장기 실행 알림: 기본값, 비용 $20, 압축 5회', '장기 실행 알림: 끔', '장기 실행 알림: 비용 $2.5, 압축 3회', '장기 실행 알림: 비용 $2.5, 압축 3회', '장기 실행 알림: 기본값, 비용 $20, 압축 5회']);
   assert.deepEqual(s.fake.notices.filter(n => n.kind === 'warning').map(n => n.text), [
     '비용은 0보다 큰 숫자여야 합니다.', '비용은 0보다 큰 숫자여야 합니다.', '비용을 입력하세요.',
@@ -286,7 +285,7 @@ test('long-run notifications: a stored value the reader rejects can still be rep
   ]);
   await s.run();
   const [list, menu] = s.fake.seen;
-  assert.equal(list.options![4], '장기 실행 알림: 올바르지 않은 값');
+  assert.equal(list.options![3], '장기 실행 알림: 올바르지 않은 값');
   assert.match(menu.title, /올바르지 않은 값/);
   // The prompts start from the defaults and the user is told the stored value was invalid.
   assert.deepEqual(s.fake.seen.filter(x => x.kind === 'input').map(x => x.placeholder), ['20', '5']);
@@ -304,25 +303,6 @@ test('save messages say when each setting takes effect', async () => {
   await s.run();
   assert.match(s.fake.notices[0].text, /\/team retro --hosts를 실행할 때만 읽으므로/);
   assert.match(s.fake.notices[1].text, /새로 시작하거나 재개할 때 읽으므로.*이미 실행 중인 세션은 이전 값/);
-});
-
-test('agy turn-off and turn-on preserve other keys, warn without blocking defaults, and repair invalid values', async () => {
-  const s = setup({ agy: 'false', preset: 'beta', keep: { x: 1 } }, [
-    ['select', 'Antigravity(agy) 역할'], ['select', '끄기'],
-    ['select', '기본 preset'], ['select', 'alpha'],
-    ['select', 'Antigravity(agy) 역할'], ['select', '켜기'],
-    ['select', '기본 preset'], ['select', 'beta'], ['select', '닫기'],
-  ], { agyNeeded: () => ['task'], agyReason: () => 'bridge rejected hello' });
-  assert.match(setupSummary(s.path), /Antigravity\(agy\) 역할: 올바르지 않은 값/);
-  await s.run();
-  assert.deepEqual(s.config(), { preset: 'beta', keep: { x: 1 } });
-  const labels = s.fake.seen.filter(x => x.title === 'pi-team 설정').map(x => x.options![2]);
-  assert.deepEqual(labels, ['Antigravity(agy) 역할: 올바르지 않은 값', 'Antigravity(agy) 역할: 끔', 'Antigravity(agy) 역할: 끔',
-    'Antigravity(agy) 역할: 켬 (사용할 수 없음: bridge rejected hello)', 'Antigravity(agy) 역할: 켬 (사용할 수 없음: bridge rejected hello)']);
-  assert.match(s.fake.notices[0].text, /이미 실행 중인 agy 구성원은 계속 실행되며.*member_resume.*재개할 수는 없습니다/);
-  assert.deepEqual(s.fake.notices.filter(n => n.kind === 'warning').map(n => n.text.match(/Preset (alpha|beta)/)?.[1]), ['beta', 'alpha', 'beta']);
-  assert.match(s.fake.notices.at(-1)!.text, /bridge rejected hello/);
-  assert.equal(s.fake.left(), 0);
 });
 
 test('cache retention shows the member value that cacheRetention implies', async () => {
@@ -370,10 +350,10 @@ test('decision pages run the shared access setup, or point to the command when i
   assert.equal(without.fake.notices[0].kind, 'warning');
   const shown = setup({ decisionPages: { bind: '127.0.0.1', port: 9000, publicUrl: 'https://box.example:9000' } }, [['select', undefined]]);
   await shown.run();
-  assert.equal(shown.fake.seen[0].options?.[5], '결정 페이지: 공개 주소 https://box.example:9000');
+  assert.equal(shown.fake.seen[0].options?.[4], '결정 페이지: 공개 주소 https://box.example:9000');
   const external = setup({ decisionPages: { publishCommand: ['pub', '{dir}', '{slug}'], answersUrl: 'https://x.example/{slug}' } }, [['select', undefined]]);
   await external.run();
-  assert.equal(external.fake.seen[0].options?.[5], '결정 페이지: 외부 게시 명령');
+  assert.equal(external.fake.seen[0].options?.[4], '결정 페이지: 외부 게시 명령');
 });
 
 test('a failing item does not end the menu', async () => {
@@ -415,7 +395,6 @@ test('/team setup in a lead explains it, without a screen prints values, and wit
   const headless = fakeContext([], false);
   const summary = await setupVerb(headless.ctx, { lead: false, path, presetNames });
   assert.match(summary!, /기본 preset: alpha/);
-  assert.match(summary!, /Antigravity\(agy\) 역할: 켬/);
   assert.match(summary!, /회고 호스트: box/);
   assert.match(summary!, /장기 실행 알림: 끔/);
   assert.match(summary!, /\/team setup/);

@@ -21,7 +21,7 @@ import { decideTool, decisionActions, decisionUsage, registerDecisionSession } f
 import { oneLine } from './frame.ts';
 import { maskSecrets } from './step.ts';
 import { participant, type ParticipantRuntime } from './participant.ts';
-import { agyNeeded, authGaps, candidates, removeGeneratedAgents, presetCatalog, presetView, readPresets, registerModels, repositorySkillAssignments, type Role } from './presets.ts';
+import { authGaps, candidates, removeGeneratedAgents, presetCatalog, presetView, readPresets, registerModels, repositorySkillAssignments, type Role } from './presets.ts';
 import { fallbackOffer, mainMode } from './main.ts';
 import { effectiveModels, readOverrides } from './overrides.ts';
 import { registerLeadRoute } from './lead-route.ts';
@@ -610,9 +610,7 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
       if (verb === 'retro') return await runRetroCommand(args, ctx);
       if (verb === 'ops') return await printCommandOutput(ctx, await runOps(args, ctx.cwd));
       if (verb === 'setup') {
-        const catalog = () => presetCatalog(configCwd).presets;
-        const output = await setupVerb(ctx, { lead: !!team, presetNames: () => Object.keys(catalog()), decisionSetup: main?.decisionSetup,
-          agyReason: agy.reason, agyNeeded: preset => agyNeeded(catalog()[preset] ?? {}) });
+        const output = await setupVerb(ctx, { lead: !!team, presetNames: () => Object.keys(presetCatalog(configCwd).presets), decisionSetup: main?.decisionSetup });
         if (output) await printCommandOutput(ctx, output);
         return;
       }
@@ -641,7 +639,7 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
           await routesView(pi, ctx, routeTargets(ctx, want), { cwd: configCwd, leadLevel: leadLevelRef, agy });
           return;
         }
-        return show(ctx, await routeCommand(pi, ctx, verb, args.replace(/(?:^|\s)--text(?=\s|$)/, ' '), target, leadLevelRef, agy.reason));
+        return show(ctx, await routeCommand(pi, ctx, verb, args.replace(/(?:^|\s)--text(?=\s|$)/, ' '), target, leadLevelRef));
       }
       if (verb === 'title' || verb === 'goal') {
         // A lead edits its own team; the main session names the team first.

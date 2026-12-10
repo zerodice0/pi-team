@@ -29,10 +29,6 @@
           ],
           "max": 3
         },
-        "agy": {
-          "description": "Implementation and edits with agy (Antigravity CLI); do not delegate read-only work",
-          "runtime": "acp:agy"
-        },
         "scout": {
           "mcp": [
             "review"
@@ -414,6 +410,16 @@
       "roles": {
         "task": {
           "models": "@task"
+        }
+      }
+    },
+    "mix-agy": {
+      "extends": "mix",
+      "description": "mix with an optional Antigravity CLI implementation role.",
+      "roles": {
+        "agy": {
+          "description": "Implementation and edits with agy (Antigravity CLI); do not delegate read-only work",
+          "runtime": "acp:agy"
         }
       }
     },

@@ -418,7 +418,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     const catalog = presetOf(name);
     const { presets } = catalog;
     const needed = agyNeeded(presets[name]);
-    const reason = needed.length ? agy.reason(startup ? 'setting' : true) : undefined;
+    const reason = !startup && needed.length ? agy.reason() : undefined;
     if (reason) {
       if (!asDefault) throw new Error(agyRefusal(name, needed, reason));
       setHostPreset(name);
@@ -442,7 +442,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
   function table(presets: Presets, ctx: ExtensionContext) {
     if (!preset || !presets[preset]) return '';
     return routeTable(presets[preset], ctx.modelRegistry, readOverrides({ main: scope }),
-      { role: 'orchestrator', model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, level: pi.getThinkingLevel() }, agy.reason(false));
+      { role: 'orchestrator', model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, level: pi.getThinkingLevel() });
   }
   function off() {
     if (preset) roleSkills?.clear(preset);

@@ -7,7 +7,7 @@ pi-team이 구성원을 실행하고, 제어하고, 상태를 읽는 부분입�
 | 파일 | 내용 |
 |---|---|
 | `config.ts` | 기기 전체 상한(`maxMembersPerHost`, 기본 20), 환경 변수 이름, run 폴더와 결과 파일 경로 형식. 모든 세션이 싣는 가벼운 파일입니다. |
-| `acp/hello.ts` | 호스트의 agy 설정과 브리지 응답을 확인합니다. hello는 필요한 시점까지 보내지 않고, 세션 안에서 응답을 공유합니다. |
+| `acp/hello.ts` | 브리지가 이 호스트에서 agy를 지원하는지 확인합니다. hello는 필요한 시점까지 보내지 않고, 세션 안에서 응답을 공유합니다. |
 | `runs-view.ts` | 패널과 보드가 쓰는 run 읽기: 아직 시작 중인 run, 오래 조용한 도구, 팀장에게 아직 전달되지 않은 결과. 백엔드를 싣지 않고 run 폴더의 JSON만 읽습니다. |
 | `native/store.ts` | `teams/<team>/runs/<runId>/`의 spec, status, delivery 읽기·쓰기, 프로세스가 사라진 run을 `lost`로 판정, 기기 전체 잠금 |
 | `native/launch.ts` | 상한 확인 뒤 자식 인자·환경을 만들어 분리 실행. `PI_TEAM_PI_COMMAND`로 실행 명령을 바꿀 수 있습니다(시험용). |

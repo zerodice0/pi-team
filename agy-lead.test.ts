@@ -19,7 +19,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
   rmSync(agentDir, { recursive: true, force: true });
 });
-const { mainConfigPath, root, updateMainConfig, writeJson, writeTeam } = await import('./registry.ts');
+const { root, writeJson, writeTeam } = await import('./registry.ts');
 assertTempRegistry(root, agentDir);
 const { leadPrompt } = await import('./lifecycle.ts');
 const { attachNativeLead } = await import('./native-lead.ts');
@@ -81,18 +81,22 @@ async function waitUntil(check: () => boolean) {
   while (!check()) { assert.ok(Date.now() < limit, 'mock host did not finish'); await setTimeout(20); }
 }
 
-test('all default presets inherit a writable agy role, but register no agy virtual model', t => {
+test('only mix-agy adds the optional role, and ACP roles register no virtual model', t => {
   const team = fixture(t, 'agy-defaults');
   const catalog = presetCatalog(team.repo);
   assert.deepEqual(Object.keys(catalog.problems), []);
-  assert.ok(Object.keys(catalog.presets).length > 0);
+  const { mix, 'mix-agy': mixAgy } = catalog.presets;
+  assert.deepEqual(mixAgy, { ...mix, agy: {
+    description: 'Implementation and edits with agy (Antigravity CLI); do not delegate read-only work',
+    runtime: 'acp:agy', models: [], extensions: undefined,
+  } });
   const virtual: string[] = [];
   registerModels({ registerVirtualModel: ({ id }: { id: string }) => virtual.push(id) } as unknown as ExtensionAPI, catalog.presets);
   for (const [preset, roles] of Object.entries(catalog.presets)) {
-    assert.equal(roles.agy.runtime, 'acp:agy');
-    assert.notEqual(roles.agy.readOnly, true);
-    assert.deepEqual(roles.agy.models, []);
-    for (const field of ['max', 'agyModel', 'effort']) assert.ok(!Object.hasOwn(roles.agy, field));
+    assert.equal(Object.hasOwn(roles, 'agy'), preset === 'mix-agy', preset);
+    if (!['mix-agy', 'mix-gemini', 'gemini'].includes(preset)) {
+      assert.ok(Object.values(roles).every(role => role.runtime !== 'acp:agy'), preset);
+    }
     const piRoles = piRouteRoles(roles);
     assert.equal(virtual.includes(`${preset}.task`), roles.task.runtime !== 'acp:agy', preset);
     for (const [key, item] of Object.entries(roles)) {
@@ -103,6 +107,20 @@ test('all default presets inherit a writable agy role, but register no agy virtu
   }
   assert.match(routeTable({ agy: { ...role, agyModel: 'mock-model', effort: 'high' } }, registry, {}), /acp:agy\/mock-model:high/);
   assert.equal(parseModel('acp-agy/mock-model:high', team.repo, 'off'), 'acp-agy/mock-model:high');
+});
+
+test('old descriptionless base.agy patches are dropped with an explanation', t => {
+  const team = fixture(t, 'agy-base-patch');
+  const patch = { version: 2, presets: { base: { roles: { agy: { max: 1 } } } } };
+  const assertDropped = (catalog: ReturnType<typeof presetCatalog>) => {
+    assert.deepEqual(catalog.problems, {});
+    assert.equal(catalog.presets.mix.agy, undefined);
+    assert.match(catalog.dropped.mix?.agy ?? '', /preset mix dropped role agy \(from base\); it needs a description/);
+    assert.equal(catalog.presets['mix-agy'].agy.runtime, 'acp:agy');
+  };
+  assertDropped(presetCatalog(team.repo, patch));
+  writeJson(join(team.repo, '.pi', 'teams', 'presets.json'), patch);
+  assertDropped(presetCatalog(team.repo));
 });
 
 test('Gemini presets change only the intended mix roles and keep their inherited metadata', t => {
@@ -186,36 +204,29 @@ test('hello preserves platform refusals and requires a valid host command', asyn
     s.answer(reply);
     await s.emit('session_start', { reason: 'reload' });
     assert.equal(agy.prompt({ agy: role }), undefined);
-    assert.match(agy.prompt({ agy: role, task: role }) ?? '', reason);
-    assert.equal(agy.notice({ task: role, agy: role }), agy.prompt({ agy: role, task: role }));
+    assert.equal(agy.prompt({ agy: role, task: role }), undefined);
+    assert.match(agy.notice({ task: role, agy: role }) ?? '', reason);
     assert.throws(() => agy.host(), reason);
   };
   await tryReply({ ...host, agents: [{ id: 'agy', available: false, reason: 'This version requires Linux.' }] }, /This version requires Linux\./);
   await tryReply({ ...host, hostCommand: [] }, /did not provide a valid agy host command/);
 });
 
-test('off never sends hello; live gates can change without changing the session prompt verdict', async t => {
+test('prompt sections are cached per set of ACP role names, with one shared hello', () => {
   const s = session();
   s.answer(host);
   const agy = agySupport(s.pi);
   assert.equal(agySupport(s.pi), agy);
-  updateMainConfig(c => { c.agy = false; });
-  t.after(() => rmSync(mainConfigPath, { force: true }));
-  assert.equal(agy.prompt({ agy: role }), undefined);
-  assert.throws(() => agy.host(), /turned off.*\/team setup in the main session/);
-  assert.equal(s.hellos(), 0);
-  updateMainConfig(c => { c.agy = 'false'; }); // Only the literal boolean turns the role off.
-  assert.deepEqual(agy.host(), { command: host.hostCommand });
-  assert.equal(agy.prompt({ task: role, agy: role }), undefined);
-  assert.match(agy.notice({ task: role, agy: role }) ?? '', /Roles task.*turned on.*\/reload/);
+  const optional = agy.prompt({ agy: role });
+  assert.match(optional ?? '', /- agy: Edits code/);
+  const task = agy.prompt({ task: role, agy: {} });
+  assert.match(task ?? '', /- task: Edits code/);
+  assert.doesNotMatch(task ?? '', /- agy:/);
+  const specialists = agy.prompt({ task: role, 'game-dev': role });
+  assert.match(specialists ?? '', /- game-dev: Edits code/);
+  assert.equal(agy.prompt({ 'game-dev': role, task: role }), specialists);
+  assert.equal(agy.prompt({ agy: role }), optional);
   assert.equal(s.hellos(), 1);
-  await s.emit('session_start', { reason: 'new' });
-  assert.equal(s.hellos(), 1);
-  assert.match(agy.prompt({ agy: role, task: role }) ?? '', /- task: Edits code/);
-  updateMainConfig(c => { c.agy = false; });
-  assert.match(agy.prompt({ agy: role }) ?? '', /- agy: Edits code/);
-  assert.throws(() => agy.host(), /turned off/);
-  assert.equal(s.hellos(), 2);
 });
 
 test('a lead hides the optional role and warns only once for required ACP roles', async t => {
@@ -224,16 +235,10 @@ test('a lead hides the optional role and warns only once for required ACP roles'
   Object.assign(a.ctx, { hasUI: true });
   await attachNativeLead(a.pi, team, presets, { row: () => undefined });
   t.after(() => a.emit('session_shutdown'));
-  t.after(() => rmSync(mainConfigPath, { force: true }));
-  updateMainConfig(c => { c.agy = false; });
-  assert.equal((await a.prompt())['pi-team-agy'], undefined);
-  assert.equal(a.hellos(), 0);
-  await assert.rejects(a.call('member_run', { role: 'agy', task: 'blocked' }), /turned off/);
-  await assert.rejects(a.call('member_run', { role: 'missing', task: 'blocked' }), /Use one of: task\./);
-  updateMainConfig(c => { delete c.agy; });
-  await a.emit('session_start', { reason: 'new' });
   assert.equal((await a.prompt())['pi-team-agy'], undefined);
   assert.equal(a.hellos(), 1);
+  await assert.rejects(a.call('member_run', { role: 'agy', task: 'blocked' }), /did not answer hello/);
+  await assert.rejects(a.call('member_run', { role: 'missing', task: 'blocked' }), /Use one of: task\./);
   assert.deepEqual(a.notices, []);
 
   const b = session(team.worktree);
@@ -243,9 +248,12 @@ test('a lead hides the optional role and warns only once for required ACP roles'
   await b.emit('session_start', { reason: 'startup' });
   assert.equal(b.hellos(), 0);
   const first = await b.prompt();
-  assert.match(first['pi-team-agy'], /Roles task.*did not answer hello/);
+  assert.equal(first['pi-team-agy'], undefined);
+  assert.doesNotMatch(leadPrompt(team, { test: { ...presets.test, task: role } }), /^- task:/m);
   assert.deepEqual(await b.prompt(), first);
-  assert.deepEqual(b.notices, [[first['pi-team-agy'], 'warning']]);
+  assert.equal(b.notices.length, 1);
+  assert.match(b.notices[0][0], /Roles task.*did not answer hello/);
+  assert.equal(b.notices[0][1], 'warning');
 });
 
 test('a team lead keeps the existing prompt unchanged without agy and its added section fixed with agy', async t => {
@@ -303,12 +311,13 @@ test('a mock agy host gets the arguments, detached pid, team identity and same s
   const detail = (await s.call('member_status', { run: first })).content[0].text;
   assert.match(detail, /Usage: 2 turns, 1,240 tokens\nQuota: 19% remaining/);
   assert.doesNotMatch(detail, /\$0\.00/);
-  updateMainConfig(c => { c.agy = false; });
-  t.after(() => rmSync(mainConfigPath, { force: true }));
-  await assert.rejects(s.call('member_resume', { run: first, message: 'blocked' }), /turned off/);
-  assert.deepEqual(runIds(team.id), [first]);
-  assert.match((await s.call('member_status', { run: first })).content[0].text, /Quota: 19% remaining/);
-  updateMainConfig(c => { delete c.agy; });
+  const noBridge = session(team.worktree);
+  await attachNativeLead(noBridge.pi, team, configured, { row: () => undefined });
+  try {
+    await assert.rejects(noBridge.call('member_resume', { run: first, message: 'blocked' }), /did not answer hello/);
+    assert.deepEqual(runIds(team.id), [first]);
+    assert.match((await noBridge.call('member_status', { run: first })).content[0].text, /Quota: 19% remaining/);
+  } finally { await noBridge.emit('session_shutdown'); }
   await s.call('member_resume', { run: first, message: 'next task' });
   const second = runIds(team.id).find(id => id !== first)!;
   await waitUntil(() => readStatus(team.id, second)?.state === 'done');

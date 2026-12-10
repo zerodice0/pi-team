@@ -178,7 +178,7 @@ export function writeJson(path: string, value: unknown, createParent = true) { w
 // The host's main-session settings: the main-mode preset new sessions start in, which is also the
 // preset a team start uses when none is named, and cache retention (see cache.ts).
 export const mainConfigPath = join(root, 'main.json');
-export interface MainConfig { preset?: string; cacheRetention?: string; memberCacheRetention?: string; subagentCacheRetention?: string; retroHosts?: string[]; agy?: boolean }
+export interface MainConfig { preset?: string; cacheRetention?: string; memberCacheRetention?: string; subagentCacheRetention?: string; retroHosts?: string[] }
 export const hostPreset = () => readJson<MainConfig>(mainConfigPath)?.preset || undefined;
 export type MainConfigObject = Record<string, unknown>;
 const notObject = () => new Error('Invalid Pi teams/main.json configuration.');

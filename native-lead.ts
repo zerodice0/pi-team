@@ -3,7 +3,7 @@
 // lead, and main.ts only when main mode turns on, so other sessions never load it.
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { dirname } from 'node:path';
-import { memberCacheRetention } from './lifecycle.ts';
+import { memberCacheRetention, routingGuide } from './lifecycle.ts';
 import { childEntry, imageDisabled, modelsEntry, repositorySkillAssignments, roleAgent, type Presets } from './presets.ts';
 import { getLead, type Team } from './registry.ts';
 import { repoSkills, repoSkillsForRole, roleSkillCatalog } from './skills.ts';
@@ -43,7 +43,10 @@ export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Pr
   pi.on('before_agent_start', (event, ctx) => {
     const roles = presets[team.preset];
     const prompt = agy.prompt(roles);
-    if (prompt) event.systemPromptOptions.sections['pi-team-agy'] = prompt;
+    if (prompt) {
+      const acp = Object.fromEntries(Object.entries(roles).filter(([, role]) => role.runtime === 'acp:agy'));
+      event.systemPromptOptions.sections['pi-team-agy'] = [prompt, routingGuide({ [team.preset]: acp }, team.preset)].filter(Boolean).join('\n\n');
+    }
     const notice = agy.notice(roles);
     if (notice && !warned) {
       warned = true;

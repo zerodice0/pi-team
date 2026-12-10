@@ -294,19 +294,19 @@ test('changing only agy effort keeps the current model and only explicit input c
 test('the editor tags unavailable ACP roles but allows converting roles and saving a default', async t => {
   const cwd = fixture(t);
   const ui = terminal(cwd);
-  writeJson(mainConfigPath, { agy: false, keep: 1 });
+  writeJson(mainConfigPath, { keep: 1 });
   const agy = agySupport(ui.pi);
   const closed = routesView(ui.pi, ui.ctx, () => [], { cwd, tab: 'device', preset: 'mix', agy });
-  assert.match(ui.render(160), /agy is turned off/);
+  assert.doesNotMatch(ui.render(160), /agy is unavailable/);
   const leadingSlots = Object.keys(hostPresetLayout(empty, 'mix').layout!.slots).length;
   ui.key(...Array<string>(leadingSlots + 1).fill(down), enter);
   await ui.reopen('a', 'Use CLI default model', 'high');
-  assert.match(ui.render(), /acp:agy.*high.*\(off\)/);
+  assert.match(ui.render(), /acp:agy.*high.*\(unavailable\)/);
   ui.key('s', enter, esc);
   assert.equal(presetCatalog(cwd).presets.mix.task.runtime, 'acp:agy');
   await ui.reopen('d', true);
-  assert.deepEqual(readJson(mainConfigPath), { agy: false, preset: 'mix', keep: 1 });
-  assert.match(ui.notices.at(-1) ?? '', /Default saved.*Preset mix.*turned off/);
+  assert.deepEqual(readJson(mainConfigPath), { preset: 'mix', keep: 1 });
+  assert.match(ui.notices.at(-1) ?? '', /Default saved.*Preset mix.*did not answer hello/);
   ui.key(esc);
   await closed;
 });

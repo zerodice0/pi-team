@@ -1,7 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { agyRoute, candidates, levels, presetCatalog, readPresets, type Role } from './presets.ts';
-import { agyTag } from './runtime/index.ts';
 import type { Team } from './registry.ts';
 import { effectiveModels, readOverrides, type Overrides, type RoleOverride } from './override-store.ts';
 export * from './override-store.ts';
@@ -31,11 +30,11 @@ export function parseModel(input: string, cwd: string, fallbackLevel: ThinkingLe
 }
 const short = (key: string) => key.split('/').pop()!.replace(/^claude-/, '');
 // One line per role: where a request would go now, then the fallbacks; override marks and unusable candidates.
-export function routeTable(roles: Record<string, Role>, registry: ExtensionContext['modelRegistry'], overrides: Overrides, current?: { role: string; model?: string; level?: string }, agyReason?: string) {
+export function routeTable(roles: Record<string, Role>, registry: ExtensionContext['modelRegistry'], overrides: Overrides, current?: { role: string; model?: string; level?: string }) {
   const now = Date.now();
   const width = Math.max(...Object.keys(roles).map(r => r.length));
   return Object.entries(roles).map(([role, item]) => {
-    if (item.runtime === 'acp:agy') return `${role.padEnd(width)}  ${agyRoute(item)}${agyReason ? ` (${agyTag(agyReason)})` : ''}`;
+    if (item.runtime === 'acp:agy') return `${role.padEnd(width)}  ${agyRoute(item)}`;
     const o = overrides[role];
     const chain = effectiveModels(item, o);
     const ready = candidates(chain, registry);

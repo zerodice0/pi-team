@@ -5,7 +5,6 @@ import { oneLine, wrap, type Line, type Segment, type Tone } from './frame.ts';
 import { editHostPresets, presetChanges, readHostPresetFile, roleCandidates, saveHostPresetFile, validateHostPresetEdit } from './preset-editor.ts';
 import { agyDefaultWarning, agyNeeded, hostPresetLayout, hostPresetsPath, levels, presetCatalog, unknownPreset, type Role } from './presets.ts';
 import { hostPreset, setHostPreset } from './registry.ts';
-import { agyTag } from './runtime/index.ts';
 
 export const presetSaveScope = [
   'New worktree teams use the updated preset; existing teams keep their captured preset.',
@@ -229,7 +228,7 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
     }
     let why: string | undefined;
     try { if (Object.values(layout().roles).some(role => role?.runtime === 'acp:agy')) why = agyReason?.(); } catch { /* Invalid layout is shown below. */ }
-    const tag = why ? ` (${agyTag(why)})` : '';
+    const tag = why ? ' (unavailable)' : '';
     const notices = [...(why ? fit(why, 'warn') : []), ...(note ? fit(note, noteTone) : []), ...applied.flatMap(text => fit(text))].slice(0, Math.max(1, Math.floor(height / 2)));
     const room = Math.max(1, height - 4 - notices.length);
     if (item) {

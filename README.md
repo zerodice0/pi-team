@@ -55,7 +55,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | `/team resume <team>` · `/team close <team>` | 꺼진 팀장을 다시 띄우거나 팀을 닫습니다. |
 | `/team close --gone` | 현재 저장소에서 worktree가 사라진 팀을 한 번의 확인으로 닫습니다. |
 | `/team decision <show\|cancel\|republish\|setup>` | 결정 페이지를 확인·취소·재게시하거나 접근 방식을 설정합니다. |
-| `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, Antigravity(agy) 역할, 회고 호스트, 장기 실행 알림, 결정 페이지 접근)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. 임베딩 검색은 [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)의 `/embedding setup`에서 설정합니다. |
+| `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, 회고 호스트, 장기 실행 알림, 결정 페이지 접근)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. 임베딩 검색은 [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)의 `/embedding setup`에서 설정합니다. |
 | `/handoff [목표]` | TUI에서 인계 초안을 작성하고 편집한 뒤 새 세션을 엽니다. |
 | `/auto-handoff on\|off\|<퍼센트>\|status` | 자동 인계와 1시간 캐시 워밍을 켜거나 끄고, 임계값이나 상태를 확인합니다. [동작과 제한](docs/configuration.md#세션-인계와-유휴-캐시-워밍) |
 
@@ -63,14 +63,16 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 ## 역할
 
-기본 preset은 `mix`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
+기본 preset은 `mix`, `mix-agy`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
 
-`mix-gemini`는 `mix`의 `task`만 Gemini 4 Neon으로 바꿉니다. `gemini`는 여기에 Sol을 팀장 첫 후보로 두고, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. 두 preset의 Gemini 구성원은 Antigravity CLI와 Google AI Pro가 필요합니다. agy를 껐거나 브리지를 사용할 수 없으면 두 preset으로 새 팀을 시작하거나 메인 모드를 전환할 수 없습니다. 다만 두 preset 중 하나를 호스트 기본값으로 지정했고 agy가 켜져 있다면, 브리지를 사용할 수 없어도 새 세션은 그 preset으로 메인 모드를 시작합니다. 첫 프롬프트를 보낼 때 Gemini 역할을 사용할 수 없다고 안내합니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
+`mix-agy`는 `mix`에 선택 역할 `agy`만 더합니다. `mix`, `claude`, `codex`와 각 `advanced` preset에는 `agy` 역할이 없으며 Antigravity 브리지에 연결하지 않습니다.
+
+`mix-gemini`는 `mix`의 `task`만 Gemini 4 Neon으로 바꿉니다. `gemini`는 `mix`에서 Sol을 팀장 첫 후보로 두고 `task`를 Gemini 4 Neon으로, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. 두 preset의 Gemini 구성원은 Antigravity CLI와 Google AI Pro가 필요합니다. 브리지를 사용할 수 없으면 두 preset으로 새 팀을 시작하거나 메인 모드를 전환할 수 없습니다. 다만 두 preset 중 하나를 호스트 기본값으로 지정했다면, 브리지를 사용할 수 없어도 새 세션은 그 preset으로 메인 모드를 시작합니다. 첫 프롬프트를 보낼 때 Gemini 역할을 숨기고 사용자에게 이유를 알립니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
 
 | 분야 | 역할 |
 |---|---|
 | 조율 | `orchestrator`(팀장) |
-| 구현 | `task`, `agy`(선택), `frontend-dev`, `mobile-dev`, `game-dev`, `cloud-dev` |
+| 구현 | `task`, `agy`(`mix-agy`에서만), `frontend-dev`, `mobile-dev`, `game-dev`, `cloud-dev` |
 | 조사·계획·검토(읽기 전용) | `scout`, `planner`, `reviewer`, `vision`, `art-reviewer`, `ux-reviewer`, `security-reviewer`(`scout`, `planner`, `reviewer`, `ux-reviewer`, `security-reviewer`는 bash 없이 쓰는 읽기 전용 `repo_*` 검토 도구를 받습니다) |
 | 디자인·모션 | `ui-designer`, `flutter-designer`, `motion-designer` |
 | 이미지·3D·영상 | `image`, `modeler`, `animator`, `video-editor` |
@@ -82,7 +84,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 | 파일 | 주요 키 |
 |---|---|
-| `~/.pi/agent/teams/main.json` | `preset`(메인 모드와 팀 시작의 기본값), `cacheRetention`·`memberCacheRetention`, `agy`(Antigravity 역할 켜기·끄기), `checkpoint`(장기 실행 알림), `decisionPages`(결정 페이지 접근), `retroHosts`(회고를 모을 SSH 호스트). `/team setup`으로 바꿀 수 있습니다. |
+| `~/.pi/agent/teams/main.json` | `preset`(메인 모드와 팀 시작의 기본값), `cacheRetention`·`memberCacheRetention`, `checkpoint`(장기 실행 알림), `decisionPages`(결정 페이지 접근), `retroHosts`(회고를 모을 SSH 호스트). `/team setup`으로 바꿀 수 있습니다. |
 | `~/.pi/agent/embedding.json` | [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)가 관리하는 선택 설정입니다. 확장을 설치하고 `/embedding setup`에서 서버 주소와 사용 여부를 정하면 `team_skills`가 의미 유사도로 순위를 매깁니다. 확장이 없거나 서버를 쓸 수 없으면 단어 검색으로 돌아갑니다. |
 | `~/.pi/agent/teams/presets.json`, `<repo>/.pi/teams/presets.json` | 기본 [`presets.default.json`](presets.default.json) 위에 겹치는 `"version": 2` 설정입니다. `models`(모델 별칭), `presets.<이름>`의 `extends`·`slots`·`roles` |
 | `~/.pi/agent/teams/aliases.json`, `<repo>/.pi/teams/aliases.json` | 팀 별칭 |

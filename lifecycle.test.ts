@@ -15,7 +15,7 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { getTeam, mainConfigPath, processIdentity, root, teamDir, updateMainConfig, writeJson } = await import('./registry.ts');
+const { getTeam, processIdentity, root, teamDir, writeJson } = await import('./registry.ts');
 const { closeTeam, findSummary, start } = await import('./lifecycle.ts');
 const { delegate, readTargets } = await import('./aliases.ts');
 const { readPresets } = await import('./presets.ts');
@@ -56,11 +56,8 @@ test('Gemini start and new delegates refuse unavailable agy before creating a wo
   writeJson(aliasesPath, { studio: { preset: 'gemini', names: ['Studio'], description: 'Gemini implementation' } });
   const targets = readTargets(repo, readPresets(repo));
   const params = { preset: 'gemini', name: 'agy-start', goal: 'Implement' };
-  t.after(() => { rmSync(mainConfigPath, { force: true }); rmSync(aliasesPath, { force: true }); });
+  t.after(() => rmSync(aliasesPath, { force: true }));
   const bridge = () => 'agy is unavailable: bridge rejected hello';
-  updateMainConfig(c => { c.agy = false; });
-  assert.throws(() => start(repo, params), /Preset gemini runs task.*turned off/);
-  updateMainConfig(c => { delete c.agy; });
   assert.throws(() => start(repo, { ...params, agy: bridge }), /Preset gemini runs task.*bridge rejected hello/);
   assert.throws(() => delegate(repo, targets, 'gemini', 'Implement', false, {}, undefined, bridge), /bridge rejected hello/);
   assert.throws(() => delegate(repo, targets, 'studio', 'Implement', false, {}, undefined, bridge), /bridge rejected hello/);
@@ -69,6 +66,8 @@ test('Gemini start and new delegates refuse unavailable agy before creating a wo
   assert.match(start(repo, params), /Created agy-start/);
   assert.match(delegate(repo, targets, 'studio', 'Initial task'), /Created studio/);
   assert.match(delegate(repo, targets, 'studio', 'Follow-up task', false, {}, undefined, bridge), /Task sent to existing team studio/);
+  assert.match(start(repo, { ...params, preset: 'mix-agy', name: 'mix-with-agy', agy: bridge }), /Created mix-with-agy/);
+  closeTeam('mix-with-agy', false, true);
   closeTeam('studio', false, true);
   closeTeam('agy-start', false, true);
 });

@@ -11,7 +11,6 @@ import { reviewToolNames } from './repo-tools/names.ts';
 import { ambientScope, effectiveModels, readOverrides } from './override-store.ts';
 import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillCatalog, roleSkillsDir, type RepoSkills, type SkillAssignments } from './skills.ts';
 import { gatedTool, skillSkipTool } from './skill-gate.ts';
-import { agyTag } from './runtime/index.ts';
 import { exists, locked, log, namePattern, names, readJson, readText, remove, root, teamDir, writeJson } from './registry.ts';
 
 // Core skills are inlined; skills are always listed; optionalSkills are listed only when model-invocable.
@@ -20,7 +19,7 @@ export interface Role {
   mcp?: string[]; tools?: string[]; extensions?: string[]; readOnly?: boolean; max?: number; prompt?: string;
   runtime?: 'acp:agy'; agyModel?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh';
 }
-/** The inherited agy role is optional; other ACP roles fill jobs the preset requires. */
+/** A role named agy is optional; other ACP roles fill jobs the preset requires. */
 export const agyNeeded = (roles: Record<string, Pick<Role, 'runtime'>>) =>
   Object.keys(roles).filter(name => name !== 'agy' && roles[name].runtime === 'acp:agy');
 export const agyRefusal = (preset: string, needed: string[], reason: string) =>
@@ -572,7 +571,7 @@ export function presetView(presets: Presets, ctx: ExtensionContext, select?: str
   const shown = Object.entries(presets).filter(([p]) => !select || select === p);
   const reason = shown.some(([, roles]) => Object.values(roles).some(role => role.runtime === 'acp:agy')) ? info.agy?.() : undefined;
   return [...problems, ...shown.flatMap(([p, roles]) => [`${p}${info.descriptions?.[p] ? ` - ${info.descriptions[p]}` : ''}`,
-    ...(info.warnings?.[p] ?? []).map(warning => `  ${warning}`), ...Object.entries(roles).map(([role, item]) => `  ${role}: ${item.runtime === 'acp:agy' ? `${agyRoute(item)}${reason ? ` (${agyTag(reason)})` : ''}` : item.models.map(s => {
+    ...(info.warnings?.[p] ?? []).map(warning => `  ${warning}`), ...Object.entries(roles).map(([role, item]) => `  ${role}: ${item.runtime === 'acp:agy' ? `${agyRoute(item)}${reason ? ' (unavailable)' : ''}` : item.models.map(s => {
       const c = candidate(s);
       const model = ctx.modelRegistry.find(c.provider, c.id);
       const cooldown = cd[c.key];
