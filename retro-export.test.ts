@@ -309,6 +309,26 @@ test('an archive recovers only the registered team session without following lin
   assert.equal(d.expensiveRuns.items.find(row => row.member === 'good')?.path, good);
 });
 
+test('a linked archive is inventoried without re-resolving lost sessions through it', async t => {
+  const { root, write, draft, exportJson } = fixture(t);
+  write('storage/archived/team.json', { id: 'archived', preset: 'mix' });
+  const path = write('storage/archived/sessions/recorded.jsonl', jsonl([turn(1, 1)]));
+  const lost = write('storage/archived/sessions/lost.jsonl', jsonl([turn(1, 1)]));
+  for (const [key, sessionFile] of [['recorded', path], ['lost', join(root, 'archived/sessions/lost.jsonl')]]) {
+    write(`storage/archived/members/${key}.json`, { sessionId: key, key, role: 'task', at: at(2), state: 'done', sessionFile });
+  }
+  symlinkSync(join(root, 'storage'), join(root, 'archive'));
+  draft('archived', []);
+  const d = await exportJson();
+  assert.ok(statSync(lost).isFile());
+  assert.equal(d.worktreeDrafts.total, 1);
+  assert.equal(d.worktreeDrafts.items[0].team, 'archived');
+  assert.equal(d.coverage.sessionsRead, 1);
+  assert.equal(d.coverage.sessionsResolvedViaArchive, 0);
+  assert.equal(d.coverage.sessionsNotFound, 1);
+  assert.equal(d.coverage.missingSessions.items[0].member, 'lost');
+});
+
 test('review state requires role, call pairing, and run evidence', async t => {
   const { write, exportJson } = fixture(t);
   const lead = (team: string, entries: object[]) => {

@@ -91,16 +91,17 @@ export function retroInventory(dir: string, since: number, until: number) {
   for (const parent of [dir, join(dir, 'archive')]) {
     try {
       const archived = parent !== dir;
-      if (archived && !lstatSync(parent).isDirectory()) continue;
+      // Inventory still includes a linked archive, but its sessions cannot be re-resolved.
+      const canResolveArchive = archived && lstatSync(parent).isDirectory();
       for (const entry of readdirSync(parent, { withFileTypes: true })) {
         if (!entry.isDirectory() || !namePattern.test(entry.name) || ['archive', 'vendor', 'stats'].includes(entry.name)) continue;
         // Older run records lack a mode; use the current or archived team record, not the ID shape.
         try {
           const registry = join(parent, entry.name, 'team.json');
-          const team = !archived || lstatSync(registry).isFile() ? readJson<Team>(registry) : undefined;
+          const team = !canResolveArchive || lstatSync(registry).isFile() ? readJson<Team>(registry) : undefined;
           if (team?.id === entry.name && !kinds.has(entry.name)) {
             kinds.set(entry.name, team.kind ?? 'worktree');
-            folders.set(entry.name, { path: join(parent, entry.name), team, ...(archived ? { archived: true } : {}) });
+            folders.set(entry.name, { path: join(parent, entry.name), team, ...(canResolveArchive ? { archived: true } : {}) });
           }
           if (team?.kind === 'main' || kinds.get(entry.name) === 'main') continue;
         } catch { /* the draft is still readable without a registry record */ }

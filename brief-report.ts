@@ -115,17 +115,24 @@ export const reportCheck = (result: string | undefined, skillNames: string[] = [
   }
   const missing = () => reportHeadings.filter((_, i) => (filesRequired || i < 3) && !sections[i].length);
   const proseMissing = missing();
-  const structured = evidence.length ? { failed: 0, notRun: 0, unmet: 0 } : undefined;
+  // A repeated block can restate an earlier outcome without reporting another run.
+  // Deduplicate by command and outcome, without letting a later pass erase a failure.
+  const failed = new Set<string>(), notRun = new Set<string>(), unmet = new Set<string>();
   for (const block of evidence) {
     const commands = block.commandsRun ?? [];
     sections[0].push(...[block.diffSummary, ...(block.criteriaSatisfied ?? []).map(c => c.evidence)].filter(nonblank));
     sections[1].push(...(block.validationOutput ?? []).filter(nonblank), ...commands.map(c => `${c.command}: ${c.result} (${c.summary})`));
     if (block.residualRisks || block.reviewFindings) sections[2].push('Structured risks or review findings reported');
     if (block.changedFiles) sections[3].push('Structured changed files reported');
-    structured!.failed += commands.filter(c => c.result === 'failed').length;
-    structured!.notRun += commands.filter(c => c.result === 'not-run').length;
-    structured!.unmet += (block.criteriaSatisfied ?? []).filter(c => c.status === 'not-satisfied').length;
+    for (const command of commands) {
+      if (command.result === 'failed') failed.add(command.command.trim());
+      if (command.result === 'not-run') notRun.add(command.command.trim());
+    }
+    for (const criterion of block.criteriaSatisfied ?? []) if (criterion.status === 'not-satisfied') {
+      unmet.add(criterion.id ? `id:${criterion.id.trim()}` : `evidence:${criterion.evidence.trim()}`);
+    }
   }
+  const structured = evidence.length ? { failed: failed.size, notRun: notRun.size, unmet: unmet.size } : undefined;
   // Names match as whole words, so blender-export is not found in blender-export-pipeline.
   const reference = reportReference.test(text);
   const checks = sections[1].length ? sections[1].join('\n') : reference ? '' : text;

@@ -7,7 +7,9 @@ import { directCount, directWork, leadCheckMayRunLong } from './lead-bash.ts';
 import { countTool, recordAccess, recordBrief, skillAccess, skillScriptAccess, toolAccess } from './run-record.ts';
 import { listedSkills } from './skill-list.ts';
 import { memberRunSignals, retroReport, roleSkills, statsReport } from './stats-report.ts';
-import type { RunStat } from './stats.ts';
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { readJson, type Participant, type Team } from './registry.ts';
+import { runPath, statsDir, trackRun, type RunStat } from './stats.ts';
 import { blenderSkillsDir } from './skills.ts';
 import { classifyLeadBash, leadBashBreakdown } from './lead-bash.ts';
 import { join } from 'node:path';
@@ -483,4 +485,62 @@ test('skill accesses ignore placeholders, preserve archived collections, and mea
   recordAccess(member, access('/skills/new/SKILL.md'), 3, 12, false);
   assert.deepEqual(member.skills.read.map(s => [s.name, !!s.afterResume]), [['guide', false], ['guide', true], ['new', false], ['new', false]]);
   assert.equal(member.skills.docs?.[1].afterResume, true);
+});
+
+
+test('shell and Python skill readers preserve literal paths but ignore placeholders and mentions', () => {
+  const access = (command: string) => skillAccess('bash', { command }, []);
+  const path = '/home/test/.agents/skills/guide/SKILL.md';
+  for (const command of [`nl -ba ${path} | head -40`, `python3 -c "print(open('${path}').read())"`,
+    `python -c 'from pathlib import Path; print(Path("${path}").read_text())'`]) {
+    assert.deepEqual(access(command).skills, [{ name: 'guide', partial: true, dir: undefined }], command);
+  }
+  for (const name of ['*', '**', '<skill>', 'skill']) {
+    assert.deepEqual(access(`nl -ba '/tmp/skills/${name}/SKILL.md'`).skills, []);
+    assert.deepEqual(access(`python3 -c "open('/tmp/skills/${name}/SKILL.md').read()"`).skills, []);
+  }
+  assert.deepEqual(access(`python3 -c "print('${path}')"`).skills, []);
+  assert.deepEqual(access(`python3 -c "open('${path}', 'w')"`).skills, []);
+});
+
+test('repeated acceptance blocks count each adverse command outcome and criterion only once', () => {
+  const block = (value: object) => `\n\`\`\`acceptance-report\n${JSON.stringify(value)}\n\`\`\``;
+  const command = (command: string, result: string, summary = 'fixture') => ({ command, result, summary });
+  const criterion = (status: string, evidence: string) => ({ id: 'one', status, evidence });
+  const result = block({ commandsRun: [command('test a', 'failed'), command('test b', 'not-run')],
+    criteriaSatisfied: [criterion('not-satisfied', 'first')] }) + block({
+      commandsRun: [command('test a', 'failed', 'restated'), command(' test b ', 'not-run'), command('test c', 'failed')],
+      criteriaSatisfied: [criterion('not-satisfied', 'restated')],
+    }) + block({ commandsRun: [command('test a', 'passed'), command('test b', 'passed')], criteriaSatisfied: [criterion('satisfied', 'fixed')] });
+  assert.deepEqual(reportCheck(result).structured, { failed: 2, notRun: 1, unmet: 1 });
+});
+
+test('live lead telemetry saves a timed bash call before completion and then reclassifies it once', t => {
+  const events = new Map<string, (event: unknown, context?: unknown) => void>();
+  const pi = { on: (name: string, cb: (event: unknown, context?: unknown) => void) => events.set(name, cb) } as unknown as ExtensionAPI;
+  const team = { id: 'timed-check-stat', preset: 'mix', repo: '/tmp/repo', worktree: '/tmp/repo' } as Team;
+  const lead = { key: 'lead', role: 'orchestrator', state: 'working' } as Participant;
+  const sid = 'timed-session';
+  const file = runPath(statsDir, team.id, lead.key, sid);
+  t.after(() => rmSync(file, { force: true }));
+  trackRun(pi, team, () => lead);
+  const ctx = { cwd: team.worktree, sessionManager: { getSessionId: () => sid, getEntries: () => [] } };
+  const fire = (name: string, event: object = {}) => events.get(name)!(event, ctx);
+  const stat = () => readJson<RunStat>(file)!;
+  const call = { toolCallId: 'first', toolName: 'bash', args: { command: 'node --test one.test.ts' } };
+  fire('session_start');
+  fire('tool_execution_start', call);
+  assert.deepEqual(stat().tools, { bash: 1 });
+  assert.deepEqual(stat().leadBash, { test: 1 });
+  fire('agent_settled');
+  assert.deepEqual(stat().tools, { bash: 1 });
+  fire('tool_execution_end', { ...call, durationMs: 1000 });
+  assert.deepEqual(stat().tools, { bash: 1 });
+  assert.deepEqual(stat().leadBash, { acceptance: 1 });
+  assert.equal(stat().leadChecks?.shortTest, 1);
+  assert.equal(stat().leadWorkSamples, undefined);
+  fire('tool_execution_start', { ...call, toolCallId: 'unfinished' });
+  fire('session_shutdown');
+  assert.deepEqual(stat().tools, { bash: 2 });
+  assert.deepEqual(stat().leadBash, { acceptance: 1, test: 1 });
 });

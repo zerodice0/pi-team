@@ -84,7 +84,13 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     if (run.resumed && !run.task) run.task = p.task;
     try {
       const path = file()!;
-      if (run.role === 'orchestrator') { writeJson(path, run); return; }
+      if (run.role === 'orchestrator') {
+        // Persist unfinished calls without assuming they are short or charging them twice on completion.
+        const snapshot = timedChecks.size ? structuredClone(run) : run;
+        for (const [callId, { args, turn }] of timedChecks) countTool(snapshot, 'bash', args, Infinity, { turn, callId });
+        writeJson(path, snapshot);
+        return;
+      }
       if (ended(p.state)) {
         const result = p.error ? undefined : p.result;
         run.report = reportCheck(result, run.skills.listed, filesRequired(p.role));
@@ -124,6 +130,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     } catch { lastFailedNoticeAt = now; } // A notice must never block an active member.
   };
   pi.on('session_start', (event, ctx) => {
+    timedChecks.clear();
     const p = row();
     if (!p) return;
     const sessionId = ctx.sessionManager.getSessionId();
@@ -209,8 +216,10 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   pi.on('tool_execution_start', (e, ctx) => {
     if (stat) {
       const turn = stat.turns + 1;
-      if (stat.role === 'orchestrator' && leadTrackDuration(e.toolName, e.args)) timedChecks.set(e.toolCallId, { args: e.args, turn });
-      else countTool(stat, e.toolName, e.args, undefined, { turn, callId: e.toolCallId });
+      if (stat.role === 'orchestrator' && leadTrackDuration(e.toolName, e.args)) {
+        timedChecks.set(e.toolCallId, { args: e.args, turn });
+        save();
+      } else countTool(stat, e.toolName, e.args, undefined, { turn, callId: e.toolCallId });
     }
     if (stat && e.toolName === 'skill_skip') stat.skills.skip = String((e.args as { reason?: unknown } | undefined)?.reason ?? '').slice(0, 300);
     if (!stat) return;
@@ -220,8 +229,11 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   });
   pi.on('tool_execution_end', e => {
     const check = timedChecks.get(e.toolCallId);
-    if (stat && check) countTool(stat, e.toolName, check.args, e.durationMs ?? Infinity, { turn: check.turn, callId: e.toolCallId });
     timedChecks.delete(e.toolCallId);
+    if (stat && check) {
+      countTool(stat, e.toolName, check.args, e.durationMs ?? Infinity, { turn: check.turn, callId: e.toolCallId });
+      save();
+    }
     const entry = pending.get(e.toolCallId);
     pending.delete(e.toolCallId);
     if (!stat || !entry) return;

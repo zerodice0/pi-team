@@ -126,7 +126,7 @@ export function skillScriptAccess(tool: string, args: unknown, listed: ListedSki
 
 // Keep only literal paths, including paths under an archived skill collection. Never expand a glob.
 const literalSkillPath = (path: string) => !/[*?<>[\]{}$`\\]/.test(path) && !path.split('/').includes('..');
-const readers = new Set(['cat', 'sed', 'grep', 'rg', 'head', 'tail', 'wc', 'ls', 'less', 'more', 'bat', 'awk', 'stat']);
+const readers = new Set(['cat', 'sed', 'grep', 'rg', 'head', 'tail', 'wc', 'ls', 'less', 'more', 'bat', 'awk', 'stat', 'nl']);
 export const skillAccess = (tool: string, args: unknown, listed: ListedSkill[]) => {
   const a = args as { path?: unknown; command?: unknown; offset?: unknown; limit?: unknown } | undefined;
   const skills = new Map<string, { partial: boolean; dir?: string }>();
@@ -170,6 +170,22 @@ export const skillAccess = (tool: string, args: unknown, listed: ListedSkill[]) 
         if (m) vars.set(m[1], expand(m[2].replace(/^(['"])(.*)\1$/, '$2')));
       }
       const program = basename(words[start]?.value ?? '');
+      if (/^python(?:[\d.]+)?$/.test(program)) {
+        const argv = words.slice(start + 1);
+        const code = argv.find((_, i) => argv[i - 1]?.value === '-c');
+        if (code) {
+          const text = code.raw.startsWith("'") ? code.value : expand(code.value);
+          // Recognize literal Python file reads, not arbitrary strings that mention a skill path.
+          const readOnly = String.raw`(?=\)|,\s*(?:mode\s*=\s*)?['"]r[bt]?['"]\s*[,)]|,\s*(?:encoding|errors|newline)\s*=)`;
+          const open = String.raw`\b(?:io\.)?open\(\s*(?<openQuote>['"])(?<opened>[^'"\r\n]+)\k<openQuote>\s*${readOnly}`;
+          const path = String.raw`\bPath\(\s*(?<pathQuote>['"])(?<read>[^'"\r\n]+)\k<pathQuote>\s*\)\.read_(?:text|bytes)\s*\(`;
+          const skip = String.raw`#[^\r\n]*|(?<quote>['"])(?:\\[\s\S]|(?!\k<quote>)[^\\\r\n])*\k<quote>`;
+          for (const match of text.matchAll(new RegExp(`${open}|${path}|${skip}`, 'g'))) {
+            const path = match.groups?.opened ?? match.groups?.read;
+            if (path) add(path, true);
+          }
+        }
+      }
       if (!readers.has(program)) continue;
       for (const word of words.slice(start + 1)) {
         if (/^[<>]/.test(word.raw)) break;
