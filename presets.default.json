@@ -49,6 +49,7 @@
           ],
           "description": "Read-only implementation planning from code, docs and git history; writes a plan with risks and verification steps.",
           "models": [
+            "fable:high",
             "@deep"
           ],
           "tools": ["read", "grep", "find", "ls", "bash"],
@@ -561,6 +562,13 @@
         "image": [
           "sol:medium"
         ]
+      },
+      "roles": {
+        "planner": {
+          "models": [
+            "@deep"
+          ]
+        }
       }
     },
     "codex-advanced": {

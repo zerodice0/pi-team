@@ -178,18 +178,20 @@ test('member report instructions follow their actual tool capabilities', () => {
   assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'bash'] }), true);
 });
 
-test('all default presets keep planner on the pi deep slot with reviewer tools', t => {
+test('default presets put planner on Fable before the deep slot, except Codex-only presets', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'pi-team-planner-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const { presets } = presetCatalog(cwd);
   const base = defaults.presets.base.roles.planner;
-  assert.deepEqual(base.models, ['@deep']);
+  assert.deepEqual(base.models, ['fable:high', '@deep']);
+  const fable = `${defaults.models.fable}:high`;
   for (const name of Object.keys(defaults.presets).filter(name => name !== 'base')) {
     assert.ok(presets[name]?.planner, name);
     const { planner, reviewer } = presets[name];
     assert.equal(planner.readOnly, true, name);
     assert.equal(planner.runtime, undefined, name);
-    assert.deepEqual(planner.models, reviewer.models, name);
+    const expected = name.startsWith('codex') ? reviewer.models : [fable, ...reviewer.models.filter(model => model !== fable)];
+    assert.deepEqual(planner.models, expected, name);
     for (const mode of ['team', 'main'] as const) {
       const agent = roleAgent(name, 'planner', planner, mode);
       const review = roleAgent(name, 'reviewer', reviewer, mode);
