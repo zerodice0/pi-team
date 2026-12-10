@@ -125,6 +125,8 @@ export PI_CACHE_RETENTION=long
 
 두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. agy 역할에는 예비 모델 후보가 없으며, 브리지를 사용할 수 없으면 해당 역할의 실행 요청을 시작 전에 거절합니다. Carbon 모델 ID `gemini-4-carbon`은 Pro 계정이 없어 실제 CLI에서 확인하지 못했습니다.
 
+호스트 파일에서 이 두 preset을 고칠 때는 주의할 점이 있습니다. 같은 이름의 preset은 역할 단위로 기본값과 얕게 합쳐지므로, agy 역할에 `models`만 적으면 기본값의 `runtime: "acp:agy"`가 남아 검증에 실패하고 preset이 목록에서 빠집니다. 그 역할을 pi 모델로 돌리려면 preset에 `replace: true`를 적고 preset 전체를 다시 씁니다. 또 호스트 파일에서 `mix`의 `task`나 개발 역할 네 개에 `mcp`를 더하면, 그 역할을 agy로 바꾸는 Gemini preset이 `mcp`까지 상속받아 검증에 실패합니다(agy 역할은 `mcp`를 가질 수 없습니다).
+
 호스트 파일과 저장소 파일은 `"version": 2`를 적고, 바꿀 부분만 씁니다. `models`는 별칭 단위로, 같은 이름의 preset은 슬롯과 역할 단위로 아래 층에 합쳐집니다.
 
 ```json
