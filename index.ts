@@ -144,6 +144,8 @@ function presetNotes(ctx: ExtensionContext, targets: TeamTargets, cwd: string, i
     ] : [])].map(note => `\n${note}`).join('');
   } catch { return ''; }
 }
+// New device presets can be saved after the session registers its commands and tools.
+const liveTargets = (cwd: string) => readTargets(cwd, readPresets(cwd));
 function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: TeamTargets, cwd: string,
   enableMail: () => void, sender: () => Address | undefined) {
   const hints = aliasHints(targets);
@@ -165,15 +167,21 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
       if (!installed) {
         pi.registerTool({ name: 'team_start', label: 'Start team', description: 'Create a new Pi team from a preset or alias and give the user its interactive lead. Only when explicitly requested.',
           parameters: Type.Object({ preset: Type.Optional(Type.String({ description: `Preset or alias. Omit it unless the user named one; the team then uses this host's default preset${hostPreset() ? ` (now ${hostPreset()})` : ''}.` })), title, name, base: Type.Optional(Type.String()), fromDirty: Type.Optional(Type.Boolean()), goal: Type.String(), icon: Type.Optional(Type.String({ description: 'One emoji that identifies the team, if the user asked for one.' })) }),
-          async execute(_id, p, _signal, _update, ctx) { const result = startNamed(ctx.cwd, targets, { ...p, preset: p.preset ?? '' }); refresh(); return text(result + presetNotes(ctx, targets, cwd, p.preset)); } });
+          async execute(_id, p, _signal, _update, ctx) {
+            const current = liveTargets(cwd);
+            const result = startNamed(ctx.cwd, current, { ...p, preset: p.preset ?? '' });
+            refresh();
+            return text(result + presetNotes(ctx, current, cwd, p.preset));
+          } });
         pi.registerTool({ name: 'team_status', label: 'Team status', description: 'Read active team registry or the selected team summary.', parameters: Type.Object({ team: Type.Optional(Type.String()) }),
           async execute(_id, p, _signal, _update, ctx) { return text(JSON.stringify(teamStatus(ctx, p.team))); } });
         pi.registerTool({ name: 'team_delegate', label: 'Delegate to a team', description: 'Use this for every request to assign work to a named team, including follow-up assignments. Pass the alias key or natural-language name even if you know an existing team ID. This tool selects the current team or starts one. A bare preset starts a new team. Ask the user before using fromDirty. Relay any lead launch command to the user.',
           parameters: Type.Object({ team: Type.String(), task: Type.String(), title, name, fromDirty: Type.Optional(Type.Boolean({ default: false })) }),
           async execute(_id, p, _signal, _update, ctx) {
-            const result = delegate(ctx.cwd, targets, p.team, p.task, p.fromDirty, { title: p.title, name: p.name }, sender());
+            const current = liveTargets(cwd);
+            const result = delegate(ctx.cwd, current, p.team, p.task, p.fromDirty, { title: p.title, name: p.name }, sender());
             refresh();
-            return text(result + presetNotes(ctx, targets, cwd, p.team));
+            return text(result + presetNotes(ctx, current, cwd, p.team));
           } });
         // Closing removes a worktree and maybe a branch, so the user confirms every call in a dialog.
         pi.registerTool({ name: 'team_close', label: 'Close team',
@@ -305,7 +313,13 @@ export function standaloneRetro(argv: string[]) {
   return oneShotPrint(argv) && /^\/team\s+retro(?:\s|$)/.test(argv.at(-1) ?? '');
 }
 export function standalonePresetShow(argv: string[]) {
-  return oneShotPrint(argv) && /^\/team\s+preset\s+show(?:\s+\S+)?$/.test(argv.at(-1) ?? '');
+  return oneShotPrint(argv) && /^\/team\s+preset\s+show(?:\s|$)/.test(argv.at(-1) ?? '');
+}
+function presetShowArgs(input: string) {
+  const [verb, ...args] = input.trim().split(/\s+/);
+  const names = args.filter(arg => arg !== '--text');
+  if (verb !== 'show' || names.length > 1 || names.some(arg => arg.startsWith('--'))) throw new Error('Usage: /team preset show [preset] [--text]');
+  return { preset: names[0], text: args.includes('--text') };
 }
 const configRoot = (cwd: string) => { try { return git(cwd, ['rev-parse', '--show-toplevel']); } catch { return cwd; } };
 async function printCommandOutput(ctx: Pick<ExtensionContext, 'hasUI' | 'ui'>, text: string) {
@@ -352,10 +366,9 @@ export default async function piTeam(pi: ExtensionAPI) {
   const mode = process.env.PI_TEAM_ROLE;
   if (!mode && standalonePresetShow(argv)) {
     pi.registerCommand('team', { description: 'Inspect team presets', handler(input, ctx) {
-      const match = /^preset\s+show(?:\s+(\S+))?$/.exec(input.trim());
-      if (!match) throw new Error('Usage: /team preset show [preset]');
+      const { preset } = presetShowArgs(input.trim().replace(/^preset\s+/, ''));
       const catalog = presetCatalog(configRoot(ctx.cwd));
-      return printCommandOutput(ctx, presetView(catalog.presets, ctx, match[1], catalog));
+      return printCommandOutput(ctx, presetView(catalog.presets, ctx, preset, catalog));
     } });
     return;
   }
@@ -559,6 +572,13 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
   const { team, configCwd, presets, targets, main, sender, refresh, panel } = w;
   const { state, level: leadLevelRef } = lead ?? {};
   const decisionCommand = lead?.decision ?? main?.decisionCommand;
+  const routeTargets = (ctx: ExtensionContext, want?: string) => (): RouteTarget[] => {
+    if (team) return [teamTarget(team.id, true)];
+    const own = main?.target(configCwd);
+    const ids = teams().filter(t => t.kind !== 'main').map(t => t.id).sort((a, b) => Number(b === want) - Number(a === want));
+    const current = own && { ...own, current: main!.current(ctx) };
+    return [...(current && !want ? [current] : []), ...ids.map(id => teamTarget(id)), ...(current && want ? [current] : [])];
+  };
   const show = (ctx: ExtensionContext, output: string) => { if (ctx.hasUI) ctx.ui.notify(output, 'info'); else process.stdout.write(`${output}\n`); };
   pi.registerCommand('team', { description: 'Start, inspect, message or close a Pi team',
     getArgumentCompletions: prefix => teamCompletions(prefix, !!team, configCwd),
@@ -587,9 +607,11 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
         if (!decisionCommand) return show(ctx, 'Decision page commands require a main session or team lead.');
         return decisionCommand(args, ctx);
       }
-      if (verb === 'preset' && /^show(?:\s+\S+)?$/.test(args)) {
+      if (verb === 'preset' && /^show(?:\s|$)/.test(args)) {
+        const { preset, text } = presetShowArgs(args);
+        if (ctx.hasUI && !text) return await routesView(pi, ctx, routeTargets(ctx), { cwd: configCwd, tab: 'device', preset, leadLevel: leadLevelRef });
         const catalog = team ? { presets, descriptions: {}, problems: {} } : presetCatalog(configCwd);
-        return show(ctx, presetView(catalog.presets, ctx, args.split(/\s+/)[1], catalog));
+        return printCommandOutput(ctx, presetView(catalog.presets, ctx, preset, catalog));
       }
       if (main && verb === 'main') { const output = await main.command(args, ctx); refresh(); return show(ctx, output); }
       if (verb === 'effort' || verb === 'model' || verb === 'routes' || (verb === 'preset' && /^(?:use|reset)\b/.test(args))) {
@@ -603,13 +625,7 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
         // Interactive /team routes opens the overlay; --text (or print mode) prints the table.
         if (verb === 'routes' && ctx.hasUI && !/(?:^|\s)--text(?:\s|$)/.test(args)) {
           const want = /--team\s+(\S+)/.exec(args)?.[1];
-          const list = (): RouteTarget[] => {
-            if (team) return [teamTarget(team.id, true)];
-            const own = main?.target(configCwd);
-            const ids = teams().filter(t => t.kind !== 'main').map(t => t.id).sort((a, b) => Number(b === want) - Number(a === want));
-            return [...(own && !want ? [{ ...own, current: main!.current(ctx) }] : []), ...ids.map(id => teamTarget(id)), ...(own && want ? [{ ...own, current: main!.current(ctx) }] : [])];
-          };
-          await routesView(pi, ctx, list, leadLevelRef);
+          await routesView(pi, ctx, routeTargets(ctx, want), { cwd: configCwd, leadLevel: leadLevelRef });
           return;
         }
         return show(ctx, await routeCommand(pi, ctx, verb, args.replace(/(?:^|\s)--text(?=\s|$)/, ' '), target, leadLevelRef));
@@ -634,11 +650,13 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
       }
       if (targets && verb === 'start') {
         const parsed = parseStart(args);
-        const output = startNamed(ctx.cwd, targets, parsed); refresh(); return show(ctx, output + presetNotes(ctx, targets, configCwd, parsed.preset));
+        const current = liveTargets(configCwd);
+        const output = startNamed(ctx.cwd, current, parsed); refresh(); return show(ctx, output + presetNotes(ctx, current, configCwd, parsed.preset));
       }
       if (targets && verb === 'delegate') {
         const { target, goal } = splitGoal(args, 'Usage: /team delegate <alias or preset> -- <task>');
-        const output = delegate(ctx.cwd, targets, target, goal, false, undefined, sender()); refresh(); return show(ctx, output + presetNotes(ctx, targets, configCwd, target));
+        const current = liveTargets(configCwd);
+        const output = delegate(ctx.cwd, current, target, goal, false, undefined, sender()); refresh(); return show(ctx, output + presetNotes(ctx, current, configCwd, target));
       }
       if (targets && verb === 'alias' && args === 'show') return show(ctx, showAliases(targets));
       if (team && verb === 'close') {
@@ -683,7 +701,7 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${opsUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${opsUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] [--text] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }
