@@ -11,6 +11,7 @@ import { reviewToolNames } from './repo-tools/names.ts';
 import { ambientScope, effectiveModels, readOverrides } from './override-store.ts';
 import { blenderSkillsDir, coreSkills, listedRoleSkills, roleSkillCatalog, roleSkillsDir, type RepoSkills, type SkillAssignments } from './skills.ts';
 import { gatedTool, skillSkipTool } from './skill-gate.ts';
+import { agyTag } from './runtime/index.ts';
 import { exists, locked, log, namePattern, names, readJson, readText, remove, root, teamDir, writeJson } from './registry.ts';
 
 // Core skills are inlined; skills are always listed; optionalSkills are listed only when model-invocable.
@@ -19,6 +20,13 @@ export interface Role {
   mcp?: string[]; tools?: string[]; extensions?: string[]; readOnly?: boolean; max?: number; prompt?: string;
   runtime?: 'acp:agy'; agyModel?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh';
 }
+/** The inherited agy role is optional; other ACP roles fill jobs the preset requires. */
+export const agyNeeded = (roles: Record<string, Pick<Role, 'runtime'>>) =>
+  Object.keys(roles).filter(name => name !== 'agy' && roles[name].runtime === 'acp:agy');
+export const agyRefusal = (preset: string, needed: string[], reason: string) =>
+  `Preset ${preset} runs ${needed.join(', ')} through Antigravity CLI (agy): ${reason}. Choose another preset, or change those roles in /team preset show.`;
+export const agyDefaultWarning = (preset: string, needed: string[], reason: string) =>
+  `Default saved, but it cannot be used here right now. ${agyRefusal(preset, needed, reason)}`;
 export const agyRoute = (item: Role) => `acp:agy${item.agyModel ? `/${item.agyModel}` : ''}${item.effort ? `:${item.effort}` : ''}`;
 export const agyRouteError = (role: string) => `${role} uses acp:agy; its model and effort come from the preset, not pi routing.`;
 // MCP servers a role can ask for by name. Each one is an extension that only that role's members load,
@@ -557,17 +565,19 @@ export function registerModels(pi: ExtensionAPI, presets: Presets, onRoute?: (mo
     } });
   }
 }
-export function presetView(presets: Presets, ctx: ExtensionContext, select?: string, info: Partial<Pick<Catalog, 'descriptions' | 'problems' | 'warnings'>> = {}) {
+export function presetView(presets: Presets, ctx: ExtensionContext, select?: string, info: Partial<Pick<Catalog, 'descriptions' | 'problems' | 'warnings'>> & { agy?: () => string | undefined } = {}) {
   if (select && !presets[select]) throw new Error(info.problems?.[select] ? `Preset ${select} is invalid: ${info.problems[select]}` : `Unknown preset: ${select}`);
   const cd = cooldowns();
   const problems = Object.entries(info.problems ?? {}).filter(([p]) => !select || select === p).map(([p, why]) => `${p}: INVALID - ${why}`);
-  return [...problems, ...Object.entries(presets).filter(([p]) => !select || select === p).flatMap(([p, roles]) => [`${p}${info.descriptions?.[p] ? ` - ${info.descriptions[p]}` : ''}`,
-    ...(info.warnings?.[p] ?? []).map(warning => `  ${warning}`), ...Object.entries(roles).map(([role, item]) => `  ${role}: ${item.runtime === 'acp:agy' ? agyRoute(item) : item.models.map(s => {
+  const shown = Object.entries(presets).filter(([p]) => !select || select === p);
+  const reason = shown.some(([, roles]) => Object.values(roles).some(role => role.runtime === 'acp:agy')) ? info.agy?.() : undefined;
+  return [...problems, ...shown.flatMap(([p, roles]) => [`${p}${info.descriptions?.[p] ? ` - ${info.descriptions[p]}` : ''}`,
+    ...(info.warnings?.[p] ?? []).map(warning => `  ${warning}`), ...Object.entries(roles).map(([role, item]) => `  ${role}: ${item.runtime === 'acp:agy' ? `${agyRoute(item)}${reason ? ` (${agyTag(reason)})` : ''}` : item.models.map(s => {
       const c = candidate(s);
       const model = ctx.modelRegistry.find(c.provider, c.id);
       const cooldown = cd[c.key];
       return `${s} [${!model ? 'unavailable' : ctx.modelRegistry.hasConfiguredAuth(model) ? 'auth' : 'no auth'}; ${cooldown && cooldown.until > Date.now() ? `cooldown ${cooldown.reason} until ${new Date(cooldown.until).toISOString()}` : 'ready'}]`;
-    }).join(' → ')}${role === 'image' && imageDisabled() ? ` (disabled: ${imageDisabled()})` : ''}`)])].join('\n');
+    }).join(' → ')}${role === 'image' && imageDisabled() ? ` (disabled: ${imageDisabled()})` : ''}`)]), ...(reason ? [`Antigravity CLI: ${reason}`] : [])].join('\n');
 }
 // Roles whose first choice cannot run on this host, e.g. Codex candidates where only Claude is signed in.
 export function authGaps(roles: Record<string, Role>, registry: ExtensionContext['modelRegistry']) {

@@ -55,7 +55,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | `/team resume <team>` · `/team close <team>` | 꺼진 팀장을 다시 띄우거나 팀을 닫습니다. |
 | `/team close --gone` | 현재 저장소에서 worktree가 사라진 팀을 한 번의 확인으로 닫습니다. |
 | `/team decision <show\|cancel\|republish\|setup>` | 결정 페이지를 확인·취소·재게시하거나 접근 방식을 설정합니다. |
-| `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, 회고 호스트, 장기 실행 알림, 결정 페이지 접근)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. 임베딩 검색은 [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)의 `/embedding setup`에서 설정합니다. |
+| `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, Antigravity(agy) 역할, 회고 호스트, 장기 실행 알림, 결정 페이지 접근)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. 임베딩 검색은 [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)의 `/embedding setup`에서 설정합니다. |
 | `/handoff [목표]` | TUI에서 인계 초안을 작성하고 편집한 뒤 새 세션을 엽니다. |
 | `/auto-handoff on\|off\|<퍼센트>\|status` | 자동 인계와 1시간 캐시 워밍을 켜거나 끄고, 임계값이나 상태를 확인합니다. [동작과 제한](docs/configuration.md#세션-인계와-유휴-캐시-워밍) |
 
@@ -65,7 +65,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 기본 preset은 `mix`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
 
-`mix-gemini`는 `mix`의 `task`만 Gemini 4 Neon으로 바꿉니다. `gemini`는 여기에 Sol을 팀장 첫 후보로 두고, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. 두 preset은 Antigravity CLI와 Google AI Pro가 필요합니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
+`mix-gemini`는 `mix`의 `task`만 Gemini 4 Neon으로 바꿉니다. `gemini`는 여기에 Sol을 팀장 첫 후보로 두고, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. 두 preset에는 Antigravity CLI와 Google AI Pro가 필요합니다. 이 호스트에서 agy를 껐거나 브리지를 사용할 수 없으면 두 preset으로 시작할 수 없습니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
 
 | 분야 | 역할 |
 |---|---|
@@ -82,7 +82,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 | 파일 | 주요 키 |
 |---|---|
-| `~/.pi/agent/teams/main.json` | `preset`(메인 모드와 팀 시작의 기본값), `cacheRetention`·`memberCacheRetention`, `checkpoint`(장기 실행 알림), `decisionPages`(결정 페이지 접근), `retroHosts`(회고를 모을 SSH 호스트). `/team setup`으로 바꿀 수 있습니다. |
+| `~/.pi/agent/teams/main.json` | `preset`(메인 모드와 팀 시작의 기본값), `cacheRetention`·`memberCacheRetention`, `agy`(Antigravity 역할 켜기·끄기), `checkpoint`(장기 실행 알림), `decisionPages`(결정 페이지 접근), `retroHosts`(회고를 모을 SSH 호스트). `/team setup`으로 바꿀 수 있습니다. |
 | `~/.pi/agent/embedding.json` | [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)가 관리하는 선택 설정입니다. 확장을 설치하고 `/embedding setup`에서 서버 주소와 사용 여부를 정하면 `team_skills`가 의미 유사도로 순위를 매깁니다. 확장이 없거나 서버를 쓸 수 없으면 단어 검색으로 돌아갑니다. |
 | `~/.pi/agent/teams/presets.json`, `<repo>/.pi/teams/presets.json` | 기본 [`presets.default.json`](presets.default.json) 위에 겹치는 `"version": 2` 설정입니다. `models`(모델 별칭), `presets.<이름>`의 `extends`·`slots`·`roles` |
 | `~/.pi/agent/teams/aliases.json`, `<repo>/.pi/teams/aliases.json` | 팀 별칭 |

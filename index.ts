@@ -21,7 +21,7 @@ import { decideTool, decisionActions, decisionUsage, registerDecisionSession } f
 import { oneLine } from './frame.ts';
 import { maskSecrets } from './step.ts';
 import { participant, type ParticipantRuntime } from './participant.ts';
-import { authGaps, candidates, removeGeneratedAgents, presetCatalog, presetView, readPresets, registerModels, repositorySkillAssignments, type Role } from './presets.ts';
+import { agyNeeded, authGaps, candidates, removeGeneratedAgents, presetCatalog, presetView, readPresets, registerModels, repositorySkillAssignments, type Role } from './presets.ts';
 import { fallbackOffer, mainMode } from './main.ts';
 import { effectiveModels, readOverrides } from './overrides.ts';
 import { registerLeadRoute } from './lead-route.ts';
@@ -37,7 +37,7 @@ import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { listedRoleSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { isMemberProcess, loadNativeRuntime, MEMBER_CACHE_ENV, MEMBER_TOOLS } from './runtime/index.ts';
+import { agySupport, type AgySupport, isMemberProcess, loadNativeRuntime, MEMBER_CACHE_ENV, MEMBER_TOOLS } from './runtime/index.ts';
 import { retroOptions, retroUsage, weeklyRetro } from './weekly-retro.ts';
 import { opsUsage, registerTeamOps, runOps } from './repo-tools/ops.ts';
 import { retroExport } from './retro-export.ts';
@@ -150,7 +150,7 @@ function presetNotes(ctx: ExtensionContext, targets: TeamTargets, cwd: string, i
 // New device presets can be saved after the session registers its commands and tools.
 const liveTargets = (cwd: string) => readTargets(cwd, readPresets(cwd));
 function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: TeamTargets, cwd: string,
-  enableMail: () => void, enableClose: () => void, sender: () => Address | undefined) {
+  enableMail: () => void, enableClose: () => void, sender: () => Address | undefined, agy: AgySupport) {
   const hints = aliasHints(targets);
   const activation = hints
     ? `Only call when the user expressly asks you to create or manage a Pi team or to delegate work to a named team, or when a team's lead asks you to close its own team. Configured team aliases: ${hints}. Use team_delegate for named-team delegation even if the team already exists.`
@@ -170,7 +170,7 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           parameters: Type.Object({ preset: Type.Optional(Type.String({ description: `Preset or alias. Omit it unless the user named one; the team then uses this host's default preset${hostPreset() ? ` (now ${hostPreset()})` : ''}.` })), title, name, base: Type.Optional(Type.String()), fromDirty: Type.Optional(Type.Boolean()), goal: Type.String({ description: mergeGoal }), icon: Type.Optional(Type.String({ description: 'One emoji that identifies the team, if the user asked for one.' })) }),
           async execute(_id, p, _signal, _update, ctx) {
             const current = liveTargets(cwd);
-            const result = startNamed(ctx.cwd, current, { ...p, preset: p.preset ?? '' });
+            const result = startNamed(ctx.cwd, current, { ...p, preset: p.preset ?? '', agy: agy.reason });
             refresh();
             return text(result + presetNotes(ctx, current, cwd, p.preset));
           } });
@@ -180,7 +180,7 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
           parameters: Type.Object({ team: Type.String(), task: Type.String({ description: mergeGoal }), title, name, fromDirty: Type.Optional(Type.Boolean({ default: false })) }),
           async execute(_id, p, _signal, _update, ctx) {
             const current = liveTargets(cwd);
-            const result = delegate(ctx.cwd, current, p.team, p.task, p.fromDirty, { title: p.title, name: p.name }, sender());
+            const result = delegate(ctx.cwd, current, p.team, p.task, p.fromDirty, { title: p.title, name: p.name }, sender(), agy.reason);
             refresh();
             return text(result + presetNotes(ctx, current, cwd, p.team));
           } });
@@ -351,7 +351,7 @@ async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI'
   return output([`Retro JSON: ${path}`, ...failed.map(item => `${item.destination}: ${item.error}`)].join('\n'));
 }
 // What the registration steps below share. `main`, `mainMail` and `targets` exist only in a plain session.
-interface Wiring { team?: Team; configCwd: string; presets: ReturnType<typeof readPresets>; targets?: TeamTargets; main?: ReturnType<typeof mainMode>; mainMail?: ReturnType<typeof mainMailTools>; mainClose?: ReturnType<typeof mainCloseTool>;
+interface Wiring { agy: AgySupport; team?: Team; configCwd: string; presets: ReturnType<typeof readPresets>; targets?: TeamTargets; main?: ReturnType<typeof mainMode>; mainMail?: ReturnType<typeof mainMailTools>; mainClose?: ReturnType<typeof mainCloseTool>;
   sender: () => Address | undefined; refresh: () => void; panel: ReturnType<typeof teamPanel> }
 export default async function piTeam(pi: ExtensionAPI) {
   if (isMemberProcess()) return; // The required child extension owns member mode.
@@ -366,12 +366,13 @@ export default async function piTeam(pi: ExtensionAPI) {
     } });
     return;
   }
+  const agy = agySupport(pi);
   const mode = process.env.PI_TEAM_ROLE;
   if (!mode && standalonePresetShow(argv)) {
     pi.registerCommand('team', { description: 'Inspect team presets', handler(input, ctx) {
       const { preset } = presetShowArgs(input.trim().replace(/^preset\s+/, ''));
       const catalog = presetCatalog(configRoot(ctx.cwd));
-      return printCommandOutput(ctx, presetView(catalog.presets, ctx, preset, catalog));
+      return printCommandOutput(ctx, presetView(catalog.presets, ctx, preset, { ...catalog, agy: agy.reason }));
     } });
     return;
   }
@@ -394,7 +395,7 @@ export default async function piTeam(pi: ExtensionAPI) {
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
   const mainClose = targets ? mainCloseTool(pi, refresh) : undefined;
   const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, on => { mainMail.mode(on); mainClose?.mode(on); }, refresh);
-  const wiring: Wiring = { team, configCwd, presets, targets, main, mainMail, mainClose, sender, refresh, panel };
+  const wiring: Wiring = { agy, team, configCwd, presets, targets, main, mainMail, mainClose, sender, refresh, panel };
   // Only one of these applies. Their session_start handlers run in registration order, after the widget's and main mode's above and before anything registered below.
   if (team) lead = await wireLead(pi, team, wiring); else wireMain(pi, wiring);
   registerAutoHandoff(pi, async () => {});
@@ -414,7 +415,7 @@ function wireMain(pi: ExtensionAPI, w: Wiring) {
   if (main) pi.on('session_start', () => refresh());
   if (targets && mainMail && mainClose) {
     registerModels(pi, presets, undefined, { skipOrchestrator: true });
-    registerMainLoader(pi, refresh, targets, configCwd, mainMail.load, mainClose.load, sender);
+    registerMainLoader(pi, refresh, targets, configCwd, mainMail.load, mainClose.load, sender, w.agy);
     try { removeGeneratedAgents(); } catch { /* leftover files only */ }
   }
   applyMainCache();
@@ -543,7 +544,7 @@ async function wireLead(pi: ExtensionAPI, team: Team, w: Wiring) {
   watchDirectWork(pi);
   const handoffMail = registerMailbox(pi, lead.owner, lead.update);
   snapshots(pi, team);
-  const runs = await (await import('./native-lead.ts')).attachNativeLead(pi, team, presets, lead);
+  const runs = await (await import('./native-lead.ts')).attachNativeLead(pi, team, presets, lead, w.agy);
   herdrStatus(pi, team);
   const decisionHerdr = mainHerdrState(pi);
   const leadDecision = registerDecisionSession(pi, {
@@ -578,7 +579,7 @@ async function wireLead(pi: ExtensionAPI, team: Team, w: Wiring) {
 }
 // The /team command; `lead` is what wireLead returned, in a lead.
 function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnType<typeof wireLead>>) {
-  const { team, configCwd, presets, targets, main, sender, refresh, panel } = w;
+  const { agy, team, configCwd, presets, targets, main, sender, refresh, panel } = w;
   const { state, level: leadLevelRef } = lead ?? {};
   const decisionCommand = lead?.decision ?? main?.decisionCommand;
   const routeTargets = (ctx: ExtensionContext, want?: string) => (): RouteTarget[] => {
@@ -609,7 +610,9 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
       if (verb === 'retro') return await runRetroCommand(args, ctx);
       if (verb === 'ops') return await printCommandOutput(ctx, await runOps(args, ctx.cwd));
       if (verb === 'setup') {
-        const output = await setupVerb(ctx, { lead: !!team, presetNames: () => Object.keys(presetCatalog(configCwd).presets), decisionSetup: main?.decisionSetup });
+        const catalog = () => presetCatalog(configCwd).presets;
+        const output = await setupVerb(ctx, { lead: !!team, presetNames: () => Object.keys(catalog()), decisionSetup: main?.decisionSetup,
+          agyReason: agy.reason, agyNeeded: preset => agyNeeded(catalog()[preset] ?? {}) });
         if (output) await printCommandOutput(ctx, output);
         return;
       }
@@ -619,9 +622,9 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
       }
       if (verb === 'preset' && /^show(?:\s|$)/.test(args)) {
         const { preset, text } = presetShowArgs(args);
-        if (ctx.hasUI && !text) return await routesView(pi, ctx, routeTargets(ctx), { cwd: configCwd, tab: 'device', preset, leadLevel: leadLevelRef });
+        if (ctx.hasUI && !text) return await routesView(pi, ctx, routeTargets(ctx), { cwd: configCwd, tab: 'device', preset, leadLevel: leadLevelRef, agy });
         const catalog = team ? { presets, descriptions: {}, problems: {} } : presetCatalog(configCwd);
-        return printCommandOutput(ctx, presetView(catalog.presets, ctx, preset, catalog));
+        return printCommandOutput(ctx, presetView(catalog.presets, ctx, preset, { ...catalog, agy: agy.reason }));
       }
       if (main && verb === 'main') { const output = await main.command(args, ctx); refresh(); return show(ctx, output); }
       if (verb === 'effort' || verb === 'model' || verb === 'routes' || (verb === 'preset' && /^(?:use|reset)\b/.test(args))) {
@@ -635,10 +638,10 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
         // Interactive /team routes opens the overlay; --text (or print mode) prints the table.
         if (verb === 'routes' && ctx.hasUI && !/(?:^|\s)--text(?:\s|$)/.test(args)) {
           const want = /--team\s+(\S+)/.exec(args)?.[1];
-          await routesView(pi, ctx, routeTargets(ctx, want), { cwd: configCwd, leadLevel: leadLevelRef });
+          await routesView(pi, ctx, routeTargets(ctx, want), { cwd: configCwd, leadLevel: leadLevelRef, agy });
           return;
         }
-        return show(ctx, await routeCommand(pi, ctx, verb, args.replace(/(?:^|\s)--text(?=\s|$)/, ' '), target, leadLevelRef));
+        return show(ctx, await routeCommand(pi, ctx, verb, args.replace(/(?:^|\s)--text(?=\s|$)/, ' '), target, leadLevelRef, agy.reason));
       }
       if (verb === 'title' || verb === 'goal') {
         // A lead edits its own team; the main session names the team first.
@@ -661,12 +664,12 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
       if (targets && verb === 'start') {
         const parsed = parseStart(args);
         const current = liveTargets(configCwd);
-        const output = startNamed(ctx.cwd, current, parsed); refresh(); return show(ctx, output + presetNotes(ctx, current, configCwd, parsed.preset));
+        const output = startNamed(ctx.cwd, current, { ...parsed, agy: agy.reason }); refresh(); return show(ctx, output + presetNotes(ctx, current, configCwd, parsed.preset));
       }
       if (targets && verb === 'delegate') {
         const { target, goal } = splitGoal(args, 'Usage: /team delegate <alias or preset> -- <task>');
         const current = liveTargets(configCwd);
-        const output = delegate(ctx.cwd, current, target, goal, false, undefined, sender()); refresh(); return show(ctx, output + presetNotes(ctx, current, configCwd, target));
+        const output = delegate(ctx.cwd, current, target, goal, false, undefined, sender(), agy.reason); refresh(); return show(ctx, output + presetNotes(ctx, current, configCwd, target));
       }
       if (targets && verb === 'alias' && args === 'show') return show(ctx, showAliases(targets));
       if (team && verb === 'close') {

@@ -3,7 +3,8 @@ import { checkpointLimits } from './checkpoint.ts';
 import { decisionConfig, external } from './decision-store.ts';
 import { mainConfigPath, readJson, updateMainConfig, type MainConfigObject } from './registry.ts';
 import { validateRetroHosts } from './retro-hosts.ts';
-import { MEMBER_CACHE_ENV } from './runtime/index.ts';
+import { agyDefaultWarning } from './presets.ts';
+import { AGY_OFF, MEMBER_CACHE_ENV } from './runtime/index.ts';
 
 export const setupCommand = '/team setup';
 export const setupHostOnly = `${setupCommand}은 이 호스트 전체에 적용되는 설정입니다. 팀장이나 구성원 세션이 아니라 메인 세션에서 실행하세요.`;
@@ -12,6 +13,8 @@ export interface SetupOptions {
   /** The settings file; tests point it at a temporary directory. */
   path?: string;
   presetNames(): string[];
+  agyReason?(): string | undefined;
+  agyNeeded?(preset: string): string[];
   /** Runs the decision page access setup. Left out when this session cannot run it. */
   decisionSetup?(ctx: ExtensionContext): Promise<void>;
 }
@@ -43,6 +46,13 @@ function cacheValue(config: MainConfigObject, key: (typeof cacheKeys)[number]['k
 function cacheLabel(config: MainConfigObject) {
   return cacheKeys.map(({ key, name }) => `${name} ${cacheValue(config, key)}`).join(', ');
 }
+const agyItem = 'Antigravity(agy) 역할';
+function agyLabel(config: MainConfigObject, reason?: () => string | undefined) {
+  if (config.agy === false) return '끔';
+  if (config.agy !== undefined && typeof config.agy !== 'boolean') return invalid;
+  const why = reason?.();
+  return why ? `켬 (사용할 수 없음: ${why})` : '켬';
+}
 function retroLabel(config: MainConfigObject) {
   try { return validateRetroHosts(config.retroHosts).join(', ') || none; } catch { return invalid; }
 }
@@ -70,18 +80,19 @@ function readConfig(path: string): MainConfigObject {
   if (!isRecord(config)) throw new Error('main.json은 JSON 객체여야 합니다.');
   return config;
 }
-const lines = (config: MainConfigObject) => [
+const lines = (config: MainConfigObject, agyReason?: SetupOptions['agyReason']) => [
   ['기본 preset', presetLabel(config)],
   ['캐시 보존', cacheLabel(config)],
+  [agyItem, agyLabel(config, agyReason)],
   ['회고 호스트', retroLabel(config)],
   ['장기 실행 알림', checkpointLabel(config)],
   ['결정 페이지', decisionLabel(config)],
 ];
 /** The current values and how to change them, for sessions without a screen. */
-export function setupSummary(path = mainConfigPath) {
+export function setupSummary(path = mainConfigPath, agyReason?: SetupOptions['agyReason']) {
   let config: MainConfigObject;
   try { config = readConfig(path); } catch (e) { return `${path}를 읽을 수 없습니다: ${message(e)}`; }
-  return [`pi-team 호스트 설정 (${path})`, ...lines(config).map(([name, value]) => `- ${name}: ${value}`), `- ${embeddingGuide}`,
+  return [`pi-team 호스트 설정 (${path})`, ...lines(config, agyReason).map(([name, value]) => `- ${name}: ${value}`), `- ${embeddingGuide}`,
     `값을 바꾸려면 대화형 메인 세션에서 ${setupCommand}을 실행하세요.`].join('\n');
 }
 
@@ -91,7 +102,7 @@ export function setupSummary(path = mainConfigPath) {
  */
 export async function setupVerb(ctx: ExtensionContext, options: SetupOptions & { lead: boolean }): Promise<string | undefined> {
   if (options.lead) return setupHostOnly;
-  if (!ctx.hasUI) return setupSummary(options.path);
+  if (!ctx.hasUI) return setupSummary(options.path, options.agyReason);
   await runSetup(ctx, options);
 }
 
@@ -117,6 +128,25 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
     }
   }
 
+  function warnDefault(preset: unknown, config: MainConfigObject) {
+    if (typeof preset !== 'string') return;
+    const needed = options.agyNeeded?.(preset) ?? [];
+    const reason = needed.length ? config.agy === false ? AGY_OFF : options.agyReason?.() : undefined;
+    if (reason) notify(agyDefaultWarning(preset, needed, reason), 'warning');
+  }
+
+  async function editAgy() {
+    const choice = await ui.select(`${agyItem} (현재: ${agyLabel(current(), options.agyReason)})`, ['켜기', '끄기', back]);
+    if (choice !== '켜기' && choice !== '끄기') return;
+    const off = choice === '끄기';
+    if (save(c => { if (off) c.agy = false; else delete c.agy; }, c => {
+      if (c.agy !== undefined && typeof c.agy !== 'boolean') throw new Error('agy는 true 또는 false여야 합니다.');
+    }, `${agyItem}을 ${off ? '껐습니다' : '켰습니다'}. 새 팀 시작, /team main에서 preset 선택, member_run과 member_resume에 바로 적용됩니다. 세션의 역할 안내는 /reload나 새 세션부터 바뀝니다.${off ? ' 이미 실행 중인 agy 구성원은 계속 실행되며, 상태 조회·대기·중지는 그대로 할 수 있지만 member_resume으로 재개할 수는 없습니다.' : ''}`)) {
+      const config = current();
+      if (off) warnDefault(config.preset, config);
+    }
+  }
+
   async function editPreset() {
     const config = current();
     const names = options.presetNames();
@@ -128,8 +158,8 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
       return;
     }
     if (!names.includes(choice)) return;
-    save(c => { c.preset = choice; }, c => { if (c.preset !== undefined && (typeof c.preset !== 'string' || !names.includes(c.preset))) throw new Error('알 수 없는 preset입니다.'); },
-      `기본 preset을 ${choice}(으)로 저장했습니다. preset 없이 시작하는 /team start와 team_start에는 바로 적용되고, 메인 모드는 새로 시작하는 세션부터 적용됩니다.`);
+    if (save(c => { c.preset = choice; }, c => { if (c.preset !== undefined && (typeof c.preset !== 'string' || !names.includes(c.preset))) throw new Error('알 수 없는 preset입니다.'); },
+      `기본 preset을 ${choice}(으)로 저장했습니다. preset 없이 시작하는 /team start와 team_start에는 바로 적용되고, 메인 모드는 새로 시작하는 세션부터 적용됩니다.`)) warnDefault(choice, current());
   }
 
   async function editCache() {
@@ -207,6 +237,7 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
   const items: { name: string; value(config: MainConfigObject): string; edit(): Promise<unknown> }[] = [
     { name: '기본 preset', value: presetLabel, edit: editPreset },
     { name: '캐시 보존', value: cacheLabel, edit: editCache },
+    { name: agyItem, value: c => agyLabel(c, options.agyReason), edit: editAgy },
     { name: '회고 호스트', value: retroLabel, edit: editRetroHosts },
     { name: '장기 실행 알림', value: checkpointLabel, edit: editCheckpoint },
     { name: '결정 페이지', value: decisionLabel, edit: editDecisionPages },

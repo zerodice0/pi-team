@@ -300,13 +300,14 @@ function session(cwd: string, key: string, installMain = true,
     getAllTools: () => [...tools.values()],
     getCommands: () => [],
     setActiveTools: (names: string[]) => { active = names; },
-    getThinkingLevel: () => 'off',
+    getThinkingLevel: () => 'off', setThinkingLevel() {}, setModel: async () => true,
     appendEntry() {},
     sendMessage(message: { customType: string; content: string }) { sent.push(message); },
   };
   const ctx = {
     cwd, hasUI: false, isIdle: () => idle, isProjectTrusted: () => false,
     ui: { notify: (message: string, level: string) => notices.push([message, level]) },
+    modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
     sessionManager: { getSessionId: () => key, getSessionFile: () => undefined, getEntries: () => [],
       getBranch: () => [{ type: 'custom', customType: 'pi-team-main', data: { preset } }], buildSessionProjection: () => ({ messages: [] }) },
   } as unknown as ExtensionContext;
@@ -565,7 +566,7 @@ test('main mode appends a fixed agy section without changing the ordinary prompt
   assert.equal(hellos, 0);
   const first = await sections(s.emit);
   assert.equal(first['pi-team-main'], before['pi-team-main']);
-  assert.match(first['pi-team-agy'], /Antigravity CLI is not installed here\./);
+  assert.equal(first['pi-team-agy'], undefined);
   available = true;
   assert.match(await s.run('agy') ?? '', /Antigravity CLI is not installed here\./);
   assert.deepEqual(await sections(s.emit), first);
@@ -589,6 +590,89 @@ test('main mode appends a fixed agy section without changing the ordinary prompt
   assert.deepEqual(argv, ['-e', fileURLToPath(new URL('./child.ts', import.meta.url)), '--session', spec.sessionFile, '--cwd', cwd]);
   assert.equal(env.PI_TEAM_ID, reload.team().id);
   assert.equal(hellos, 2);
+});
+
+test('restored Gemini hides unavailable ACP roles and switching to mix removes its warning without another hello', async t => {
+  const cwd = checkout('agy-preset-switch');
+  const s = session(cwd, 'agy-preset-switch-owner', false, undefined, 'gemini');
+  const { ACP_HELLO } = await import('./runtime/acp/contract.ts');
+  let hellos = 0;
+  s.listeners.set(ACP_HELLO, value => {
+    hellos++;
+    (value as import('./runtime/acp/contract.ts').AcpHello).reply = { error: 'Unsupported pi version 1.9.0' };
+  });
+  await installSession(s);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  assert.equal(s.team().preset, 'gemini');
+  assert.equal(hellos, 0);
+  Object.assign(s.ctx, { hasUI: true });
+  const command = (args: string) => s.commands.get('team')!(args, s.ctx);
+  const sections = async () => {
+    const text: Record<string, string> = {};
+    await s.emit('before_agent_start', { systemPromptOptions: { sections: text } });
+    return text;
+  };
+  const gemini = await sections();
+  assert.match(gemini['pi-team-agy'], /Roles task, .*Unsupported pi version 1.9.0/);
+  assert.doesNotMatch(gemini['pi-team-main'], /Unsupported pi version|^- task:/m);
+  assert.deepEqual(await sections(), gemini);
+  assert.equal(s.notices.filter(([text, kind]) => kind === 'warning' && text === gemini['pi-team-agy']).length, 1);
+  assert.equal(hellos, 1);
+  await command('main mix');
+  const mix = await sections();
+  assert.equal(mix['pi-team-agy'], undefined);
+  assert.match(mix['pi-team-main'], /^- task:/m);
+  await command('routes --text');
+  const routes = s.notices.at(-1)![0];
+  assert.match(routes, /^agy\s+acp:agy \(unavailable\)$/m);
+  assert.doesNotMatch(routes, /^task.*\(unavailable\)|Unsupported pi version/m);
+  await command('preset show gemini --text');
+  assert.match(s.notices.at(-1)![0], /task: acp:agy.*\(unavailable\)/);
+  assert.match(s.notices.at(-1)![0], /Antigravity CLI: .*Unsupported pi version 1.9.0/);
+  await command('main gemini');
+  assert.match(s.notices.at(-1)![0], /Preset gemini.*Unsupported pi version/);
+  assert.equal((await sections())['pi-team-agy'], undefined);
+  assert.equal(hellos, 1, 'prompt, commands, and views use the same hello result');
+});
+
+test('startup uses only the agy setting and explicit opt-out refuses runs and preset use, not saving the default', async t => {
+  const cwd = checkout('agy-startup-default');
+  const startup = (key: string) => {
+    const s = session(cwd, key, true, () => presetCatalog(cwd));
+    Object.assign(s.ctx.sessionManager, { getBranch: () => [] });
+    Object.assign(s.ctx, { hasUI: true });
+    return s;
+  };
+  const { ACP_HELLO } = await import('./runtime/acp/contract.ts');
+  let hellos = 0;
+  writeJson(mainConfigPath, { preset: 'gemini' });
+  t.after(() => rmSync(mainConfigPath, { force: true }));
+  const on = startup('agy-default-on');
+  on.listeners.set(ACP_HELLO, () => { hellos++; });
+  await on.emit('session_start', { reason: 'startup' });
+  assert.equal(on.main.preset(), 'gemini');
+  assert.equal(hellos, 0);
+  await on.emit('session_shutdown', { reason: 'quit' });
+
+  writeJson(mainConfigPath, { preset: 'gemini', agy: false, keep: 1 });
+  const off = startup('agy-default-off');
+  off.listeners.set(ACP_HELLO, () => { hellos++; });
+  t.after(() => off.emit('session_shutdown', { reason: 'quit' }));
+  await off.emit('session_start', { reason: 'startup' });
+  assert.equal(off.main.preset(), undefined);
+  assert.match(off.notices[0][0], /Preset gemini.*turned off/);
+  await off.main.command('mix', off.ctx);
+  assert.doesNotMatch(await mainPrompt(off.emit), /Antigravity/);
+  assert.match(await off.run('agy') ?? '', /turned off.*\/team setup in the main session/);
+  assert.match(await off.run('missing') ?? '', /^Role missing.*Use one of: /);
+  assert.doesNotMatch(await off.run('missing') ?? '', /\bagy\b/);
+  await assert.rejects(off.main.command('mix-gemini', off.ctx), /Preset mix-gemini.*turned off/);
+  assert.match(await off.main.command('mix-gemini --default', off.ctx), /Host default set to mix-gemini/);
+  assert.equal(off.main.preset(), 'mix');
+  assert.match(off.notices.at(-1)![0], /Default saved.*turned off/);
+  assert.deepEqual(readJson(mainConfigPath), { preset: 'mix-gemini', agy: false, keep: 1 });
+  assert.equal(hellos, 0);
 });
 
 test('main mode reconciles added and removed roles without restarting', async t => {

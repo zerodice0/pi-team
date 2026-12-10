@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { Type } from 'typebox';
 import { join } from 'node:path';
 import { readdirSync, rmSync, statSync } from 'node:fs';
-import { authGaps, candidates, imageDisabled, recordCooldown, roleAgent, unknownPreset, type Catalog, type Presets, type Role } from './presets.ts';
+import { agyDefaultWarning, agyNeeded, agyRefusal, authGaps, candidates, imageDisabled, recordCooldown, roleAgent, unknownPreset, type Catalog, type Presets, type Role } from './presets.ts';
 import { clipText, getLead, getTeam, hostPreset, isLive, members, RegistryLockBusy, remove, root, setHostPreset, setMainDisplaySession, teamTitle, text, type Participant, type Team } from './registry.ts';
 import { mailboxReceiver, releaseMainInboxTransfer } from './mailbox.ts';
 import { findMainTeam, mainRecord, mainTeamId, pruneMainTeams, recoverMainTeam, refreshMainTeamPane, saveMainTeam, writeMainState, type MainPane } from './main-team.ts';
@@ -19,7 +19,7 @@ import { addedConditions, delegateCommandsGuide, delegatedReportGuide, routingGu
 import type { MainSide } from './native-lead.ts';
 import { isRepoSkill, leadSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, type SkillAssignments } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { MEMBER_TOOLS, openRuns, type RunDelivery } from './runtime/index.ts';
+import { agySupport, MEMBER_TOOLS, openRuns, type RunDelivery } from './runtime/index.ts';
 import { decideTool, registerDecisionSession, type DecisionLink } from './decision.ts';
 import { mainQualityTool, qualityGuide, qualityInput } from './quality.ts';
 import { recordMemberQuality } from './stats.ts';
@@ -105,6 +105,7 @@ function pruneOverrides() {
 }
 type MainCatalog = Pick<Catalog, 'presets' | 'problems' | 'warnings' | 'dropped'> & Partial<Pick<Catalog, 'repositorySkills'>>;
 export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string, mailMode: (enabled: boolean) => void, refresh: () => void) {
+  const agy = agySupport(pi);
   let preset: string | undefined;
   let warned = new Set<string>();
   // The member runtime loads when main mode first turns on.
@@ -343,7 +344,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     cwd,
   });
   const loadNative = (ctx: ExtensionContext) => {
-    nativeLoad ??= import('./native-lead.ts').then(m => m.attachNativeMain(pi, nativeSide()));
+    nativeLoad ??= import('./native-lead.ts').then(m => m.attachNativeMain(pi, nativeSide(), agy));
     void nativeLoad.then(({ delivery }) => { nativeRuns = delivery; if (preset) delivery.start(ctx); }).catch(e => {
       nativeLoad = undefined;
       tick(false);
@@ -413,9 +414,17 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       if (ctx.hasUI) ctx.ui.notify(message, 'warning'); else process.stderr.write(`${message}\n`);
     }
   }
-  async function use(name: string, ctx: ExtensionContext) {
+  async function use(name: string, ctx: ExtensionContext, startup = false, asDefault = false) {
     const catalog = presetOf(name);
     const { presets } = catalog;
+    const needed = agyNeeded(presets[name]);
+    const reason = needed.length ? agy.reason(startup ? 'setting' : true) : undefined;
+    if (reason) {
+      if (!asDefault) throw new Error(agyRefusal(name, needed, reason));
+      setHostPreset(name);
+      notify(ctx, agyDefaultWarning(name, needed, reason), 'warning');
+      return `Host default set to ${name}; current main mode is unchanged.`;
+    }
     const ready = candidates(presets[name].orchestrator.models, ctx.modelRegistry);
     const now = Date.now();
     const pick = ready.find(c => c.until <= now) ?? ready[0];
@@ -424,15 +433,16 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
     pi.setThinkingLevel(pick.level);
     activate(catalog, name, ctx);
     pi.appendEntry(entryType, { preset: name });
+    if (asDefault) setHostPreset(name);
     const gaps = authGaps(presets[name], ctx.modelRegistry);
     return [`Main mode ${name}: ${pick.key}:${pick.level}${pick.index ? ' (first choice unavailable)' : ''}. Delegate with member_run.`,
-      ...(gaps.length ? [`Not on their first choice here: ${gaps.join(', ')}.`] : []), table(presets, ctx)].join('\n');
+      ...(gaps.length ? [`Not on their first choice here: ${gaps.join(', ')}.`] : []), table(presets, ctx), ...(asDefault ? [`New sessions on this host start in ${name} unless --model is given.`] : [])].join('\n');
   }
   // Where each role routes now; the orchestrator line shows the main model itself.
   function table(presets: Presets, ctx: ExtensionContext) {
     if (!preset || !presets[preset]) return '';
     return routeTable(presets[preset], ctx.modelRegistry, readOverrides({ main: scope }),
-      { role: 'orchestrator', model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, level: pi.getThinkingLevel() });
+      { role: 'orchestrator', model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, level: pi.getThinkingLevel() }, agy.reason(false));
   }
   function off() {
     if (preset) roleSkills?.clear(preset);
@@ -491,7 +501,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       } else if (saved) activate(presetOf(saved), saved, ctx, true, reload); // the session restores its own model
       else if (saved !== null && (event.reason === 'startup' || event.reason === 'new')) {
         const host = hostPreset();
-        if (host && !process.argv.some(a => a === '--model' || a.startsWith('--model='))) notify(ctx, await use(host, ctx), 'info');
+        if (host && !process.argv.some(a => a === '--model' || a.startsWith('--model='))) notify(ctx, await use(host, ctx, true), 'info');
       }
     } catch (e) { notify(ctx, `pi-team main mode: ${e instanceof Error ? e.message : String(e)}`, 'warning'); }
     try { pruneMainTeams(key); }
@@ -512,7 +522,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
   });
   pi.on('before_agent_start', async (event, ctx) => {
     if (!preset) return;
-    const native = await nativeLoad?.catch(() => undefined);
+    await nativeLoad?.catch(() => undefined);
     const { current, assignments, problem } = livePresets(ctx);
     syncRoles(current ?? {}, preset, assignments);
     const available = Object.fromEntries(Object.entries(current ?? {}).filter(([role]) => active.has(role)));
@@ -535,11 +545,13 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       if (selected) for (const t of missing) if (!selected.includes(t)) selected.push(t);
     }
     const ordinary = Object.entries(available).filter(([, item]) => item.runtime !== 'acp:agy');
-    const agy = native?.agyPrompt(available);
+    const agySection = agy.prompt(available);
+    const agyNotice = agy.notice(available);
+    if (agyNotice) notifyOnce(ctx, agyNotice, agyNotice, 'warning');
     event.systemPromptOptions.sections['pi-team-main'] = [
       ordinary.length
         ? `pi-team main mode (${preset}): you work with the user directly and lead these roles through member_run; each runs that role's preset model. The user turned this mode on, which authorizes delegating to them without asking each time:`
-        : `pi-team main mode (${preset}): ${problem ? `${problem}. Delegation is unavailable.` : agy ? 'see Antigravity CLI member availability below.' : 'no member roles are currently available.'}`,
+        : `pi-team main mode (${preset}): ${problem ? `${problem}. Delegation is unavailable.` : agySection ? 'see Antigravity CLI member availability below.' : 'no member roles are currently available.'}`,
       ...ordinary.map(([role, item]) => `- ${role}${item.description ? `: ${item.description}` : ''}`),
       [
         'Balance doing and delegating:',
@@ -559,7 +571,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
       'After you merge a team branch, whatever channel the request came through (team mail, HAM mail, or otherwise), offer to close the team. If the lead said it was the last merge or asked for the close, call team_close for the user to approve in its dialog. If the team is continuing, leave it open. If you do not know whether it was the last merge, ask the user whether to close; merging alone does not close anything. If the repository already removed the worktree or branch, still use team_close for the team record, remaining artifacts and workspace.',
       'Do not pass model. Give each member a complete brief (goal, background, scope it may change, done-when checks, what to report and a report path if you want to choose one); it cannot see this conversation. It does have this repository\'s AGENTS.md and the user\'s global rules in its own prompt, so do not copy those; and it must read a fitting skill, or say why none fits, before its first command or edit.',
     ].filter(Boolean).join('\n\n');
-    if (agy) event.systemPromptOptions.sections['pi-team-agy'] = agy;
+    if (agySection) event.systemPromptOptions.sections['pi-team-agy'] = agySection;
   });
 
   const decision = registerDecisionSession(pi, {
@@ -615,9 +627,7 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         if (asDefault) setHostPreset(undefined);
         return `Main mode off; the model stays as it is.${asDefault ? ' Host default cleared.' : ''}`;
       }
-      const result = await use(name, ctx);
-      if (asDefault) setHostPreset(name);
-      return `${result}${asDefault ? `\nNew sessions on this host start in ${name} unless --model is given.` : ''}`;
+      return use(name, ctx, false, asDefault);
     },
   };
 }

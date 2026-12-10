@@ -3,8 +3,9 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { matchesKey } from '@earendil-works/pi-tui';
 import { oneLine, wrap, type Line, type Segment, type Tone } from './frame.ts';
 import { editHostPresets, presetChanges, readHostPresetFile, roleCandidates, saveHostPresetFile, validateHostPresetEdit } from './preset-editor.ts';
-import { hostPresetLayout, hostPresetsPath, levels, presetCatalog, unknownPreset, type Role } from './presets.ts';
+import { agyDefaultWarning, agyNeeded, hostPresetLayout, hostPresetsPath, levels, presetCatalog, unknownPreset, type Role } from './presets.ts';
 import { hostPreset, setHostPreset } from './registry.ts';
+import { agyTag } from './runtime/index.ts';
 
 export const presetSaveScope = [
   'New worktree teams use the updated preset; existing teams keep their captured preset.',
@@ -24,7 +25,7 @@ export type DeviceAction = () => Promise<'close' | void>;
 
 // Pi's selector/input components take over the terminal for a dialog; the parent brings
 // the overlay back with this controller's selection and draft still in memory.
-export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?: string) {
+export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?: string, agyReason?: () => string | undefined) {
   let baseline: ReturnType<typeof readHostPresetFile> = {};
   let draft = baseline;
   let legacyFile = false;
@@ -176,6 +177,9 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
     if (hostPreset() !== old) throw new Error('The device default changed on disk. Review it again.');
     validate();
     setHostPreset(preset);
+    const needed = agyNeeded(presetCatalog(cwd).presets[preset]);
+    const why = needed.length ? agyReason?.() : undefined;
+    if (why) ctx.ui.notify(agyDefaultWarning(preset, needed, why), 'warning');
     applied = [defaultScope, 'Team starts without a preset also use this default.'];
     say(`Device default set to ${preset}.`, 'good');
   });
@@ -223,14 +227,17 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
         line(`${at + 1}–${Math.min(at + room, summary.length)} / ${summary.length} lines`, 'dim'), ...fit(note, noteTone).slice(0, 1)],
         keys: ['↑↓: review', 'Enter: save', 'Esc: cancel', 'Tab: tab'] };
     }
-    const notices = [...(note ? fit(note, noteTone) : []), ...applied.flatMap(text => fit(text))].slice(0, Math.max(1, Math.floor(height / 2)));
+    let why: string | undefined;
+    try { if (Object.values(layout().roles).some(role => role?.runtime === 'acp:agy')) why = agyReason?.(); } catch { /* Invalid layout is shown below. */ }
+    const tag = why ? ` (${agyTag(why)})` : '';
+    const notices = [...(why ? fit(why, 'warn') : []), ...(note ? fit(note, noteTone) : []), ...applied.flatMap(text => fit(text))].slice(0, Math.max(1, Math.floor(height / 2)));
     const room = Math.max(1, height - 4 - notices.length);
     if (item) {
       const role = selectedRole();
       const models = selectedModels();
       const source = origin(item);
       const rows = models.map((model, i) => rowFor(i, candidateIndex, `${i + 1}. ${String(model)}`, ''));
-      const detail = role?.runtime === 'acp:agy' ? `acp:agy  ${role.agyModel ?? '(default model)'}  ${role.effort ?? '(default effort)'}` : '';
+      const detail = role?.runtime === 'acp:agy' ? `acp:agy  ${role.agyModel ?? '(default model)'}  ${role.effort ?? '(default effort)'}${tag}` : '';
       return { body: [heading, line(`${item.kind} ${item.name}  ${source.text}`, source.local ? 'warn' : 'dim'),
         ...(detail ? [line(detail, 'name')] : rows.length ? display(rows, candidateIndex, room) : [line('No candidates.', 'warn')]),
         ...notices], keys: ['↑↓: candidate', '+/-: add/remove', 'Shift-↑↓: move', '←→: effort',
@@ -246,7 +253,7 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
           return rowFor(i, menuIndex, `slot ${entry.name}`, Array.isArray(value) ? value.join(' → ') : '(invalid candidate list)', origin(entry));
         }
         const role = data.roles[entry.name]!;
-        const value = role.runtime === 'acp:agy' ? ['acp:agy', role.agyModel, role.effort].filter(Boolean).join(' / ') : roleCandidates(role, data.slots).join(' → ');
+        const value = role.runtime === 'acp:agy' ? ['acp:agy', role.agyModel, role.effort].filter(Boolean).join(' / ') + tag : roleCandidates(role, data.slots).join(' → ');
         return rowFor(i, menuIndex, `role ${entry.name}`, value, origin(entry));
       });
     } catch (e) { problem = message(e); }

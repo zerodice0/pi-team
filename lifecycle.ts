@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { cachedUsage, size } from './disk.ts';
 import { dirname, basename, isAbsolute, join, relative, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { imageDisabled, readPresets, repositorySkillAssignments, unknownPreset, type Presets } from './presets.ts';
+import { agyNeeded, agyRefusal, imageDisabled, readPresets, repositorySkillAssignments, unknownPreset, type Presets } from './presets.ts';
 import { leadSkillArgs } from './skills.ts';
 import { retroReport, writeRetro } from './stats-report.ts';
 import { reportQualityGuide } from './quality.ts';
@@ -11,9 +11,9 @@ import { appendLedger, processAlive, readJson, checkIcon, cleanGoal, cleanTitle,
 import { plainText } from './fence.ts';
 import { closeFacts, sameCheckoutPath, type CloseFacts } from './team-closure.ts';
 import { adoptUnrecordedMail } from './mailbox.ts';
-import { LEGACY_MEMBER_CACHE_ENV, MEMBER_CACHE_ENV } from './runtime/index.ts';
+import { AGY_OFF, agyEnabled, LEGACY_MEMBER_CACHE_ENV, MEMBER_CACHE_ENV } from './runtime/index.ts';
 
-export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string }
+export interface Start { preset: string; name?: string; title?: string; base?: string; fromDirty?: boolean; goal: string; icon?: string; agy?: () => string | undefined }
 interface HerdrCreated { workspace: { workspace_id: string }; root_pane: { pane_id: string }; worktree: { path: string } }
 const herdrLabel = (team: Team) => `${team.icon} ${clipText(teamTitle(team), 40)}`;
 // The terminal title follows the Herdr workspace label. A lead brings it in line with the team's
@@ -193,7 +193,7 @@ const routes: [role: string, line: string][] = [
 // prefix: the agent name before the role; main mode's agents are pi-team.<role>.
 export function routingGuide(presets: Presets, preset: string, prefix = '') {
   const roles = presets[preset] ?? {};
-  const lines = routes.filter(([role]) => Object.hasOwn(roles, role)).map(([, line]) => `- ${prefix}${line}`);
+  const lines = routes.filter(([role]) => Object.hasOwn(roles, role) && roles[role].runtime !== 'acp:agy').map(([, line]) => `- ${prefix}${line}`);
   return lines.length ? `When to use the common roles:\n${lines.join('\n')}` : '';
 }
 // Where and how a team is closed; a lead pane cannot do it, so leads must not tell the user to type it there.
@@ -401,6 +401,11 @@ export function start(cwd: string, p: Start, alias?: { key: string; names: strin
   const repo = realpathSync(git(cwd, ['rev-parse', '--show-toplevel']));
   const presets = readPresets(repo);
   if (!Object.hasOwn(presets, p.preset)) throw unknownPreset(repo, p.preset);
+  const needed = agyNeeded(presets[p.preset]);
+  if (needed.length) {
+    const reason = p.agy?.() ?? (agyEnabled() ? undefined : AGY_OFF);
+    if (reason) throw new Error(agyRefusal(p.preset, needed, reason));
+  }
   const base = p.base ?? 'HEAD';
   const baseCommit = git(repo, ['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`]);
   const symbolic = git(repo, ['rev-parse', '--symbolic-full-name', '--end-of-options', base]).split('\n').find(x => x.startsWith('refs/heads/') || x.startsWith('refs/remotes/'));

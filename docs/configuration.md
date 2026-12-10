@@ -53,6 +53,7 @@ export PI_CACHE_RETENTION=long
 |---|---|---|---|
 | `preset` | preset 이름 | 기본 preset | preset 없이 시작하는 `/team start`·`team_start`는 호출할 때마다 읽어 바로 적용, 메인 모드는 새로 시작하는 세션 |
 | `cacheRetention`, `memberCacheRetention` | `long`, `short`, `none` | 캐시 보존 | 새로 시작하는 세션(셸 환경 변수가 우선) |
+| `agy` | `false`(끔), 생략(켬) | Antigravity(agy) 역할 | 새 팀, 메인 모드 preset 선택, 구성원 시작·재개 요청에 즉시 적용합니다. 역할 안내는 `/reload`나 새 세션부터 바뀝니다. |
 | `retroHosts` | SSH 대상 배열 | 회고 호스트 | `/team retro --hosts`와 호스트를 지정하지 않은 `/team ops hosts`를 실행할 때만 읽음 |
 | `checkpoint` | `false` 또는 `{ "cost", "compactions" }` | 장기 실행 알림 | 구성원 세션을 시작하거나 재개할 때 |
 | `decisionPages` | [결정 페이지](decision-pages.md) 참고 | 결정 페이지 | 이후 게시하는 페이지 |
@@ -61,6 +62,7 @@ export PI_CACHE_RETENTION=long
 
 - preset: pi-team에 들어 있는 `presets.default.json` 위에 `~/.pi/agent/teams/presets.json`, 그 위에 저장소별 `<repo>/.pi/teams/presets.json`을 겹칩니다(아래 [preset 구조](#preset-구조)).
 - 메인 모드와 팀 시작의 기본 preset: `~/.pi/agent/teams/main.json`의 `preset`(`/team main <preset> --default`나 `/team setup`으로 만듭니다). preset 없이 시작하는 `/team start`와 `team_start`는 호출할 때마다 이 값을 읽으므로 바로 바뀌고, 메인 모드는 새로 시작하는 세션부터 바뀝니다
+- Antigravity(agy) 역할: 기본값은 켬입니다. `"agy": false`만 역할을 끕니다. 다른 형식의 값은 켬으로 처리하며, `/team setup`에는 올바르지 않은 값이라고 표시합니다. 메뉴에서 켜면 키를 지웁니다. 끈 뒤에도 이미 실행 중인 agy 구성원은 계속 실행되며 상태 확인, 대기, 중지는 그대로 쓸 수 있습니다. 새 agy 실행과 `member_resume`을 통한 재개는 거절됩니다.
 - 회고 호스트: 같은 파일의 `retroHosts`는 `/team retro --hosts`를 실행할 때와, 호스트를 지정하지 않고 `/team ops hosts`를 실행할 때만 읽습니다.
 - 장기 실행 알림: 같은 파일의 `"checkpoint": { "cost": 20, "compactions": 5 }`가 기본값입니다. `cost`는 양의 유한한 달러 금액, `compactions`는 양의 정수입니다. 한쪽만 적으면 다른 쪽은 기본값을 사용합니다. `"checkpoint": false`로 끄며, 잘못된 값은 경고를 표시하고 알림을 끕니다. 새로 시작하거나 재개하는 구성원 세션부터 적용합니다.
 - 별칭: `~/.pi/agent/teams/aliases.json`, 또는 `<repo>/.pi/teams/aliases.json`
@@ -123,7 +125,7 @@ export PI_CACHE_RETENTION=long
 | `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), luna 정찰 | Codex 계정만 쓸 때 |
 | `codex-advanced` | astra:xhigh → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
 
-두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. agy 역할에는 예비 모델 후보가 없으며, 브리지를 사용할 수 없으면 해당 역할의 실행 요청을 시작 전에 거절합니다. Carbon 모델 ID `gemini-4-carbon`은 Pro 계정이 없어 실제 CLI에서 확인하지 못했습니다.
+두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. agy 역할에는 예비 모델 후보가 없습니다. agy를 껐거나 브리지를 사용할 수 없으면 Gemini preset으로 새 팀을 시작하거나 메인 모드 preset을 Gemini로 바꿀 수 없습니다. 기본 preset으로 저장할 때는 경고만 표시합니다. Carbon 모델 ID `gemini-4-carbon`은 Pro 계정이 없어 실제 CLI에서 확인하지 못했습니다.
 
 호스트 파일에서 이 두 preset을 고칠 때는 주의할 점이 있습니다. 같은 이름의 preset은 역할 단위로 기본값과 얕게 합쳐지므로, agy 역할에 `models`만 적으면 기본값의 `runtime: "acp:agy"`가 남아 검증에 실패하고 preset이 목록에서 빠집니다. 그 역할을 pi 모델로 돌리려면 preset에 `replace: true`를 적고 preset 전체를 다시 씁니다. 또 호스트 파일에서 `mix`의 `task`나 개발 역할 네 개에 `mcp`를 더하면, 그 역할을 agy로 바꾸는 Gemini preset이 `mcp`까지 상속받아 검증에 실패합니다(agy 역할은 `mcp`를 가질 수 없습니다).
 
@@ -163,7 +165,7 @@ export PI_CACHE_RETENTION=long
 
 - `p`로 preset을 고르고, `n`으로 기존 preset을 `extends`로 상속하는 새 preset을 만듭니다. `d`를 누르고 확인하면 현재 선택한 **저장된** preset이 이 기기의 기본값이 됩니다. 이 동작은 `/team main <preset> --default`와 같은 `main.json` 설정을 바꾸지만, 현재 세션은 전환하지 않습니다. `--model`을 지정하지 않고 새 세션을 시작하거나 preset을 생략해 새 팀을 만들 때 이 기본값을 씁니다. 현재 세션을 전환하려면 `/team main <preset>`을 실행합니다.
 - `↑↓`로 슬롯이나 역할을 고르고 `Enter`로 후보 목록을 엽니다. `+`와 `-`로 후보를 추가하거나 빼고, `Shift+↑↓`로 순서를 바꾸며, `←→`로 선택한 후보의 effort를 바꿉니다. 후보를 추가할 때 pi의 선택 창에서 모델 별칭이나 등록된 모델을 고릅니다. 역할의 후보를 편집하면 그 역할에 모델 목록을 직접 지정합니다.
-- 역할을 편집할 때 `a`를 누르면 `acp:agy`로 바꾸거나 agy 모델과 effort를 지정할 수 있습니다. 쓰기 가능한 구성원 역할에만 쓸 수 있고, 해당 역할에 MCP가 있으면 적용할 수 없습니다. 모델을 고를 때는 현재 값을 유지하는 옵션이 기본으로 선택됩니다. 다른 모델 ID를 입력하거나 CLI 기본 모델을 선택할 수도 있습니다. CLI 기본 모델을 선택해 상속한 모델 ID를 지울 때는 기기 파일에 `"agyModel": null`을 저장합니다. ACP 역할에서 `+`로 Pi 후보를 추가하면 일반 모델 라우팅으로 돌아갑니다. 호스트 파일에서는 이 전환을 `"runtime": "pi"`로 표시합니다. `r`은 선택한 preset에 직접 지정한 슬롯 후보나 역할의 모델 관련 항목을 지워 상속한 값으로 되돌립니다. 역할에 적어 둔 설명, 도구, 스킬 등은 그대로 둡니다.
+- 역할을 편집할 때 `a`를 누르면 `acp:agy`로 바꾸거나 agy 모델과 effort를 지정할 수 있습니다. 쓰기 가능한 구성원 역할에만 쓸 수 있고, 해당 역할에 MCP가 있으면 적용할 수 없습니다. agy를 껐거나 브리지를 사용할 수 없어도 이 설정을 편집하고 저장할 수 있습니다. 모델을 고를 때는 현재 값을 유지하는 옵션이 기본으로 선택됩니다. 다른 모델 ID를 입력하거나 CLI 기본 모델을 선택할 수도 있습니다. CLI 기본 모델을 선택해 상속한 모델 ID를 지울 때는 기기 파일에 `"agyModel": null`을 저장합니다. ACP 역할에서 `+`로 Pi 후보를 추가하면 일반 모델 라우팅으로 돌아갑니다. 호스트 파일에서는 이 전환을 `"runtime": "pi"`로 표시합니다. `r`은 선택한 preset에 직접 지정한 슬롯 후보나 역할의 모델 관련 항목을 지워 상속한 값으로 되돌립니다. 역할에 적어 둔 설명, 도구, 스킬 등은 그대로 둡니다.
 - `s`를 누르면 검증한 변경 내역이 나옵니다. `↑↓`로 내용을 읽은 뒤 `Enter`를 눌러 저장하거나 `Esc`로 취소합니다. 잘못된 값은 저장하지 않고 화면에서 이유를 알려 줍니다. `Esc`로 화면을 닫을 때 저장하지 않은 변경을 버릴지 확인합니다.
 
 변경 사항은 `~/.pi/agent/teams/presets.json`에 버전 2 형식으로 저장합니다. 바꾼 부분만 덧붙이며, 파일에 있던 다른 preset과 설정은 유지합니다. 예전 평면 형식의 파일은 처음 저장하기 전에 검토 화면에서 변환을 알립니다. 변환할 때는 기존 preset의 대체 동작을 유지하도록 `"replace": true`를 붙입니다. 파일이 심볼릭 링크이면 링크를 그대로 두고 대상 파일을 갱신하며, 기존 파일 권한은 유지합니다. 저장소별 `.pi/teams/presets.json`은 수정하지 않습니다.

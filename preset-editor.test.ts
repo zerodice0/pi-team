@@ -9,6 +9,7 @@ import { editHostPresets, presetChanges, readHostPresetFile, saveHostPresetFile,
 import { hostPresetLayout, hostPresetsPath, presetCatalog, readPresets } from './presets.ts';
 import { hostPreset, mainConfigPath, mkdir, readJson, remove, teamDir, writeJson } from './registry.ts';
 import { readOverrides } from './overrides.ts';
+import { agySupport } from './runtime/index.ts';
 import { routesView } from './routes-view.ts';
 import type { RouteTarget } from './routing.ts';
 
@@ -156,12 +157,14 @@ function terminal(cwd: string) {
   const answers: (string | boolean | undefined)[] = [];
   const confirmations: string[] = [];
   const selections: string[][] = [];
+  const notices: string[] = [];
   const ctx = { cwd, hasUI: true,
     modelRegistry: {
       find(provider: string, id: string) { return { provider, id }; }, hasConfiguredAuth() { return true; },
       getAll() { return [{ provider: 'mock', id: 'model' }]; },
     },
     ui: {
+      notify(text: string) { notices.push(text); },
       custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: (result: unknown) => void) => Overlay) {
         return new Promise(resolve => {
           component = factory({ terminal: { rows: 30 }, requestRender() {} }, undefined, undefined, resolve);
@@ -177,7 +180,7 @@ function terminal(cwd: string) {
       async confirm(title: string, detail: string) { confirmations.push(`${title}\n${detail}`); return answers.shift(); },
     },
   } as unknown as ExtensionContext;
-  const pi = { getThinkingLevel: () => 'medium' } as unknown as ExtensionAPI;
+  const pi = { getThinkingLevel: () => 'medium', on() {}, events: { emit() {} } } as unknown as ExtensionAPI;
   const render = (width = 110) => component.render(width).map(stripVTControlCharacters).join('\n');
   const key = (...keys: string[]) => { for (const k of keys) { render(); component.handleInput(k); } };
   const reopen = async (k: string, ...reply: (string | boolean | undefined)[]) => {
@@ -187,7 +190,7 @@ function terminal(cwd: string) {
     for (let i = 0; i < 20 && opened === was; i++) await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(opened, was + 1);
   };
-  return { ctx, pi, render, key, reopen, confirmations, selections, respond: (...reply: (string | boolean | undefined)[]) => answers.push(...reply) };
+  return { ctx, pi, render, key, reopen, confirmations, selections, notices, respond: (...reply: (string | boolean | undefined)[]) => answers.push(...reply) };
 }
 const down = '\x1b[B', left = '\x1b[D', shiftUp = '\x1b[1;2A', esc = '\x1b', enter = '\r', tab = '\t';
 
@@ -285,6 +288,26 @@ test('changing only agy effort keeps the current model and only explicit input c
   await ui.reopen('a', 'Enter a model ID', 'other-model', 'Keep current or use the default');
   assert.match(ui.render(), /acp:agy.*other-model.*medium/);
   ui.key('s', enter, esc, esc);
+  await closed;
+});
+
+test('the editor tags unavailable ACP roles but allows converting roles and saving a default', async t => {
+  const cwd = fixture(t);
+  const ui = terminal(cwd);
+  writeJson(mainConfigPath, { agy: false, keep: 1 });
+  const agy = agySupport(ui.pi);
+  const closed = routesView(ui.pi, ui.ctx, () => [], { cwd, tab: 'device', preset: 'mix', agy });
+  assert.match(ui.render(160), /agy is turned off/);
+  const leadingSlots = Object.keys(hostPresetLayout(empty, 'mix').layout!.slots).length;
+  ui.key(...Array<string>(leadingSlots + 1).fill(down), enter);
+  await ui.reopen('a', 'Use CLI default model', 'high');
+  assert.match(ui.render(), /acp:agy.*high.*\(off\)/);
+  ui.key('s', enter, esc);
+  assert.equal(presetCatalog(cwd).presets.mix.task.runtime, 'acp:agy');
+  await ui.reopen('d', true);
+  assert.deepEqual(readJson(mainConfigPath), { agy: false, preset: 'mix', keep: 1 });
+  assert.match(ui.notices.at(-1) ?? '', /Default saved.*Preset mix.*turned off/);
+  ui.key(esc);
   await closed;
 });
 

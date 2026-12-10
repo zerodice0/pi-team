@@ -7,12 +7,12 @@ import { memberCacheRetention } from './lifecycle.ts';
 import { childEntry, imageDisabled, modelsEntry, repositorySkillAssignments, roleAgent, type Presets } from './presets.ts';
 import { getLead, type Team } from './registry.ts';
 import { repoSkills, repoSkillsForRole, roleSkillCatalog } from './skills.ts';
-import { loadNativeRuntime, MEMBER_CACHE_ENV, type MemberDefinition } from './runtime/index.ts';
+import { agySupport, loadNativeRuntime, type AgySupport, MEMBER_CACHE_ENV, type MemberDefinition } from './runtime/index.ts';
 
-export function memberDefinition(team: Team, presets: Presets, role: string, extraSkills: string[] = [], mode: 'team' | 'main' = 'team', entry = childEntry): MemberDefinition {
+export function memberDefinition(team: Team, presets: Presets, role: string, extraSkills: string[] = [], mode: 'team' | 'main' = 'team', entry = childEntry, agy?: AgySupport): MemberDefinition {
   const roles = presets[team.preset];
   if (!roles || role === 'orchestrator' || !Object.hasOwn(roles, role)) {
-    throw new Error(`Unknown role ${role}. Use one of: ${Object.keys(roles ?? {}).filter(r => r !== 'orchestrator' && !(r === 'image' && imageDisabled())).join(', ')}.`);
+    throw new Error(`Unknown role ${role}. Use one of: ${Object.keys(roles ?? {}).filter(r => r !== 'orchestrator' && !(r === 'image' && imageDisabled()) && !(roles?.[r].runtime === 'acp:agy' && agy?.reason(false))).join(', ')}.`);
   }
   if (role === 'image' && imageDisabled()) throw new Error(`Image role disabled: ${imageDisabled()}`);
   const catalog = roleSkillCatalog(team.worktree);
@@ -36,12 +36,19 @@ export function launchDefinition(def: RoleDefinition, catalog: ReturnType<typeof
   };
 }
 
-export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Presets, owner: { row(): { pid: number; startedAt?: number } | undefined; reopened?(): void }) {
-  const { agySupport, registerMemberTools, runDelivery } = await loadNativeRuntime();
-  const agy = agySupport(pi);
-  pi.on('before_agent_start', event => {
-    const prompt = agy.prompt(presets[team.preset]);
+export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Presets, owner: { row(): { pid: number; startedAt?: number } | undefined; reopened?(): void }, agy = agySupport(pi)) {
+  const { registerMemberTools, runDelivery } = await loadNativeRuntime();
+  let warned = false;
+  pi.on('session_start', () => { warned = false; });
+  pi.on('before_agent_start', (event, ctx) => {
+    const roles = presets[team.preset];
+    const prompt = agy.prompt(roles);
     if (prompt) event.systemPromptOptions.sections['pi-team-agy'] = prompt;
+    const notice = agy.notice(roles);
+    if (notice && !warned) {
+      warned = true;
+      if (ctx.hasUI) ctx.ui.notify(notice, 'warning'); else process.stderr.write(`${notice}\n`);
+    }
   });
   const delivery = runDelivery(pi, {
     team: () => team.id,
@@ -63,7 +70,7 @@ export async function attachNativeLead(pi: ExtensionAPI, team: Team, presets: Pr
       return {
         ...(agyHost ? { agyHost } : {}),
         team: team.id, role, preset: team.preset, cwd: team.worktree,
-        definition: memberDefinition(team, presets, role, extraSkills),
+        definition: memberDefinition(team, presets, role, extraSkills, 'team', childEntry, agy),
         env: { PI_TEAM_ID: team.id, PI_CACHE_RETENTION: retention, [MEMBER_CACHE_ENV]: retention },
         projectTrusted: ctx.isProjectTrusted(),
         roleMax: item?.max,
@@ -84,9 +91,8 @@ export interface MainSide {
   cwd: string;
 }
 /** Main mode: the same member_* tools, for the main session's own team. */
-export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
-  const { agySupport, registerMemberTools, runDelivery } = await loadNativeRuntime();
-  const agy = agySupport(pi);
+export async function attachNativeMain(pi: ExtensionAPI, side: MainSide, agy = agySupport(pi)) {
+  const { registerMemberTools, runDelivery } = await loadNativeRuntime();
   const delivery = runDelivery(pi, { team: side.team, isOwner: side.owns, ownerSession: () => { const id = side.team(); return id ? getLead(id)?.sessionId : undefined; } });
   registerMemberTools(pi, {
     worktrees: true,
@@ -101,7 +107,7 @@ export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
       const { preset, presets, definitions, dropped, env } = side.roles(ctx);
       if (!id) throw new Error('member_* tools work only in main mode (/team main <preset>).');
       const def = definitions.get(role);
-      if (!def) throw new Error(dropped?.[role] ?? `Role ${role} is not available in preset ${preset}. Use one of: ${[...definitions.keys()].join(', ')}.`);
+      if (!def) throw new Error(dropped?.[role] ?? `Role ${role} is not available in preset ${preset}. Use one of: ${[...definitions].filter(([, item]) => !(item.acp && agy.reason(false))).map(([name]) => name).join(', ')}.`);
       const agyHost = def.acp ? agy.host() : undefined;
       // main.json's member setting reaches this process's environment (cache.ts), not the shell value.
       const retention = process.env[MEMBER_CACHE_ENV] || memberCacheRetention();
@@ -115,6 +121,6 @@ export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
       };
     },
   });
-  return { delivery, agyPrompt: agy.prompt };
+  return { delivery };
 }
 

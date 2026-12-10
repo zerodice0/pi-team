@@ -4,8 +4,11 @@
 import { join } from 'node:path';
 import { mainConfigPath, readJson } from '../registry.ts';
 
-interface RuntimeConfig { maxMembersPerHost?: unknown }
+interface RuntimeConfig { maxMembersPerHost?: unknown; agy?: unknown }
 const config = () => { try { return readJson<RuntimeConfig>(mainConfigPath) ?? {}; } catch { return {}; } };
+
+export const AGY_OFF = 'agy is turned off on this host; turn it on with /team setup in the main session';
+export const agyEnabled = () => config().agy !== false;
 
 export const DEFAULT_MAX_MEMBERS_PER_HOST = 20;
 /** Live members allowed on this host across every team and session; 0 means no cap. */

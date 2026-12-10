@@ -15,8 +15,10 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { getTeam, processIdentity, root, teamDir, writeJson } = await import('./registry.ts');
+const { getTeam, mainConfigPath, processIdentity, root, teamDir, updateMainConfig, writeJson } = await import('./registry.ts');
 const { closeTeam, findSummary, start } = await import('./lifecycle.ts');
+const { delegate, readTargets } = await import('./aliases.ts');
+const { readPresets } = await import('./presets.ts');
 
 const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -46,6 +48,29 @@ test('a team summary shown as a message carries no terminal control characters',
   writeFileSync(join(dir, 'summary.md'), '# Done\x1b[2J\n\x07ok\ttab\r\nnext\n');
   assert.equal(findSummary('summary-team'), '# Done\uFFFD[2J\n\uFFFDok\ttab\nnext\n', 'a CRLF line end becomes a plain line feed');
   assert.equal(findSummary('no-such-summary'), undefined);
+});
+
+test('Gemini start and new delegates refuse unavailable agy before creating a worktree', t => {
+  const repo = repository('agy-refusals');
+  const aliasesPath = join(root, 'aliases.json');
+  writeJson(aliasesPath, { studio: { preset: 'gemini', names: ['Studio'], description: 'Gemini implementation' } });
+  const targets = readTargets(repo, readPresets(repo));
+  const params = { preset: 'gemini', name: 'agy-start', goal: 'Implement' };
+  t.after(() => { rmSync(mainConfigPath, { force: true }); rmSync(aliasesPath, { force: true }); });
+  const bridge = () => 'agy is unavailable: bridge rejected hello';
+  updateMainConfig(c => { c.agy = false; });
+  assert.throws(() => start(repo, params), /Preset gemini runs task.*turned off/);
+  updateMainConfig(c => { delete c.agy; });
+  assert.throws(() => start(repo, { ...params, agy: bridge }), /Preset gemini runs task.*bridge rejected hello/);
+  assert.throws(() => delegate(repo, targets, 'gemini', 'Implement', false, {}, undefined, bridge), /bridge rejected hello/);
+  assert.throws(() => delegate(repo, targets, 'studio', 'Implement', false, {}, undefined, bridge), /bridge rejected hello/);
+  assert.deepEqual(worktrees(repo), [`worktree ${repo}`]);
+  assert.equal(git(repo, 'branch', '--list', 'pi-team/*'), '');
+  assert.match(start(repo, params), /Created agy-start/);
+  assert.match(delegate(repo, targets, 'studio', 'Initial task'), /Created studio/);
+  assert.match(delegate(repo, targets, 'studio', 'Follow-up task', false, {}, undefined, bridge), /Task sent to existing team studio/);
+  closeTeam('studio', false, true);
+  closeTeam('agy-start', false, true);
 });
 
 test('a failed Herdr worktree creation leaves no worktree, branch or team record behind', t => {

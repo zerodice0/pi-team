@@ -4,6 +4,7 @@ import { matchesKey, visibleWidth } from '@earendil-works/pi-tui';
 import { edge, fg, pad, row, wrap, type Line, type Segment, type Tone } from './frame.ts';
 import { devicePresetEditor, type DeviceAction } from './preset-editor-view.ts';
 import { agyRouteError, levels, presetCatalog } from './presets.ts';
+import { agyTag, type AgySupport } from './runtime/index.ts';
 import { setOverride } from './overrides.ts';
 import { applyEffort, applyModel, cacheNote, levelOf, routeRows, type RouteRow, type RouteTarget } from './routing.ts';
 
@@ -13,13 +14,13 @@ import { applyEffort, applyModel, cacheNote, levelOf, routeRows, type RouteRow, 
 const short = (key: string) => key.split('/').pop()!.replace(/^claude-/, '');
 const blank: Line = { left: [] };
 type Exit = { pick: { role: string; target: number; selected: number } } | { device: DeviceAction };
-type ViewOptions = { cwd: string; tab?: 'device'; preset?: string; leadLevel?: () => ThinkingLevel | undefined };
+type ViewOptions = { cwd: string; tab?: 'device'; preset?: string; leadLevel?: () => ThinkingLevel | undefined; agy?: AgySupport };
 
-export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, targets: () => RouteTarget[], { cwd, tab, preset, leadLevel }: ViewOptions) {
+export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, targets: () => RouteTarget[], { cwd, tab, preset, leadLevel, agy }: ViewOptions) {
   if (!ctx.hasUI) throw new Error('The routes view needs interactive Pi; use /team routes --text.');
   let currentTab = tab ?? 'session';
   let device: ReturnType<typeof devicePresetEditor> | undefined;
-  const editor = () => device ??= devicePresetEditor(ctx, cwd, preset);
+  const editor = () => device ??= devicePresetEditor(ctx, cwd, preset, agy?.reason);
   let ti = 0;
   let selected = 0;
   let note = '';
@@ -61,10 +62,11 @@ export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, target
           const t = list.length ? target() : undefined;
           const body: Line[] = [];
           if (t) body.push({ left: [['  '], ['Scope: ', 'dim'], ...(list.length > 1 ? [[`${Math.min(ti + 1, list.length)}/${list.length} `, 'dim'] as Segment] : []), [t.label, 'name']] });
+          const why = t && rows.some(r => r.acp) ? agy?.reason() : undefined;
           if (!t) body.push({ left: [['  '], ['Nothing to route: turn on /team main <preset> or start a team.', 'label']] });
           else {
             const wRole = Math.max(4, ...rows.map(r => r.role.length));
-            const nowText = (r: RouteRow) => { if (r.acp) return r.acp; const s = r.steps.find(x => x.chosen); return s ? `${short(s.key)}·${r.level}` : 'no signed-in model'; };
+            const nowText = (r: RouteRow) => { if (r.acp) return why ? `acp:agy (${agyTag(why)})` : r.acp; const s = r.steps.find(x => x.chosen); return s ? `${short(s.key)}·${r.level}` : 'no signed-in model'; };
             const wNow = Math.min(26, Math.max(3, ...rows.map(r => visibleWidth(nowText(r)))));
             const runText = (r: RouteRow) => r.running.length ? r.running.map(m => r.acp ? m : `${short(m.replace(/:[a-z]+$/, ''))}·${levelOf(m)}`).join(', ') : '';
             const wRun = Math.min(28, Math.max(7, ...rows.map(r => visibleWidth(runText(r)))));
@@ -86,13 +88,14 @@ export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, target
             if (rows.length > room) body.push({ left: [['  '], [`${offset + 1}–${Math.min(rows.length, offset + room)} of ${rows.length} roles`, 'dim']] });
           }
           const keys = (k: string, what: string) => `${fg('name', k)} ${fg('label', what)}`;
+          const selectedReason = why && rows[selected]?.acp ? why : undefined;
           const footer = ` ${[keys('↑↓', 'role'), keys('←→', 'effort'), keys('m', 'model'), keys('r/R', 'reset/all'), keys('s', 'scope'), keys('tab', 'tab'), keys('esc', 'close')].join(fg('dim', '  '))} `;
           const lines = [
             top,
             row(blank, width),
             ...body.map(l => row(l, width, 0.3)),
             ...Array.from({ length: Math.max(0, height - 4 - body.length - 2) }, () => row(blank, width)),
-            row(note ? { left: [['  '], [note, noteTone]] } : blank, width, 0),
+            row(selectedReason || note ? { left: [['  '], [selectedReason ?? note, selectedReason ? 'warn' : noteTone]] } : blank, width, 0),
             row(blank, width),
             edge(width, ['╰', '╯'], footer),
           ];

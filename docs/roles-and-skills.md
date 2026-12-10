@@ -64,7 +64,7 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 
 ## agy (Antigravity CLI)
 
-`agy`는 구현과 수정을 맡는 쓰기 가능 역할입니다. 읽기 전용 조사나 검토에는 쓰지 않습니다. 모든 기본 preset에 들어 있지만, 팀장과 메인 모드에서 `pi-acp-bridge`가 이 호스트의 `agy` 실행을 지원한다고 응답해야 `member_run`으로 시작할 수 있습니다. 브리지가 없거나 사용할 수 없는 환경이면 일반 pi 역할은 그대로 쓸 수 있고, `agy`를 맡기려 하면 이유를 알려 줍니다. 브리지를 설치하거나 설정을 바꾼 뒤에는 `/reload`로 다시 확인합니다.
+`agy`는 구현과 수정을 맡는 쓰기 가능 역할입니다. 읽기 전용 조사나 검토에는 쓰지 않습니다. 모든 기본 preset에 들어 있지만, 팀장과 메인 모드에서 `pi-acp-bridge`가 이 호스트의 `agy` 실행을 지원한다고 응답해야 `member_run`으로 시작할 수 있습니다. 메인 세션의 `/team setup`에서 이 호스트의 agy 역할을 끌 수 있습니다. agy를 껐거나 브리지를 사용할 수 없으면 일반 pi 역할은 그대로 쓸 수 있지만, 선택 역할 `agy`는 프롬프트에 나오지 않습니다. agy 역할을 직접 시작·재개하거나 agy가 필요한 preset을 선택하면 거절 이유를 보여 줍니다. `/team setup`과 `/team preset show`에서도 이유를 확인할 수 있습니다. 브리지를 설치하거나 설정을 바꾼 뒤에는 `/reload`로 역할 안내를 갱신합니다.
 
 `agy`는 `team/<preset>.agy` 모델로 등록되지 않습니다. `/team routes`에서는 `acp:agy`로 구분하며, pi 모델 전환이나 fallback 대상에 넣지 않습니다. 기본 preset은 모델과 effort를 지정하지 않습니다. 호스트 preset에서만 [agy 모델과 effort](configuration.md#역할-설정)를 지정할 수 있습니다. 상태에는 비용 대신 입출력 토큰 합계와, 브리지가 알려 준 경우 최근 잔여 할당량을 표시합니다.
 

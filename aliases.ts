@@ -96,14 +96,14 @@ export function startNamed(cwd: string, targets: TeamTargets, params: Start) {
   return start(cwd, { ...params, preset, base: params.base ?? alias?.base }, alias);
 }
 export function delegate(cwd: string, targets: TeamTargets, input: string, task: string, fromDirty = false,
-  label: { title?: string; name?: string } = {}, sender?: Address) {
+  label: { title?: string; name?: string } = {}, sender?: Address, agy?: Start['agy']) {
   const id = input.trim().toLowerCase();
   if (namePattern.test(id) && getTeam(id)?.kind === 'main') throw new Error('A main team only takes delegations from its own session through member_run.');
   const { preset, alias } = resolveTarget(targets, input);
-  if (!alias) return start(cwd, { preset, goal: task, fromDirty, title: label.title, name: label.name });
+  if (!alias) return start(cwd, { preset, goal: task, fromDirty, title: label.title, name: label.name, agy });
   return locked(join(root, `.alias-${alias.key}.lock`), () => {
     const team = currentTeams().get(alias.key);
-    if (!team) return start(cwd, { preset, base: alias.base, goal: task, fromDirty, title: label.title }, alias);
+    if (!team) return start(cwd, { preset, base: alias.base, goal: task, fromDirty, title: label.title, agy }, alias);
     const [receipt] = send(sender, { to: `lead@${team.id}`, body: task });
     if (receipt.state !== 'sent') throw new Error(`Could not send the task to team ${team.id} (${receipt.state}).`);
     const state = liveStatus(team);

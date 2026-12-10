@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { AGY_OFF, agyEnabled } from '../config.ts';
 import { ACP_HELLO, type AcpHello } from './contract.ts';
 
 export interface AgyHost { command: string[] }
@@ -22,26 +23,57 @@ function hello(events: ExtensionAPI['events']): Availability {
 
 type Roles = Record<string, { runtime?: 'acp:agy'; description?: string }>;
 
-/** Call from the first prompt or run, never while extensions or session_start handlers are loading. */
-export function agySupport(pi: ExtensionAPI) {
+export const agyTag = (reason: string) => reason === AGY_OFF ? 'off' : 'unavailable';
+
+const instances = new WeakMap<ExtensionAPI, AgySupport>();
+export type AgySupport = ReturnType<typeof createSupport>;
+
+/** Register the shared session state during extension load. Hello is deferred until it is needed. */
+export function agySupport(pi: ExtensionAPI): AgySupport {
+  const existing = instances.get(pi);
+  if (existing) return existing;
+  const support = createSupport(pi);
+  instances.set(pi, support);
+  return support;
+}
+
+function createSupport(pi: ExtensionAPI) {
   let availability: Availability | undefined;
-  let section: string | undefined;
-  pi.on('session_start', () => { availability = undefined; section = undefined; });
-  const get = () => availability ??= hello(pi.events);
+  let verdict: { reason?: string } | undefined;
+  const sections = new Map<string, { text?: string; notice?: string }>();
+  pi.on('session_start', () => { availability = verdict = undefined; sections.clear(); });
+
+  function reason(ask: boolean | 'setting' = true): string | undefined {
+    if (!agyEnabled()) return AGY_OFF;
+    if (ask === 'setting') return undefined;
+    if (ask) availability ??= hello(pi.events);
+    return availability && 'reason' in availability ? `agy is unavailable: ${availability.reason}` : undefined;
+  }
+  function section(roles: Roles) {
+    const acp = Object.entries(roles).filter(([, role]) => role.runtime === 'acp:agy');
+    if (!acp.length) return {};
+    const key = JSON.stringify(acp.map(([name]) => name).sort());
+    const cached = sections.get(key);
+    if (cached) return cached;
+    const { reason: why } = verdict ??= { reason: reason() };
+    const needed = acp.map(([name]) => name).filter(name => name !== 'agy');
+    const notice = why && needed.length
+      ? `Roles ${needed.join(', ')} of this preset run through Antigravity CLI: ${why}. Do not delegate to them.`
+      : undefined;
+    const text = why ? (why === AGY_OFF ? undefined : notice)
+      : `Additional member_run roles (Antigravity CLI):\n${acp.map(([name, role]) => `- ${name}${role.description ? `: ${role.description}` : ''}`).join('\n')}`;
+    const result = { text, notice };
+    sections.set(key, result);
+    return result;
+  }
   return {
+    reason,
     host(): AgyHost {
-      const state = get();
-      if ('reason' in state) throw new Error(`agy is unavailable: ${state.reason}`);
-      return state.host;
+      const why = reason();
+      if (why) throw new Error(why);
+      return (availability as { host: AgyHost }).host;
     },
-    prompt(roles: Roles = {}): string | undefined {
-      const agy = Object.entries(roles).filter(([, role]) => role.runtime === 'acp:agy');
-      if (!agy.length) return undefined;
-      if (section !== undefined) return section;
-      const state = get();
-      return section = 'reason' in state
-        ? `Antigravity CLI member delegation is unavailable: ${state.reason}`
-        : `Additional member_run roles (Antigravity CLI):\n${agy.map(([name, role]) => `- ${name}${role.description ? `: ${role.description}` : ''}`).join('\n')}`;
-    },
+    prompt: (roles: Roles = {}) => section(roles).text,
+    notice: (roles: Roles = {}) => section(roles).notice,
   };
 }

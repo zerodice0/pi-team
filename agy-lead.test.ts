@@ -19,7 +19,7 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
   rmSync(agentDir, { recursive: true, force: true });
 });
-const { root, writeJson, writeTeam } = await import('./registry.ts');
+const { mainConfigPath, root, updateMainConfig, writeJson, writeTeam } = await import('./registry.ts');
 assertTempRegistry(root, agentDir);
 const { leadPrompt } = await import('./lifecycle.ts');
 const { attachNativeLead } = await import('./native-lead.ts');
@@ -51,6 +51,8 @@ function session(cwd = process.cwd()) {
   const tools = new Map<string, { execute: (...args: any[]) => Promise<{ content: { text: string }[] }> }>();
   const ctx = { cwd, hasUI: false, isIdle: () => true, isProjectTrusted: () => false,
     sessionManager: { getSessionId: () => 'agy-lead-session', getEntries: () => [], getBranch: () => [] } } as unknown as ExtensionContext;
+  const notices: [string, string][] = [];
+  Object.assign(ctx, { ui: { notify: (text: string, kind: string) => notices.push([text, kind]) } });
   let hellos = 0;
   let reply: AcpHelloReply | undefined;
   const pi = {
@@ -64,7 +66,7 @@ function session(cwd = process.cwd()) {
     await emit('before_agent_start', { systemPromptOptions: { sections } });
     return sections as Record<string, string>;
   };
-  return { pi, emit, prompt, answer: (value: typeof reply) => { reply = value; }, hellos: () => hellos,
+  return { pi, ctx, notices, emit, prompt, answer: (value: typeof reply) => { reply = value; }, hellos: () => hellos,
     call: (name: string, params: object) => tools.get(name)!.execute('call', params, undefined, undefined, ctx) };
 }
 
@@ -162,7 +164,8 @@ test('hello is lazy, caches both refusals and section text, and renegotiates on 
   assert.equal(agy.prompt({ task: {} }), undefined);
   assert.equal(s.hellos(), 0);
   const missing = agy.prompt({ agy: role });
-  assert.match(missing ?? '', /did not answer hello/);
+  assert.equal(missing, undefined);
+  assert.equal(agy.notice({ agy: role }), undefined);
   s.answer(host);
   assert.equal(agy.prompt({ agy: role }), missing);
   assert.throws(() => agy.host(), /did not answer hello/);
@@ -182,11 +185,67 @@ test('hello preserves platform refusals and requires a valid host command', asyn
   const tryReply = async (reply: Parameters<typeof s.answer>[0], reason: RegExp) => {
     s.answer(reply);
     await s.emit('session_start', { reason: 'reload' });
-    assert.match(agy.prompt({ agy: role }) ?? '', reason);
+    assert.equal(agy.prompt({ agy: role }), undefined);
+    assert.match(agy.prompt({ agy: role, task: role }) ?? '', reason);
+    assert.equal(agy.notice({ task: role, agy: role }), agy.prompt({ agy: role, task: role }));
     assert.throws(() => agy.host(), reason);
   };
   await tryReply({ ...host, agents: [{ id: 'agy', available: false, reason: 'This version requires Linux.' }] }, /This version requires Linux\./);
   await tryReply({ ...host, hostCommand: [] }, /did not provide a valid agy host command/);
+});
+
+test('off never sends hello; live gates can change without changing the session prompt verdict', async t => {
+  const s = session();
+  s.answer(host);
+  const agy = agySupport(s.pi);
+  assert.equal(agySupport(s.pi), agy);
+  updateMainConfig(c => { c.agy = false; });
+  t.after(() => rmSync(mainConfigPath, { force: true }));
+  assert.equal(agy.prompt({ agy: role }), undefined);
+  assert.throws(() => agy.host(), /turned off.*\/team setup in the main session/);
+  assert.equal(s.hellos(), 0);
+  updateMainConfig(c => { c.agy = 'false'; }); // Only the literal boolean turns the role off.
+  assert.deepEqual(agy.host(), { command: host.hostCommand });
+  assert.equal(agy.prompt({ task: role, agy: role }), undefined);
+  assert.match(agy.notice({ task: role, agy: role }) ?? '', /Roles task.*turned off/);
+  assert.equal(s.hellos(), 1);
+  await s.emit('session_start', { reason: 'new' });
+  assert.equal(s.hellos(), 1);
+  assert.match(agy.prompt({ agy: role, task: role }) ?? '', /- task: Edits code/);
+  updateMainConfig(c => { c.agy = false; });
+  assert.match(agy.prompt({ agy: role }) ?? '', /- agy: Edits code/);
+  assert.throws(() => agy.host(), /turned off/);
+  assert.equal(s.hellos(), 2);
+});
+
+test('a lead hides the optional role and warns only once for required ACP roles', async t => {
+  const team = fixture(t, 'agy-lead-hidden');
+  const a = session(team.worktree);
+  Object.assign(a.ctx, { hasUI: true });
+  await attachNativeLead(a.pi, team, presets, { row: () => undefined });
+  t.after(() => a.emit('session_shutdown'));
+  t.after(() => rmSync(mainConfigPath, { force: true }));
+  updateMainConfig(c => { c.agy = false; });
+  assert.equal((await a.prompt())['pi-team-agy'], undefined);
+  assert.equal(a.hellos(), 0);
+  await assert.rejects(a.call('member_run', { role: 'agy', task: 'blocked' }), /turned off/);
+  await assert.rejects(a.call('member_run', { role: 'missing', task: 'blocked' }), /Use one of: task\./);
+  updateMainConfig(c => { delete c.agy; });
+  await a.emit('session_start', { reason: 'new' });
+  assert.equal((await a.prompt())['pi-team-agy'], undefined);
+  assert.equal(a.hellos(), 1);
+  assert.deepEqual(a.notices, []);
+
+  const b = session(team.worktree);
+  Object.assign(b.ctx, { hasUI: true });
+  await attachNativeLead(b.pi, team, { test: { ...presets.test, task: role } }, { row: () => undefined });
+  t.after(() => b.emit('session_shutdown'));
+  await b.emit('session_start', { reason: 'startup' });
+  assert.equal(b.hellos(), 0);
+  const first = await b.prompt();
+  assert.match(first['pi-team-agy'], /Roles task.*did not answer hello/);
+  assert.deepEqual(await b.prompt(), first);
+  assert.deepEqual(b.notices, [[first['pi-team-agy'], 'warning']]);
 });
 
 test('a team lead keeps the existing prompt unchanged without agy and its added section fixed with agy', async t => {
@@ -244,6 +303,12 @@ test('a mock agy host gets the arguments, detached pid, team identity and same s
   const detail = (await s.call('member_status', { run: first })).content[0].text;
   assert.match(detail, /Usage: 2 turns, 1,240 tokens\nQuota: 19% remaining/);
   assert.doesNotMatch(detail, /\$0\.00/);
+  updateMainConfig(c => { c.agy = false; });
+  t.after(() => rmSync(mainConfigPath, { force: true }));
+  await assert.rejects(s.call('member_resume', { run: first, message: 'blocked' }), /turned off/);
+  assert.deepEqual(runIds(team.id), [first]);
+  assert.match((await s.call('member_status', { run: first })).content[0].text, /Quota: 19% remaining/);
+  updateMainConfig(c => { delete c.agy; });
   await s.call('member_resume', { run: first, message: 'next task' });
   const second = runIds(team.id).find(id => id !== first)!;
   await waitUntil(() => readStatus(team.id, second)?.state === 'done');
