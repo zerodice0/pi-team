@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { countTool, hasAccess, recordAccess, recordBrief, recordListedSkills, recordReadPath, scoutReadPath, textOf, toolAccess, type ToolSample } from './run-record.ts';
-import { leadCheckMayRunLong } from './lead-bash.ts';
+import { leadTrackDuration } from './lead-bash.ts';
 import { reportCheck } from './brief-report.ts';
 import { isRevivalNotice } from './step.ts';
 import { mkdir, readJson, root, writeJson, type Participant, type Snapshot, type Team } from './registry.ts';
@@ -13,8 +13,8 @@ export function sessionRunMeasurement(team: Team, p: Participant, role?: Role) {
     startedAt: p.startedAt ?? p.at, endedAt: p.at, state: p.state, resumed: false, models: [], turns: 0,
     tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, cost: 0, maxContext: 0, skills: { listed: [], listedChars: 0, read: [] } };
   let listed: { name: string; dir: string }[] = [];
-  const calls = new Map<string, ToolSample & { tool: string; args: unknown }>();
-  const observe = (e: any) => {
+  const calls = new Map<string, ToolSample & { tool: string; args: unknown; line?: number; timed: boolean }>();
+  const observe = (e: any, line?: number) => {
     if (e.type === 'compaction') stat.compactions = (stat.compactions ?? 0) + 1;
     if (e.type !== 'message' || !e.message) return;
     const m = e.message;
@@ -34,17 +34,17 @@ export function sessionRunMeasurement(team: Team, p: Participant, role?: Role) {
       if (m.provider !== 'team' && !stat.models.includes(model)) stat.models.push(model);
       for (const c of m.content ?? []) {
         if (c.type !== 'toolCall' || typeof c.name !== 'string') continue;
-        const timed = leadCheckMayRunLong(c.name, c.arguments) && p.role === 'orchestrator';
-        if (!timed) countTool(stat, c.name, c.arguments, Infinity);
+        const timed = leadTrackDuration(c.name, c.arguments) && p.role === 'orchestrator';
+        if (!timed) countTool(stat, c.name, c.arguments, Infinity, { turn: stat.turns, line, callId: c.id });
         const access = toolAccess(c.name, c.arguments, listed);
         const readPath = scoutReadPath(stat, c.name, c.arguments, access, team.worktree, team.worktree);
-        if (timed || readPath || hasAccess(access)) calls.set(c.id, { access, turn: stat.turns, readPath, tool: c.name, args: c.arguments });
+        if (timed || readPath || hasAccess(access)) calls.set(c.id, { access, turn: stat.turns, readPath, tool: c.name, args: c.arguments, line, timed });
       }
     } else if (m.role === 'toolResult') {
       const entry = calls.get(m.toolCallId);
       calls.delete(m.toolCallId);
       if (entry) {
-        if (p.role === 'orchestrator' && leadCheckMayRunLong(entry.tool, entry.args)) countTool(stat, entry.tool, entry.args, m.durationMs ?? Infinity);
+        if (entry.timed) countTool(stat, entry.tool, entry.args, m.durationMs ?? Infinity, { turn: entry.turn, line: entry.line, callId: m.toolCallId });
         recordReadPath(stat, entry.readPath, m.isError === true);
         if (hasAccess(entry.access)) recordAccess(stat, entry.access, entry.turn, textOf(m), m.isError === true);
       }
@@ -52,7 +52,7 @@ export function sessionRunMeasurement(team: Team, p: Participant, role?: Role) {
   };
   const finish = (filesRequired: boolean, result = p.error ? undefined : p.result) => {
     // A timed check without a result cannot be assumed to have been short.
-    for (const entry of calls.values()) if (p.role === 'orchestrator' && leadCheckMayRunLong(entry.tool, entry.args)) countTool(stat, entry.tool, entry.args, Infinity);
+    for (const [callId, entry] of calls) if (entry.timed) countTool(stat, entry.tool, entry.args, Infinity, { turn: entry.turn, line: entry.line, callId });
     if (stat.resumed && !stat.task && !isRevivalNotice(p.task)) stat.task = p.task;
     if (p.role !== 'orchestrator' && ended(p.state)) stat.report = reportCheck(result, stat.skills.listed, filesRequired);
     return stat.turns ? stat : undefined;

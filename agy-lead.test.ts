@@ -382,8 +382,9 @@ test('acp-agy model records are readable in stats, retro and the member viewer',
   assert.deepEqual(stat?.models, ['acp-agy/mock-model']);
   assert.deepEqual(stat?.tokens, { input: 100, output: 12, cacheRead: 0, cacheWrite: 0 });
   const retro = await summarizeSession({ team: team.id, member }, now - 5, now + 5, false, undefined, () => {}, { team, until: now + 5 });
-  assert.deepEqual(retro?.totals, { turns: 1, cost: 0, compactions: 0 });
-  assert.deepEqual(retro?.measured?.models, ['acp-agy/mock-model']);
+  if (typeof retro === 'string') assert.fail(retro);
+  assert.deepEqual(retro.totals, { turns: 1, cost: 0, compactions: 0 });
+  assert.deepEqual(retro.measured?.models, ['acp-agy/mock-model']);
   const summary = summarize(new SessionTail(path).read().records);
   const line = hubLine({ runId: 'r-agy-012345', role: 'agy', label: 'test', state: 'done', live: false }, summary, false);
   const text = line.right?.map(([part]) => part).join('');

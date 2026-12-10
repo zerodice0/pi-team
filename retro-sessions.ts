@@ -1,5 +1,5 @@
-import { createReadStream, lstatSync, readdirSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { readJson, type Participant, type Snapshot, type Team } from './registry.ts';
 import { briefCheck, reportCheck } from './brief-report.ts';
@@ -61,17 +61,67 @@ export function toolErrorKind(tool: string, message: string) {
 }
 
 type DraftCutoff = { team: Team; until: number; role?: Role };
+export type SessionFailure = 'no-reference' | 'not-found' | 'read-error';
+type ArchiveRef = { root: string; team: string };
+export const reviewRole = (role: unknown) => typeof role === 'string' && /^(?:reviewer|[a-z\w-]+-reviewer)$/.test(role);
 export type SessionSummary = {
+  reviewDelegation: { attempts: number; errors: number; opaque: boolean };
+  finalResult: boolean;
+  source: 'recorded' | 'archive';
   totals: Timing; active: boolean; malformed: number; malformedTimes: number;
   brief?: RunStat['brief']; report?: RunStat['report']; briefLine?: number; reportLine?: number;
   measured?: RunStat; path: string;
 };
 
+// A missing recorded path can only map to the exact session name under a registered archive.
+// Use canonical root aliases (/var vs /private/var), but never normalize the recorded path itself.
+function archivedSession(recorded: string, archive: ArchiveRef) {
+  const name = basename(recorded);
+  if (!/^[\w.-]+\.jsonl$/.test(name)) return;
+  const root = realpathSync(archive.root);
+  const relative = [archive.team, 'sessions', name];
+  if (recorded !== join(resolve(archive.root), ...relative) && recorded !== join(root, ...relative)) return;
+  const parent = join(root, 'archive');
+  const team = join(parent, archive.team);
+  const sessions = join(team, 'sessions');
+  const path = join(sessions, name);
+  for (const dir of [parent, team, sessions]) if (!lstatSync(dir).isDirectory()) throw new Error('Invalid archive directory');
+  if (realpathSync(sessions) !== sessions) throw new Error('Archive directory moved');
+  return path;
+}
+const failure = (error: unknown): SessionFailure => (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'not-found' : 'read-error';
+function sessionInput(path: string, requireCanonical = false) {
+  const before = lstatSync(path);
+  if (!before.isFile()) throw new Error('Not a regular session file');
+  // Do not follow a replacement link or read from a different inode after the path check.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || before.dev !== opened.dev || before.ino !== opened.ino || requireCanonical && realpathSync(path) !== path) {
+      throw new Error('Session file moved');
+    }
+    return createReadStream(path, { fd, encoding: 'utf8' });
+  } catch (error) { closeSync(fd); throw error; }
+}
+
 export async function summarizeSession(ref: SessionRef, since: number, until: number, filesRequired: boolean,
-  stat: RunStat | undefined, onError: (kind: string, evidence: Evidence) => void, draft?: DraftCutoff): Promise<SessionSummary | undefined> {
+  stat: RunStat | undefined, onError: (kind: string, evidence: Evidence) => void, draft?: DraftCutoff, archive?: ArchiveRef): Promise<SessionSummary | SessionFailure> {
   const p = ref.member;
-  const path = p.sessionFile;
-  if (!path || !isAbsolute(path) || !path.endsWith('.jsonl')) return;
+  let path = p.sessionFile;
+  if (typeof path !== 'string' || !isAbsolute(path) || !path.endsWith('.jsonl')) return 'no-reference';
+  let source: SessionSummary['source'] = 'recorded';
+  let input: ReturnType<typeof sessionInput>;
+  try { input = sessionInput(path); }
+  catch (error) {
+    if (failure(error) !== 'not-found' || !archive) return failure(error);
+    try {
+      const resolved = archivedSession(path, archive);
+      if (!resolved) return 'not-found';
+      path = resolved;
+      input = sessionInput(path, true);
+      source = 'archive';
+    } catch (archiveError) { return failure(archiveError); }
+  }
   const beforeDraft = draft && p.at <= draft.until;
   // A later participant row cannot supply a final report or status for an older draft.
   const measured = draft && sessionRunMeasurement(draft.team, beforeDraft ? p : {
@@ -83,10 +133,9 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
   const finalRow = p.role !== 'orchestrator' && p.at <= until && finished(p.state);
   const cutoff = Math.max(until, draft?.until ?? -Infinity);
   let revival = false;
+  const reviewCalls = new Set<string>();
+  const reviewDelegation = { attempts: 0, errors: 0, opaque: false };
   try {
-    const file = lstatSync(path);
-    if (!file.isFile()) return;
-    const input = createReadStream(path, { encoding: 'utf8' });
     const reader = createInterface({ input, crlfDelay: Infinity });
     try {
       for await (const raw of reader) {
@@ -104,7 +153,7 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
         if (!m && e.type !== 'compaction') continue;
         const when = Number.isFinite(outer) ? outer : time(m?.timestamp);
         if (!Number.isFinite(when)) { malformedTimes++; continue; }
-        if (draft && when <= draft.until) measured!.observe(e);
+        if (draft && when <= draft.until) measured!.observe(e, line);
         if (p.role !== 'orchestrator' && !brief && !revival && m?.role === 'user' && when <= until) {
           const text = contents(m.content);
           if (text) {
@@ -118,6 +167,19 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
         }
         if (when < since || when > until) continue;
         active = true;
+        if (p.role === 'orchestrator' && m?.role === 'assistant' && Array.isArray(m.content)) {
+          for (const call of m.content) {
+            if (call?.type !== 'toolCall') continue;
+            if (call.name === 'member_run' && reviewRole(call.arguments?.role)) {
+              reviewDelegation.attempts++;
+              if (typeof call.id === 'string') reviewCalls.add(call.id);
+            } else if ((call.name === 'member_run' && typeof call.arguments?.role !== 'string') ||
+              /^(?:subagent|subagents_|member_resume$)/.test(call.name ?? '')) reviewDelegation.opaque = true;
+          }
+        }
+        if (p.role === 'orchestrator' && m?.role === 'toolResult' && m.toolName === 'member_run' && reviewCalls.delete(m.toolCallId) && m.isError === true && !m.details?.runId) {
+          reviewDelegation.errors++;
+        }
         if (e.type === 'compaction') totals.compactions++;
         else if (m.role === 'assistant' && m.usage && m.provider !== 'team') {
           totals.turns++;
@@ -128,10 +190,10 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
         }
       }
     } finally { reader.close(); input.destroy(); }
-  } catch { return; }
+  } catch { return 'read-error'; }
   // Only classify the final result, not every terminal assistant message in a long session.
   if (finalRow && (p.error || p.result || lastReport)) {
     report = reportCheck(p.error ? undefined : p.result || lastReport, stat?.skills.listed, filesRequired);
   }
-  return { totals, active, malformed, malformedTimes, brief, report, briefLine, reportLine, measured: measured ? measured.finish(filesRequired) : undefined, path };
+  return { source, reviewDelegation, finalResult: finalRow && !p.error && !!(p.result || lastReport)?.trim(), totals, active, malformed, malformedTimes, brief, report, briefLine, reportLine, measured: measured ? measured.finish(filesRequired) : undefined, path };
 }

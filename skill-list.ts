@@ -5,6 +5,10 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 export const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Older records may contain path placeholders instead of the name of a skill.
+export const skillName = (name: string) => /^[A-Za-z0-9][\w.-]{0,63}$/.test(name) && !/^(?:skill|skills|role-skills)$/i.test(name);
+export const skillCollection = (name: string) => /^(?:skills|role-skills|managed-skills(?:\.archived-[\w.-]+)?)$/.test(name);
+
 // Documents of a skill besides SKILL.md, as paths inside its folder.
 export function skillDocs(dir: string, depth = 3): string[] {
   const walk = (at: string, left: number): string[] => {

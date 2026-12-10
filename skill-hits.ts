@@ -1,3 +1,4 @@
+import { skillName } from './skill-list.ts';
 import type { RunStat } from './stats.ts';
 
 // How well the order of team_skills output matches what members then use. A lead's call is recorded on its
@@ -23,8 +24,8 @@ export interface SkillSearchRecord {
 }
 
 // Whole reads only: a partial read does not count as use. Records from old versions can lack the skills part.
-export const wholeReads = (r: Pick<RunStat, 'skills'>) => new Set((r.skills?.read ?? []).filter(x => !x.partial).map(x => x.name));
-export const usedSkills = (r: Pick<RunStat, 'skills'>, read = wholeReads(r)) => new Set([...read, ...(r.skills?.scripts ?? []).map(s => s.name)]);
+export const wholeReads = (r: Pick<RunStat, 'skills'>) => new Set((r.skills?.read ?? []).filter(x => !x.partial && x.kind !== 'partial' && skillName(x.name)).map(x => x.name));
+export const usedSkills = (r: Pick<RunStat, 'skills'>, read = wholeReads(r)) => new Set([...read, ...(r.skills?.scripts ?? []).map(s => s.name)].filter(skillName));
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 /** The call that a team_skills result describes in its details, or nothing when the details are not ours. */

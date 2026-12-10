@@ -1,6 +1,7 @@
+import { skillName } from './skill-list.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { coordinationList, directCount, directList } from './lead-bash.ts';
+import { coordinationList, directCount, directList, leadWorkSummary } from './lead-bash.ts';
 import { formalReport, inForm, recordedBrief, silentReport } from './brief-report.ts';
 import { RUN_ID_PATTERN } from './runtime/index.ts';
 import { isRevivalNotice } from './step.ts';
@@ -13,6 +14,7 @@ import { ended, loadStats, reportPreset, type RunStat } from './stats.ts';
 const scriptSummary = (runs: RunStat[]) => {
   const counts = new Map<string, number>();
   for (const r of runs) for (const s of r.skills.scripts ?? []) {
+    if (!skillName(s.name)) continue;
     const key = `${s.name}/${s.file}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
@@ -24,7 +26,7 @@ export function roleSkills(stats: RunStat[], role: string) {
   const uses = new Map<string, SkillUse>();
   const use = (name: string) => uses.get(name) ?? uses.set(name, { name, listed: 0, read: 0, used: 0, readChars: 0, unlisted: 0 }).get(name)!;
   for (const r of runs) {
-    for (const name of r.skills.listed) use(name).listed++;
+    for (const name of r.skills.listed.filter(skillName)) use(name).listed++;
     // Read and use are separate: a whole read or a script counts as use, a partial read alone does not.
     const read = wholeReads(r);
     for (const name of usedSkills(r, read)) {
@@ -107,12 +109,12 @@ export function memberRunSignals(runs: RunStat[]) {
   const notes: string[] = [];
   for (const r of members) {
     for (const [name, sources] of Object.entries(r.skills?.sources ?? {})) {
-      if (!sources.includes('repository')) continue;
+      if (!skillName(name) || !sources.includes('repository')) continue;
       const sessions = presented.get(name) ?? new Set<string>();
       sessions.add(r.sessionId);
       presented.set(name, sessions);
     }
-    for (const name of [...(r.skills?.core ?? []), ...(r.skills?.read ?? []).map(x => x.name), ...(r.skills?.docs ?? []).map(x => x.name)]) read.add(name);
+    for (const name of [...(r.skills?.core ?? []), ...(r.skills?.read ?? []).map(x => x.name), ...(r.skills?.docs ?? []).map(x => x.name)]) if (skillName(name)) read.add(name);
     const checkpoints = r.checkpoints ?? [];
     if (checkpoints.length) notes.push(`${r.key} (${r.role}) sent ${checkpoints.length} checkpoint notice${checkpoints.length === 1 ? '' : 's'}: ${checkpoints.map(n => `level ${n.level} at $${n.cost.toFixed(2)}, ${n.turns} turns, ${n.compactions} compactions`).join('; ')}.`);
   }
@@ -148,9 +150,9 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
   const lines = [`# Retrospective draft: ${teamId}`, '',
     `${runs.length} runs · $${total.toFixed(2)} · ${runs.reduce((n, r) => n + r.turns, 0)} turns · cache read ${k(runs.reduce((n, r) => n + r.tokens.cacheRead, 0))}`, '', '## Runs'];
   for (const r of [...runs].sort((a, b) => a.startedAt - b.startedAt)) {
-    const read = [...new Set(r.skills.read.map(x => x.name))];
+    const read = [...new Set(r.skills.read.map(x => x.name).filter(skillName))];
     const used = usedSkills(r);
-    const unused = r.skills.listed.filter(n => !used.has(n) && !r.skills.core?.includes(n)).length;
+    const unused = r.skills.listed.filter(n => skillName(n) && !used.has(n) && !r.skills.core?.includes(n)).length;
     const scripts = scriptSummary([r]);
     const brief = recordedBrief(r);
     // Skills the run only ever read in part: the rest of the file, and what it points to, went unseen.
@@ -163,11 +165,14 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
       .map(n => ({ n, docs: Math.max(0, ...r.skills.read.filter(x => x.name === n).map(x => x.docs ?? 0)) })).filter(x => x.docs > 0);
     const coordination = r.role === 'orchestrator' ? coordinationList(r) : '';
     const report = reportOf(r);
+    const reread = [...r.skills.read, ...(r.skills.docs ?? [])].filter(a => a.afterResume && skillName(a.name)).length;
+    const extra = (r.skills.extra ?? []).filter(skillName);
     const flags = [
       brief ? brief.unchecked ? `brief unchecked (${brief.unchecked})` : !inForm(brief) ? 'brief not in the standard form' : brief.missing.length ? `brief missing ${brief.missing.join(', ')}` : '' : '',
       report ? report.unchecked ? `report unchecked (${report.unchecked})` : silentReport(report) ? 'no report' : !formalReport(report) ? 'report not in the standard form' : '' : '',
       report?.structured ? `structured acceptance evidence (${report.structured.failed} failed checks, ${report.structured.notRun} checks not run, ${report.structured.unmet} unmet criteria)` : '',
-      r.skills.extra?.length ? `read or ran scripts from unlisted skills: ${r.skills.extra.join(', ')}` : '',
+      extra.length ? `read or ran scripts from unlisted skills: ${extra.join(', ')}` : '',
+      reread ? `reopened after resume: ${reread}` : '',
       r.skills.skip ? `declared no skill fits: ${r.skills.skip}` : '',
       partly.length ? `read only partly: ${partly.join(', ')}` : '',
       unbacked.length ? `report names skills with no whole read or script run on record: ${unbacked.join(', ')}` : '',
@@ -206,16 +211,17 @@ export function retroSignals(teamId: string, runs: RunStat[], others: RunStat[],
       const ratio = avg(mine.map(r => r.cost)) / Math.max(1e-9, avg(past.map(r => r.cost)));
       if (ratio >= 2) notes.push(`${role} cost ${ratio.toFixed(1)}x its average over ${past.length} runs in other teams.`);
     }
-    const listed = [...new Set(mine.flatMap(r => r.skills.listed))];
+    const listed = [...new Set(mine.flatMap(r => r.skills.listed).filter(skillName))];
     const used = new Set(mine.flatMap(r => [...(r.skills.core ?? []), ...usedSkills(r)]));
     const never = listed.filter(n => !used.has(n));
     if (never.length >= 5) notes.push(`${role} carried ${never.length} skills it never used (${never.slice(0, 5).join(', ')}, …): see /team stats ${role} before trimming the role.`);
   }
-  // A lead's own reads, searches and commands each re-read its whole context. Small work is its own;
-  // this many calls means jobs grew inside the lead instead of moving to a member.
+  // Keep the direct-work threshold inclusive of investigation and mixed calls containing work.
   for (const r of runs.filter(r => r.role === 'orchestrator' && directCount(r) + (r.leadBash?.['mixed-work'] ?? 0) >= 20)) {
-    const mixed = r.leadBash?.['mixed-work'];
-    notes.push(`The lead (${r.key}) ran ${directCount(r)} direct work calls${directCount(r) ? ` (${directList(r)})` : ''}${mixed ? ` and ${mixed} mixed calls containing work` : ''} over ${r.turns} turns with up to ${k(r.maxContext)} context: past small work, hand the job to the member whose field fits (or resume one) with what you found so far; builds, long-running tests and long logs always go to a member.`);
+    const work = leadWorkSummary(r);
+    const mixed = Object.entries(r.leadMixedParts ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([part, n]) => `${part} ${n}`);
+    const samples = (r.leadWorkSamples ?? []).slice(0, 3).map(sample => `${sample.kind} ${sample.line ? `line ${sample.line}` : sample.callId ? `call ${sample.callId}` : `turn ${sample.turn}`}`);
+    notes.push(`The lead (${r.key}) ran ${directCount(r)} direct work calls (research ${work.research}, edits ${work.edits}, shell ${work.shell}, builds ${work.build}, tests ${work.test}), ${work.mixedWork} mixed calls containing work, ${work.acceptance} acceptance calls and ${work.git} Git coordination calls.${r.leadChecks ? ` Including mixed calls: ${r.leadChecks.merge} merges, ${r.leadChecks.shortTest} short tests.` : ''}${samples.length ? ` Evidence: ${samples.join(', ')}.` : ''}${mixed.length ? ` Mixed parts: ${mixed.join(', ')}.` : ''} Max context ${k(r.maxContext)}.`);
   }
   for (const r of runs.filter(r => r.role === 'orchestrator' && (r.watchBash ?? 0) >= 10)) {
     notes.push(`The lead (${r.key}) watched processes or logs in ${r.watchBash} shell calls: wait for the member's completion notice, or check status once instead of polling.`);
@@ -237,7 +243,7 @@ export function retroSignals(teamId: string, runs: RunStat[], others: RunStat[],
     });
     if (flagged.length) notes.push(`${label} in structured reports: ${flagged.join(', ')}.`);
   }
-  const extra = runs.flatMap(r => (r.skills.extra ?? []).map(n => `${n} (${r.role})`));
+  const extra = runs.flatMap(r => (r.skills.extra ?? []).filter(skillName).map(n => `${n} (${r.role})`));
   if (extra.length) notes.push(`Members read or ran scripts from skills their role does not list: ${[...new Set(extra)].join(', ')}.`);
   return notes;
 }

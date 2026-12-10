@@ -85,19 +85,22 @@ function mainActivity(dir: string, since: number, until: number, kinds: Map<stri
 export function retroInventory(dir: string, since: number, until: number) {
   const drafts = new Map<string, Draft>();
   const kinds = new Map<string, 'main' | 'worktree'>();
-  const folders = new Map<string, { path: string; team?: Team }>();
+  const folders = new Map<string, { path: string; team?: Team; archived?: true }>();
   let unreadableDirectories = 0;
   // Visit current teams first so an archive move during the scan does not omit the draft.
   for (const parent of [dir, join(dir, 'archive')]) {
     try {
+      const archived = parent !== dir;
+      if (archived && !lstatSync(parent).isDirectory()) continue;
       for (const entry of readdirSync(parent, { withFileTypes: true })) {
         if (!entry.isDirectory() || !namePattern.test(entry.name) || ['archive', 'vendor', 'stats'].includes(entry.name)) continue;
         // Older run records lack a mode; use the current or archived team record, not the ID shape.
         try {
-          const team = readJson<Team>(join(parent, entry.name, 'team.json'));
+          const registry = join(parent, entry.name, 'team.json');
+          const team = !archived || lstatSync(registry).isFile() ? readJson<Team>(registry) : undefined;
           if (team?.id === entry.name && !kinds.has(entry.name)) {
             kinds.set(entry.name, team.kind ?? 'worktree');
-            folders.set(entry.name, { path: join(parent, entry.name), team });
+            folders.set(entry.name, { path: join(parent, entry.name), team, ...(archived ? { archived: true } : {}) });
           }
           if (team?.kind === 'main' || kinds.get(entry.name) === 'main') continue;
         } catch { /* the draft is still readable without a registry record */ }

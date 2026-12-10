@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { briefCheck, reportCheck } from './brief-report.ts';
 import { directCount, directWork, leadCheckMayRunLong } from './lead-bash.ts';
-import { skillAccess, skillScriptAccess } from './run-record.ts';
+import { countTool, recordAccess, recordBrief, skillAccess, skillScriptAccess, toolAccess } from './run-record.ts';
 import { listedSkills } from './skill-list.ts';
 import { memberRunSignals, retroReport, roleSkills, statsReport } from './stats-report.ts';
 import type { RunStat } from './stats.ts';
 import { blenderSkillsDir } from './skills.ts';
-import { classifyLeadBash } from './lead-bash.ts';
+import { classifyLeadBash, leadBashBreakdown } from './lead-bash.ts';
 import { join } from 'node:path';
 
 test('retro shows sent checkpoint notices and suggests scoping only repository skills never read', () => {
@@ -221,7 +221,7 @@ test('mixed commands are separate and a measured long test stays direct work', (
     leadBash: { build: 1, test: 1, acceptance: 2, 'mixed-work': 20 } });
   const result = retroReport(run.team, [run]);
   assert.match(result, /builds 1, tests 1.*acceptance checks 2.*mixed shell calls 20 with work/);
-  assert.match(result, /20 mixed calls containing work.*long-running tests/);
+  assert.match(result, /20 mixed calls containing work.*acceptance calls/);
 });
 
 test('ANSI-C quotes are not classified, including after a line continuation', () => {
@@ -445,4 +445,42 @@ test('fresh members of one role are flagged only when sequential and reading the
   assert.match(signal, /mobile-dev runs mobile-dev-1 and mobile-dev-4 overlapped on 2 of 3/);
   assert.match(signal, /mobile-dev runs mobile-dev-2 and mobile-dev-4 overlapped/);
   assert.doesNotMatch(signal, /mobile-dev-1 and mobile-dev-2/);
+});
+
+
+test('lead telemetry preserves the work threshold and records mixed verification categories', () => {
+  const command = 'git merge topic && node --test one.test.ts && cat source.ts';
+  assert.deepEqual(leadBashBreakdown(command, 1000), { kind: 'mixed-work', parts: ['merge', 'short-test', 'work'] });
+  assert.deepEqual(leadBashBreakdown(command, 30_001), { kind: 'mixed-work', parts: ['merge', 'test', 'work'] });
+  const lead = recordedRun('lead', 'orchestrator');
+  for (let i = 0; i < 19; i++) countTool(lead, 'grep', { pattern: 'feature' }, undefined, { turn: i + 1, line: i + 2 });
+  countTool(lead, 'bash', { command: 'git status' });
+  assert.equal(directCount(lead), 19);
+  assert.doesNotMatch(retroReport(lead.team, [lead]), /ran 19 direct work calls/);
+  countTool(lead, 'bash', { command }, 1000, { turn: 20, line: 43 });
+  assert.equal(directCount(lead), 19);
+  assert.deepEqual(lead.leadChecks, { merge: 1, shortTest: 1, acceptance: 1 });
+  assert.deepEqual(lead.leadMixedParts, { merge: 1, 'short-test': 1, work: 1 });
+  assert.equal(lead.leadWorkSamples?.length, 4);
+  assert.match(retroReport(lead.team, [lead]), /ran 19 direct work calls .*1 mixed calls containing work.*Evidence: research line 2/);
+});
+
+test('skill accesses ignore placeholders, preserve archived collections, and measure reopens across resume', () => {
+  const access = (path: string) => toolAccess('read', { path }, []);
+  for (const path of ['/skills/*/SKILL.md', '/skills/**/SKILL.md', '/skills/<skill>/SKILL.md', '/skills/skill/SKILL.md']) {
+    assert.deepEqual(access(path), { skills: [], docs: [], scripts: [] });
+  }
+  const base = '~/.pi/managed-skills.archived-123/guide';
+  const script = toolAccess('bash', { command: `S=${base}; cat "$S/SKILL.md"; echo "$S/references/not-read.md"; grep foo "$S/references/setup.json"` }, []);
+  assert.deepEqual(script.skills.map(s => s.name), ['guide']);
+  assert.deepEqual(script.docs.map(s => s.file), ['references/setup.json']);
+  const member = recordedRun('task', 'task');
+  recordAccess(member, script, 1, 8, false);
+  member.turns = 1;
+  recordBrief(member, 'You are reviving a previous subagent conversation. Original run: task');
+  recordAccess(member, script, 2, 8, false);
+  recordAccess(member, access('/skills/new/SKILL.md'), 2, 12, false);
+  recordAccess(member, access('/skills/new/SKILL.md'), 3, 12, false);
+  assert.deepEqual(member.skills.read.map(s => [s.name, !!s.afterResume]), [['guide', false], ['guide', true], ['new', false], ['new', false]]);
+  assert.equal(member.skills.docs?.[1].afterResume, true);
 });

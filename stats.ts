@@ -2,7 +2,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { leadActivity, leadCheckMayRunLong, workBash, type Coordination, type WorkBash } from './lead-bash.ts';
+import { leadTrackDuration, type Coordination, type LeadBashPart, type LeadWorkSample, type WorkBash } from './lead-bash.ts';
 import { briefCheck, reportCheck } from './brief-report.ts';
 import { countTool, hasAccess, recordAccess, recordBrief, recordListedSkills, recordReadPath, scoutReadPath, textOf, toolAccess, type ToolSample } from './run-record.ts';
 import { isRevivalNotice } from './step.ts';
@@ -22,15 +22,16 @@ export const runPath = (dir: string, team: string, key: string, sessionId: strin
 // partial: a read tool call with a limit or an offset past the first line, or a shell command that
 // does not print the file whole (wc, ls, grep, head, sed -n and the like).
 // docs: how many documents the skill's folder held besides SKILL.md when it was read.
-export interface SkillRead { name: string; turn: number; chars: number; kind?: 'full' | 'partial'; partial?: boolean; docs?: number }
+export interface SkillRead { name: string; turn: number; chars: number; kind?: 'full' | 'partial'; partial?: boolean; docs?: number; afterResume?: true }
 // A document inside a skill's folder (references/…), which SKILL.md points to for part of the work.
-export interface SkillDoc { name: string; file: string; turn: number; kind?: 'reference'; partial?: boolean }
+export interface SkillDoc { name: string; file: string; turn: number; kind?: 'reference'; partial?: boolean; afterResume?: true }
 export type SkillSource = 'role' | 'optional' | 'repository' | 'instructions' | 'other';
 // One observation per distinct script named by an execution tool call, not proof of success.
 export interface SkillScript { name: string; file: string; turn: number }
 export interface RunStat {
   v: 1; team: string; teamKind?: 'main' | 'worktree'; preset: string; repo: string; role: string; key: string; sessionId: string;
   task?: string; startedAt: number; endedAt: number; state: string; resumed: boolean; models: string[];
+  resumeAfterTurn?: number;
   turns: number; tokens: { input: number; cacheRead: number; cacheWrite: number; output: number }; cost: number; maxContext: number;
   compactions?: number; lastOutputAt?: number; checkpoints?: CheckpointNotice[];
   // Tool calls by name, without skill reads. Older records lack it.
@@ -39,6 +40,9 @@ export interface RunStat {
   coordinationBash?: number; // Unsplit HAM/Git coordination in older records.
   coordination?: Partial<Record<Coordination, Partial<Record<'read' | 'bash', number>>>>;
   leadBash?: Partial<Record<WorkBash, number>>;
+  leadMixedParts?: Partial<Record<LeadBashPart, number>>;
+  leadChecks?: { merge: number; shortTest: number; acceptance: number };
+  leadWorkSamples?: LeadWorkSample[];
   // Leads only: each team_skills call, with the skills it showed in order. See skill-hits.ts.
   skillSearches?: SkillSearchRecord[];
   // Distinct files successfully opened with read by a scout, relative to its checkout when possible.
@@ -48,7 +52,7 @@ export interface RunStat {
   // Members only: headings the lead's brief left out, and required content missing from the final report.
   brief?: { chars: number; missing: string[]; unchecked?: 'file reference' };
   // skills: listed skills the report's Checks section names, to compare with the reads on record.
-  report?: { chars: number; missing: string[]; unchecked?: 'file reference'; skills?: string[]; structured?: { failed: number; notRun: number; unmet: number } };
+  report?: { chars: number; missing: string[]; unchecked?: 'file reference'; skills?: string[]; proseMissing?: string[]; structuredInvalid?: true; structured?: { failed: number; notRun: number; unmet: number } };
   quality?: RunQuality;
 }
 // The real location of a path that may not exist yet: its nearest existing parent is resolved through
@@ -70,7 +74,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   let lastFailedNoticeAt = -Infinity;
   let listed: { name: string; dir: string }[] = [];
   const pending = new Map<string, ToolSample>();
-  const timedChecks = new Map<string, unknown>();
+  const timedChecks = new Map<string, { args: unknown; turn: number }>();
   const file = () => stat && runPath(statsDir, stat.team, stat.key, stat.sessionId);
   const save = () => {
     const p = row();
@@ -134,7 +138,7 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
       const stored = readJson<RunStat>(file()!);
       if (stored?.sessionId === sessionId) {
         previous = stored;
-        stat = { ...stored, teamKind: blank.teamKind, resumed: true };
+        stat = { ...stored, teamKind: blank.teamKind, resumed: true, resumeAfterTurn: stored.turns };
       }
     } catch { unreadable = true; /* Mail can still recover sent checkpoints. */ }
     if (stat.role !== 'orchestrator') {
@@ -204,8 +208,9 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
   });
   pi.on('tool_execution_start', (e, ctx) => {
     if (stat) {
-      countTool(stat, e.toolName, e.args);
-      if (stat.role === 'orchestrator' && leadCheckMayRunLong(e.toolName, e.args)) timedChecks.set(e.toolCallId, e.args);
+      const turn = stat.turns + 1;
+      if (stat.role === 'orchestrator' && leadTrackDuration(e.toolName, e.args)) timedChecks.set(e.toolCallId, { args: e.args, turn });
+      else countTool(stat, e.toolName, e.args, undefined, { turn, callId: e.toolCallId });
     }
     if (stat && e.toolName === 'skill_skip') stat.skills.skip = String((e.args as { reason?: unknown } | undefined)?.reason ?? '').slice(0, 300);
     if (!stat) return;
@@ -214,13 +219,8 @@ export function trackRun(pi: ExtensionAPI, team: Team, row: () => Participant | 
     if (readPath || hasAccess(access)) pending.set(e.toolCallId, { access, turn: stat.turns + 1, readPath });
   });
   pi.on('tool_execution_end', e => {
-    if (timedChecks.has(e.toolCallId) && stat?.leadBash && e.durationMs !== undefined) {
-      const kind = leadActivity('bash', timedChecks.get(e.toolCallId), e.durationMs);
-      if (workBash(kind) && kind !== 'acceptance') {
-        stat.leadBash.acceptance = (stat.leadBash.acceptance ?? 0) - 1;
-        stat.leadBash[kind] = (stat.leadBash[kind] ?? 0) + 1;
-      }
-    }
+    const check = timedChecks.get(e.toolCallId);
+    if (stat && check) countTool(stat, e.toolName, check.args, e.durationMs ?? Infinity, { turn: check.turn, callId: e.toolCallId });
     timedChecks.delete(e.toolCallId);
     const entry = pending.get(e.toolCallId);
     pending.delete(e.toolCallId);

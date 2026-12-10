@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mainConfigPath, readJson } from './registry.ts';
 import { retroSchemaVersion, type RetroExport } from './retro-export.ts';
-import { checkRetroReport } from './retro-schema.ts';
+import { checkRetroReport, type RetroReport } from './retro-schema.ts';
 import { MEMBER_ENV } from './runtime/index.ts';
 
 const maxHosts = 16;
@@ -65,7 +65,7 @@ function remoteCommand(since: Date, now: Date, all: boolean) {
 
 type FailureKind = Extract<ReturnType<typeof checkRetroReport>, { kind: string }>['kind'] |
   'ssh-failed' | 'timeout' | 'too-large' | 'no-frame';
-type RemoteResult = { destination: string; report: RetroExport } | { destination: string; kind: FailureKind; error: string };
+type RemoteResult = { destination: string; report: RetroReport } | { destination: string; kind: FailureKind; error: string };
 const timeoutEnv = 'PI_TEAM_RETRO_SSH_TIMEOUT_MS';
 export function retroSshTimeout(env: NodeJS.ProcessEnv) {
   const value = env[timeoutEnv];

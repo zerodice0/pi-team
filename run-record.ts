@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { commandStart, shellStatements, shellWords } from './shell.ts';
-import { leadActivity, leadTool, memberReportPath, workBash } from './lead-bash.ts';
+import { leadActivity, leadBashBreakdown, leadTool, leadWorkSampleLimit, memberReportPath, researchTool, workBash, type LeadWorkSample } from './lead-bash.ts';
 import { briefCheck } from './brief-report.ts';
 import { isRevivalNotice } from './step.ts';
 import { isRepoSkill } from './skills.ts';
-import { escape, listedSkills, skillDocs } from './skill-list.ts';
+import { listedSkills, skillCollection, skillDocs, skillName } from './skill-list.ts';
 import type { Role } from './presets.ts';
 import type { RunStat, SkillScript, SkillSource } from './stats.ts';
 
@@ -28,14 +28,11 @@ export function recordListedSkills(stat: RunStat, prompt: string, checkout: stri
   return found.skills;
 }
 export function recordBrief(stat: RunStat, text: string) {
-  if (stat.role !== 'orchestrator' && isRevivalNotice(text)) { stat.resumed = true; return; }
+  if (stat.role !== 'orchestrator' && isRevivalNotice(text)) { stat.resumed = true; stat.resumeAfterTurn = stat.turns; return; }
   if (stat.task || (stat.role !== 'orchestrator' && stat.resumed)) return;
   stat.task = text.replace(/\s+/g, ' ').trim().slice(0, 240);
   if (stat.role !== 'orchestrator') stat.brief = briefCheck(text);
 }
-// The folder name before SKILL.md names the skill, wherever it lives (skills/, managed-skills.archived-*/)
-// and however the path is written ($S/<name>/SKILL.md in a shell command counts too).
-const skillPath = /(\$\{?)?([^\s"'`/${}]+)\}?\/SKILL\.md/g;
 type ListedSkill = { name: string; dir: string };
 type ScriptAccess = Omit<SkillScript, 'turn'>;
 
@@ -48,12 +45,12 @@ export function skillScriptAccess(tool: string, args: unknown, listed: ListedSki
   const dirName = (p: string) => basename(slash(p));
   const skillDir = (dir: string) => {
     const folder = dirName(dir);
-    if (!/^[\w.-]+$/.test(folder) || folder === '.' || folder === '..') return;
+    if (!literalSkillPath(dir) || !skillName(folder)) return;
     const expanded = dir.replace(/^~\//, `${process.env.HOME ?? '~'}/`);
-    const known = listed.find(s => slash(s.dir) === expanded) ?? listed.find(s => dirName(s.dir) === folder);
+    const known = listed.find(s => skillName(s.name) && slash(s.dir) === expanded) ?? listed.find(s => skillName(s.name) && dirName(s.dir) === folder);
     const exists = existsSync(join(expanded, 'SKILL.md'));
     if (known) return exists ? { name: known.name, dir: expanded } : known;
-    if (exists || /(?:^|\/)(?:role-skills|skills)\//.test(dir)) return { name: folder, dir: expanded };
+    if (exists || skillCollection(dirName(dirname(slash(dir))))) return { name: folder, dir: expanded };
   };
   const add = (name: string, file: string) => found.set(`${name}/${file}`, { name, file });
   const namedPath = (raw: string) => {
@@ -127,43 +124,60 @@ export function skillScriptAccess(tool: string, args: unknown, listed: ListedSki
   return [...found.values()];
 }
 
-// A shell command prints a file whole when the simple command that names it is a cat without a pipe.
-const printedWhole = (command: string, file: string) => command.split(/&&|\|\||;|\n/).some(part => part.includes(file) && /^\s*cat\s/.test(part) && !part.includes('|'));
-// What one read or bash call opened: skills by their SKILL.md, and documents inside a skill's folder.
-// One command can open several (`cat a/SKILL.md; cat b/SKILL.md b/references/x.md`); each is recorded.
-// `S=/…/toolkit; grep … $S/SKILL.md` names the skill in the variable's value, not in its name: a run
-// was recorded as reading a skill called "S".
-export const skillAccess = (tool: string, args: unknown, listed: { name: string; dir: string }[]) => {
+// Keep only literal paths, including paths under an archived skill collection. Never expand a glob.
+const literalSkillPath = (path: string) => !/[*?<>[\]{}$`\\]/.test(path) && !path.split('/').includes('..');
+const readers = new Set(['cat', 'sed', 'grep', 'rg', 'head', 'tail', 'wc', 'ls', 'less', 'more', 'bat', 'awk', 'stat']);
+export const skillAccess = (tool: string, args: unknown, listed: ListedSkill[]) => {
   const a = args as { path?: unknown; command?: unknown; offset?: unknown; limit?: unknown } | undefined;
-  const bash = tool === 'bash';
-  const text = String(bash ? a?.command ?? '' : a?.path ?? '');
-  const ranged = !bash && ((a?.limit !== undefined && a.limit !== null) || Number(a?.offset ?? 1) > 1);
-  const partial = (file: string) => bash ? !printedWhole(text, file) : ranged;
   const skills = new Map<string, { partial: boolean; dir?: string }>();
   const docs = new Map<string, { name: string; file: string; partial: boolean }>();
-  const add = (name: string, file: string, dir?: string) => {
-    const now = partial(file);
-    const had = skills.get(name);
-    skills.set(name, { partial: had ? had.partial && now : now, dir: dir ?? had?.dir });
-  };
-  for (const m of text.matchAll(skillPath)) {
-    if (!m[1]) {
-      const known = listed.find(s => basename(s.dir) === m[2]);
-      add(known?.name ?? m[2], `${m[2]}/SKILL.md`, known?.dir);
-      continue;
+  const named = new Map(listed.filter(s => skillName(s.name)).map(s => [basename(s.dir), s]));
+  const add = (path: string, partial: boolean) => {
+    if (!literalSkillPath(path)) return;
+    const parts = path.replace(/^@/, '').split('/');
+    const file = parts.at(-1);
+    if (file === 'SKILL.md') {
+      const folder = parts.at(-2) ?? '';
+      const known = named.get(folder);
+      if (!known && !(skillName(folder) && skillCollection(parts.at(-3) ?? ''))) return;
+      const name = known?.name ?? folder;
+      skills.set(name, { partial: (skills.get(name)?.partial ?? true) && partial, dir: known?.dir });
+      return;
     }
-    if (!/^[A-Za-z_]\w*$/.test(m[2])) continue;
-    const value = new RegExp(`(?:^|[\\s;&(])${m[2]}=["']?([^\\s"';&)]+)`).exec(text)?.[1];
-    const folder = value?.replace(/\/+$/, '').split('/').pop();
-    if (folder) add(listed.find(s => basename(s.dir) === folder)?.name ?? folder, m[0]);
+    // References can be non-Markdown files, while other documents require a Markdown extension.
+    for (let i = parts.length - 2; i >= 0; i--) {
+      const folder = parts[i];
+      const known = named.get(folder);
+      if (!known && !(skillName(folder) && skillCollection(parts[i - 1] ?? ''))) continue;
+      const file = parts.slice(i + 1).join('/');
+      if (!/^(?:references\/[\w./-]+|[\w./-]+\.md)$/.test(file) || file.endsWith('/')) continue;
+      const name = known?.name ?? folder;
+      const key = `${name}/${file}`;
+      docs.set(key, { name, file, partial: (docs.get(key)?.partial ?? true) && partial });
+      return;
+    }
+  };
+  if (tool === 'read' && typeof a?.path === 'string') add(a.path, a.limit != null || Number(a.offset ?? 1) > 1);
+  if (tool === 'bash' && typeof a?.command === 'string') {
+    const vars = new Map<string, string>();
+    const expand = (text: string) => text.replace(/\$\{(\w+)\}|\$(\w+)/g, (full, a: string, b: string) =>
+      vars.get(a ?? b) ?? ((a ?? b) === 'HOME' ? '~' : full));
+    for (const { text, after } of shellStatements(a.command.replace(/\\\r?\n/g, ''))) {
+      const words = shellWords(text);
+      const start = commandStart(words);
+      for (const { value } of words.slice(0, start)) {
+        const m = /^([A-Za-z_]\w*)=(.*)$/.exec(value);
+        if (m) vars.set(m[1], expand(m[2].replace(/^(['"])(.*)\1$/, '$2')));
+      }
+      const program = basename(words[start]?.value ?? '');
+      if (!readers.has(program)) continue;
+      for (const word of words.slice(start + 1)) {
+        if (/^[<>]/.test(word.raw)) break;
+        if (!word.value.startsWith('-')) add(word.raw.startsWith("'") ? word.value : expand(word.value), program !== 'cat' || after === '|');
+      }
+    }
   }
-  // Documents are matched by a listed skill's folder name, so a relative path after `cd skills` counts.
-  // Markdown can be anywhere in the skill; files under references need not be Markdown.
-  for (const s of listed) for (const m of text.matchAll(new RegExp(`(?:^|[\\s/"'\`=])${escape(basename(s.dir))}/(references/[\\w./-]+|[\\w./-]+\\.md)(?=$|[^\\w./-])`, 'g'))) {
-    if (basename(m[1]) === 'SKILL.md' || m[1].endsWith('/') || m[1].split('/').includes('..')) continue;
-    docs.set(`${s.name}/${m[1]}`, { name: s.name, file: m[1], partial: partial(`${basename(s.dir)}/${m[1]}`) });
-  }
-  return { skills: [...skills].map(([name, v]) => ({ name, partial: v.partial, dir: v.dir })), docs: [...docs.values()] };
+  return { skills: [...skills].map(([name, v]) => ({ name, ...v })), docs: [...docs.values()] };
 };
 export const toolAccess = (tool: string, args: unknown, listed: ListedSkill[]) => ({
   ...(tool === 'read' || tool === 'bash' ? skillAccess(tool, args, listed) : { skills: [], docs: [] }),
@@ -182,19 +196,44 @@ export const recordAccess = (stat: RunStat, access: Access, turn: number, chars:
   }
   if (isError) return;
   const share = Math.round(chars / Math.max(1, access.skills.length + access.docs.length));
+  const beforeResume = (t: number) => stat.resumeAfterTurn !== undefined && t <= stat.resumeAfterTurn && turn > stat.resumeAfterTurn;
   for (const r of access.skills) {
     const docs = r.dir ? skillDocs(r.dir).length : 0;
-    stat.skills.read.push({ name: r.name, turn, chars: share, kind: r.partial ? 'partial' : 'full', ...(r.partial ? { partial: true } : {}), ...(docs ? { docs } : {}) });
+    const afterResume = stat.skills.read.some(prior => prior.name === r.name && beforeResume(prior.turn));
+    stat.skills.read.push({ name: r.name, turn, chars: share, kind: r.partial ? 'partial' : 'full', ...(r.partial ? { partial: true } : {}), ...(docs ? { docs } : {}), ...(afterResume ? { afterResume: true } : {}) });
     extra(r.name);
   }
-  if (access.docs.length) stat.skills.docs = [...(stat.skills.docs ?? []), ...access.docs.map(d => ({ name: d.name, file: d.file, turn, kind: 'reference' as const, ...(d.partial ? { partial: true } : {}) }))];
+  if (access.docs.length) stat.skills.docs = [...(stat.skills.docs ?? []), ...access.docs.map(d => ({ name: d.name, file: d.file, turn, kind: 'reference' as const, ...(d.partial ? { partial: true } : {}),
+    ...(stat.skills.docs?.some(prior => prior.name === d.name && prior.file === d.file && beforeResume(prior.turn)) ? { afterResume: true as const } : {}) }))];
 };
-export const countTool = (stat: RunStat, tool: string, args: unknown, durationMs?: number) => {
-  const kind = leadTool(tool) ? leadActivity(tool, args, durationMs) : undefined;
+export const countTool = (stat: RunStat, tool: string, args: unknown, durationMs?: number, evidence?: Pick<LeadWorkSample, 'turn' | 'line' | 'callId'>) => {
+  const bash = tool === 'bash' ? leadBashBreakdown(String((args as { command?: unknown } | undefined)?.command ?? ''), durationMs) : undefined;
+  const kind = bash ? bash.kind : tool === 'read' ? leadActivity(tool, args, durationMs) : undefined;
   if (kind === 'skill') return;
   stat.tools ??= {};
   stat.tools[tool] = (stat.tools[tool] ?? 0) + 1;
-  if (stat.role !== 'orchestrator' || !leadTool(tool)) return;
+  if (stat.role !== 'orchestrator') return;
+  const sampleKind = kind === 'build' || kind === 'test' || kind === 'mixed-work' ? kind
+    : kind !== undefined ? undefined : researchTool(tool) ? 'research' : tool === 'edit' || tool === 'write' ? 'edit' : tool === 'bash' ? 'shell' : undefined;
+  if (evidence && sampleKind) {
+    const samples = stat.leadWorkSamples ??= [];
+    if (samples.length < leadWorkSampleLimit && samples.filter(s => s.kind === sampleKind).length < 3) samples.push({
+      kind: sampleKind, tool, turn: evidence.turn, line: evidence.line,
+      callId: typeof evidence.callId === 'string' && /^[\w.-]{1,255}$/.test(evidence.callId) ? evidence.callId : undefined,
+    });
+  }
+  if (bash) {
+    const { parts } = bash;
+    const checks = stat.leadChecks ??= { merge: 0, shortTest: 0, acceptance: 0 };
+    if (parts.includes('merge')) checks.merge++;
+    if (parts.includes('short-test')) checks.shortTest++;
+    if (parts.includes('acceptance')) checks.acceptance++;
+    if (parts.length > 1) {
+      const mixed = stat.leadMixedParts ??= {};
+      for (const part of parts) mixed[part] = (mixed[part] ?? 0) + 1;
+    }
+  }
+  if (!leadTool(tool)) return;
   if (kind === 'watch') { stat.watchBash = (stat.watchBash ?? 0) + 1; return; }
   if (workBash(kind)) {
     stat.leadBash ??= {};

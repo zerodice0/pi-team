@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -8,6 +8,7 @@ import { standalonePresetShow, standaloneRetro } from './index.ts';
 import { presetCatalog, roleAgent } from './presets.ts';
 import { retroExport } from './retro-export.ts';
 import { mergeRetros, readRetroHosts, remoteRetroWindow, retroSshTimeout, saveRetroJson, validateRetroHosts } from './retro-hosts.ts';
+import { validateBaselineRetroReport } from './tests/retro-schema-baseline.ts';
 import { validateRetroReport } from './retro-schema.ts';
 import { roleSkillCatalog } from './skills.ts';
 import { retroOptions } from './weekly-retro.ts';
@@ -95,7 +96,7 @@ test('retro joins saved drafts, current measurements, run snapshots and local se
   assert.equal(d.checks.brief.remeasured, 2);
   assert.equal(d.checks.report.remeasured, 2);
   assert.deepEqual(d.skillUse.items.find(r => r.name === 'guide')?.sources, { repository: 1 });
-  assert.deepEqual(d.skillUse.items.find(r => r.name === 'guide')?.reads, { full: 1, partial: 1, reference: 1, partialReference: 1, scripts: 0 });
+  assert.deepEqual(d.skillUse.items.find(r => r.name === 'guide')?.reads, { full: 1, partial: 1, reference: 1, partialReference: 1, scripts: 0, rereadAfterResume: 0 });
   assert.equal(d.skillUse.items.find(r => r.name === 'extra')?.unlistedUseRuns, 1);
   assert.equal(d.sequentialReadOverlap.items[0]?.shared, 3);
   assert.doesNotMatch(JSON.stringify(d), /PRIVATE MESSAGE|Finished\.|Goal: implement/);
@@ -106,6 +107,21 @@ test('retro joins saved drafts, current measurements, run snapshots and local se
   extra.worktreeDrafts.items[0].current.rawTranscript = 'PRIVATE MESSAGE';
   extra.skillUse.items[0].sources.rawTranscript = 'PRIVATE MESSAGE';
   assert.deepEqual(validateRetroReport(JSON.stringify(extra), since, now), wire);
+  const old = validateBaselineRetroReport(JSON.stringify(wire), since, now);
+  assert.ok(old);
+  const withoutNew = structuredClone(wire);
+  delete withoutNew.reviews;
+  for (const field of ['sessionsResolvedViaArchive', 'sessionsNotFound', 'sessionReadErrors', 'sessionsWithoutReference']) delete withoutNew.coverage[field];
+  for (const row of withoutNew.coverage.missingSessions.items) delete row.reason;
+  for (const row of withoutNew.worktreeDrafts.items) { delete row.current.leadWork; delete row.current.signals.basis; }
+  delete withoutNew.checks.brief.content;
+  delete withoutNew.checks.brief.missingInForm;
+  delete withoutNew.checks.report.format;
+  for (const row of withoutNew.checks.examples.items) { delete row.briefContent; delete row.proseMissing; }
+  delete withoutNew.skillUse.unresolvedNames;
+  for (const row of withoutNew.skillUse.items) delete row.reads.rereadAfterResume;
+  assert.deepEqual(old, withoutNew);
+  assert.deepEqual(validateRetroReport(JSON.stringify(old), since, now), old);
   const invalid = (edit: (copy: typeof wire) => void) => {
     const copy = structuredClone(wire);
     edit(copy);
@@ -258,4 +274,93 @@ test('each built-in preset lists the bundled retro review skill for both roles i
       assert.doesNotMatch(agent.systemPrompt, /Core skill team-retro-review/);
     }
   }
+});
+
+
+test('an archive recovers only the registered team session without following links', async t => {
+  const { root, write, draft, exportJson } = fixture(t);
+  draft('work', ['Old signal.']);
+  draft('unregistered', []);
+  write('archive/work/team.json', { id: 'work', kind: 'worktree', preset: 'mix' });
+  const recorded = (name: string, sessionFile?: string, team = 'work') => write(`archive/${team}/members/${name}.json`, {
+    sessionId: name, key: name, role: 'task', at: at(2), state: 'done', sessionFile,
+  });
+  const stat = (name: string) => write(`stats/${name}.json`, { v: 1, team: 'work', role: 'task', sessionId: name, key: name,
+    state: 'done', startedAt: at(1), endedAt: at(2), turns: 1, cost: 1, checkpoints: [{ at: at(1), level: 1, mailId: name, cost: 1, turns: 1, compactions: 1 }] });
+  const good = write('archive/work/sessions/good.jsonl', jsonl([turn(1, 1)]));
+  recorded('good', join(root, 'work/sessions/good.jsonl'));
+  recorded('link', join(root, 'work/sessions/link.jsonl'));
+  symlinkSync(good, join(root, 'archive/work/sessions/link.jsonl'));
+  for (const [key, path] of [['other', `${root}/other/sessions/good.jsonl`], ['traversal', `${root}/work/../work/sessions/good.jsonl`],
+    ['missing', `${root}/work/sessions/missing.jsonl`]]) recorded(key, path);
+  recorded('empty');
+  stat('good'); stat('missing');
+  write('archive/unregistered/sessions/good.jsonl', jsonl([turn(1, 1)]));
+  recorded('unregistered', join(root, 'unregistered/sessions/good.jsonl'), 'unregistered');
+  write('archive/linked/team.json', { id: 'linked', kind: 'worktree', preset: 'mix' });
+  symlinkSync(join(root, 'archive/work/sessions'), join(root, 'archive/linked/sessions'));
+  recorded('linked-dir', join(root, 'linked/sessions/good.jsonl'), 'linked');
+  const d = await exportJson();
+  assert.deepEqual([d.coverage.sessionsResolvedViaArchive, d.coverage.sessionsNotFound, d.coverage.sessionReadErrors, d.coverage.sessionsWithoutReference], [1, 4, 2, 1]);
+  const current = d.worktreeDrafts.items.find(row => row.team === 'work')!.current;
+  assert.equal(current.measuredSessions, 1);
+  assert.equal(current.savedStatsFallback, 1);
+  assert.equal(current.signals.basis[current.signals.items.findIndex(s => s.startsWith('missing (task) sent'))], 'saved');
+  assert.equal(d.expensiveRuns.items.find(row => row.member === 'good')?.path, good);
+});
+
+test('review state requires role, call pairing, and run evidence', async t => {
+  const { write, exportJson } = fixture(t);
+  const lead = (team: string, entries: object[]) => {
+    write(`${team}/team.json`, { id: team, kind: 'main', preset: 'mix' });
+    const sessionFile = write(`${team}.jsonl`, jsonl(entries));
+    write(`${team}/lead.json`, { sessionId: 'lead', key: 'lead', role: 'orchestrator', at: at(3), state: 'working', sessionFile });
+  };
+  const call = (role: string, name = 'member_run') => entry(1, { role: 'assistant', content: [{ type: 'toolCall', name, id: 'call', arguments: { role } }] });
+  const err = (toolCallId: string) => entry(2, { role: 'toolResult', toolName: 'member_run', toolCallId, isError: true });
+  lead('ordinary', [call('task'), err('call')]);
+  lead('refused', [call('ux-reviewer'), err('call')]);
+  lead('unpaired', [call('reviewer'), err('other')]);
+  lead('legacy', [call('reviewer', 'subagent')]);
+  for (const [team, state, result] of [['ended', 'failed', ''], ['working', 'working', ''], ['complete', 'done', '## Result: Reviewed.']]) {
+    lead(team, [call('reviewer'), err('call')]);
+    write(`${team}/members/review.json`, { sessionId: 'review', key: 'review', role: 'reviewer', at: at(3), state, result });
+  }
+  const d = await exportJson();
+  const rows = Object.fromEntries(d.reviews.items.map(row => [row.team, row]));
+  assert.equal(rows.ordinary.state, 'notRequested');
+  assert.equal(rows.refused.state, 'startFailed');
+  assert.equal(rows.unpaired.state, 'unknown');
+  assert.equal(rows.legacy.state, 'unknown');
+  assert.equal(rows.ended.state, 'unknown');
+  assert.equal(rows.ended.endedWithoutReport, 1);
+  assert.equal(rows.working.state, 'unknown');
+  assert.equal(rows.working.inProgress, 1);
+  assert.equal(rows.complete.state, 'completed');
+  const wire = JSON.parse(JSON.stringify(d));
+  assert.equal(wire.reviews.counts.intentionallySkipped, 0);
+  wire.reviews.items[0].state = 'intentionallySkipped';
+  assert.ok(validateRetroReport(JSON.stringify(wire), since, now));
+  wire.reviews.omitted++;
+  assert.equal(validateRetroReport(JSON.stringify(wire), since, now), undefined);
+});
+
+test('brief format and prose checks do not change reported structured outcomes', async t => {
+  const { write, exportJson } = fixture(t);
+  write('work/team.json', { id: 'work', kind: 'worktree', preset: 'mix' });
+  const block = (result: string) => `\n\n\`\`\`acceptance-report\n${JSON.stringify({ commandsRun: [{ command: 'test', result, summary: 'fixture' }], diffSummary: 'fixture' })}\n\`\`\``;
+  const result = '## Result\nFinished.\n## Checks\nRecorded.\n## Open issues\nNone.\n## Changed files\nNone.\n## Artifacts\nNone.' + block('failed') + block('not-run') + block('passed') + '\n\n```acceptance-report\ninvalid\n```';
+  const sessionFile = write('format.jsonl', jsonl([user(1, 'Please update the test. This is not a standard brief.'),
+    entry(2, { role: 'assistant', content: result, stopReason: 'stop' })]));
+  write('work/members/format.json', { sessionId: 'format', key: 'format', role: 'task', at: at(2), state: 'done', sessionFile, result });
+  write('stats/format.json', { v: 1, team: 'work', role: 'task', sessionId: 'format', key: 'format', state: 'done', startedAt: at(1), endedAt: at(2), turns: 1, cost: 1 });
+  const d = await exportJson();
+  assert.equal(d.checks.brief.missing.Limits, 0);
+  assert.deepEqual(d.checks.examples.items.find(e => e.kind === 'brief:notStandard')?.missing, []);
+  assert.equal(d.checks.brief.content.notAssessed, 1);
+  assert.equal(d.checks.report.format.proseComplete, 1);
+  assert.equal(d.checks.report.format.structuredInvalid, 1);
+  assert.equal(d.checks.report.failed, 1);
+  assert.equal(d.checks.report.notRun, 1);
+  assert.ok(d.checks.examples.items.some(row => row.kind === 'report:structured-open'));
 });

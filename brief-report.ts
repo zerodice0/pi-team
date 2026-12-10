@@ -75,9 +75,17 @@ function acceptanceReport(json: string): Acceptance | undefined {
 const reportReference = new RegExp(String.raw`^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:Full report|전체 보고서)(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*${briefPath}[ \t]*$`, 'im');
 export const reportCheck = (result: string | undefined, skillNames: string[] = [], filesRequired = true): NonNullable<RunStat['report']> => {
   const sections = reportHeadings.map((): string[] => []);
-  let evidence: Acceptance | undefined;
+  const evidence: Acceptance[] = [];
+  let structuredInvalid = false;
+  const openings = (result ?? '').match(/^[ \t]*(?:`{3,}|~{3,})[ \t]*acceptance-report[ \t]*\r?$/gm)?.length ?? 0;
+  let closed = 0;
   const text = (result ?? '').replace(/^[ \t]*(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^[ \t]*\1[ \t]*\r?$/gm, (_block, _fence, label: string, json: string) => {
-    if (label.trim() === 'acceptance-report') evidence = acceptanceReport(json);
+    if (label.trim() === 'acceptance-report') {
+      closed++;
+      const block = acceptanceReport(json);
+      if (block) evidence.push(block);
+      else structuredInvalid = true;
+    }
     return '';
   });
   let section = -1;
@@ -105,22 +113,26 @@ export const reportCheck = (result: string | undefined, skillNames: string[] = [
     if (absence) sections[absence[0]].push(line);
     else if (section >= 0 && line) sections[section].push(line);
   }
-  let structured: NonNullable<RunStat['report']>['structured'];
-  if (evidence) {
-    const commands = evidence.commandsRun ?? [];
-    sections[0].push(...[evidence.diffSummary, ...(evidence.criteriaSatisfied ?? []).map(c => c.evidence)].filter(nonblank));
-    sections[1].push(...(evidence.validationOutput ?? []).filter(nonblank), ...commands.map(c => `${c.command}: ${c.result} (${c.summary})`));
-    if (evidence.residualRisks || evidence.reviewFindings) sections[2].push('Structured risks or review findings reported');
-    if (evidence.changedFiles) sections[3].push('Structured changed files reported');
-    structured = { failed: commands.filter(c => c.result === 'failed').length, notRun: commands.filter(c => c.result === 'not-run').length,
-      unmet: (evidence.criteriaSatisfied ?? []).filter(c => c.status === 'not-satisfied').length };
+  const missing = () => reportHeadings.filter((_, i) => (filesRequired || i < 3) && !sections[i].length);
+  const proseMissing = missing();
+  const structured = evidence.length ? { failed: 0, notRun: 0, unmet: 0 } : undefined;
+  for (const block of evidence) {
+    const commands = block.commandsRun ?? [];
+    sections[0].push(...[block.diffSummary, ...(block.criteriaSatisfied ?? []).map(c => c.evidence)].filter(nonblank));
+    sections[1].push(...(block.validationOutput ?? []).filter(nonblank), ...commands.map(c => `${c.command}: ${c.result} (${c.summary})`));
+    if (block.residualRisks || block.reviewFindings) sections[2].push('Structured risks or review findings reported');
+    if (block.changedFiles) sections[3].push('Structured changed files reported');
+    structured!.failed += commands.filter(c => c.result === 'failed').length;
+    structured!.notRun += commands.filter(c => c.result === 'not-run').length;
+    structured!.unmet += (block.criteriaSatisfied ?? []).filter(c => c.status === 'not-satisfied').length;
   }
   // Names match as whole words, so blender-export is not found in blender-export-pipeline.
   const reference = reportReference.test(text);
   const checks = sections[1].length ? sections[1].join('\n') : reference ? '' : text;
   const skills = skillNames.filter(n => new RegExp(`(?<![\\w-])${escape(n)}(?![\\w-])`).test(checks));
-  return { chars: result?.length ?? 0, missing: reference ? [] : reportHeadings.filter((_, i) => (filesRequired || i < 3) && !sections[i].length),
-    ...(reference ? { unchecked: 'file reference' } : {}), ...(skills.length ? { skills } : {}), ...(structured ? { structured } : {}) };
+  return { chars: result?.length ?? 0, missing: reference ? [] : missing(),
+    ...(reference ? { unchecked: 'file reference' } : { proseMissing }), ...(skills.length ? { skills } : {}),
+    ...(structured ? { structured } : {}), ...(structuredInvalid || openings > closed ? { structuredInvalid: true } : {}) };
 };
 // Briefs written before the standard form use other headings; judge missing headings only on briefs
 // that follow the form at all. A report is silent when the member left almost no final text.

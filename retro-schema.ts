@@ -1,6 +1,7 @@
-import { Type, type TSchema } from 'typebox';
+import { Type, type Static, type TSchema } from 'typebox';
 import { Check, Clean, Errors } from 'typebox/value';
-import { retroLimits, retroSchemaVersion, type RetroExport } from './retro-export.ts';
+import { retroLimits, retroSchemaVersion, reviewStates } from './retro-export.ts';
+import { leadBashParts, leadWorkKinds, leadWorkSampleLimit } from './lead-bash.ts';
 import { skillSearchMethods } from './skill-hits.ts';
 import { briefHeadings, reportHeadings } from './brief-report.ts';
 
@@ -21,6 +22,18 @@ const evidence = { ...participant, path, line: positive };
 const bySide = Type.Object(counts(['lead', 'member']));
 const signals = Type.Object(table(Type.String({ minLength: 1, maxLength: 400 }), retroLimits.signals));
 
+const enumeration = <const K extends string>(items: readonly K[]) => Type.Enum([...items]);
+const mode = enumeration(['main', 'worktree', 'unknown']);
+const optionalCounts = (keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, Type.Optional(count)]));
+const leadWork = Type.Object({
+  ...counts(['research', 'edits', 'shell', 'build', 'test', 'acceptance', 'git', 'watch', 'mixedWork', 'mixedActivity', 'mixedCoordination', 'legacyCoordination']),
+  checks: Type.Optional(Type.Object(counts(['merge', 'shortTest', 'acceptance']))),
+  mixedParts: Type.Object(optionalCounts(leadBashParts)),
+  evidence: Type.Object(table(Type.Object({ member: label(), kind: enumeration(leadWorkKinds), tool: label(), turn: count,
+    path: Type.Optional(path), line: Type.Optional(positive), callId: Type.Optional(label()),
+  }), leadWorkSampleLimit)),
+});
+
 // Project untrusted reports onto the public export fields, including at nested levels.
 const schema = Type.Object({
   schemaVersion: Type.Literal(retroSchemaVersion), host: label(),
@@ -28,11 +41,14 @@ const schema = Type.Object({
   coverage: Type.Object({
     ...counts(['registeredMainTeams', 'knownMainTeams', 'teamsWithRunsOrDrafts', 'sessionsRead', 'unreadableDirectories',
       'unreadableParticipantRecords', 'sessionsUnreadable', 'malformedLines', 'untimedEntries', 'runStatsWithoutSessionRef']),
-    missingSessions: Type.Object(table(Type.Object({ ...participant, path: Type.Optional(path) }))),
+    ...optionalCounts(['sessionsResolvedViaArchive', 'sessionsNotFound', 'sessionReadErrors', 'sessionsWithoutReference']),
+    missingSessions: Type.Object(table(Type.Object({ ...participant, path: Type.Optional(path),
+      reason: Type.Optional(enumeration(['not-found', 'read-error', 'no-reference'])) }))),
   }),
   worktreeDrafts: Type.Object({ ...table(Type.Object({ team: label(), path, savedAt: iso,
     saved: Type.Object({ runs: count, turns: count, cost: number, signals }),
-    current: Type.Object({ ...totals, ...counts(['measuredSessions', 'savedStatsFallback', 'directLeadCalls']), signals }),
+    current: Type.Object({ ...totals, ...counts(['measuredSessions', 'savedStatsFallback', 'directLeadCalls']), leadWork: Type.Optional(leadWork),
+      signals: Type.Object({ ...signals.properties, basis: Type.Optional(Type.Array(enumeration(['saved', 'measured', 'mixed']), { maxItems: retroLimits.signals })) }) }),
   })), savedTotals: Type.Object({ runs: count, cost: number }) }),
   mainActivity: Type.Object({ memberStatsOnly: Type.Literal(true), ...counts(['activeTeams', 'teamsWithRuns', 'inProgress']),
     startedInWindow: Type.Object(totals), overlappingWindow: Type.Object(totals),
@@ -53,21 +69,27 @@ const schema = Type.Object({
     examples: Type.Object(table(Type.Object(evidence), 2 * retroLimits.evidence)),
   }))) }),
   checks: Type.Object({
-    brief: Type.Object({ ...counts(['complete', 'partial', 'notStandard', 'fileReference', 'unavailable', 'remeasured']), missing: Type.Object(counts(briefHeadings)) }),
+    brief: Type.Object({ ...counts(['complete', 'partial', 'notStandard', 'fileReference', 'unavailable', 'remeasured']), missing: Type.Object(counts(briefHeadings)), missingInForm: Type.Optional(Type.Object(counts(briefHeadings))),
+      content: Type.Optional(Type.Object(counts(['notAssessed', 'externalUnverified', 'unavailable']))) }),
     report: Type.Object({ ...counts(['complete', 'incomplete', 'silent', 'unfinished', 'unavailable', 'remeasured', 'structured', 'failed', 'notRun', 'unmet']),
-      missing: Type.Object(counts(reportHeadings)) }),
+      missing: Type.Object(counts(reportHeadings)),
+      format: Type.Optional(Type.Object(counts(['proseComplete', 'proseIncomplete', 'proseUnknown', 'structuredValid', 'structuredInvalid', 'structuredOpen']))) }),
     examples: Type.Object(table(Type.Object({ ...evidence, kind: label(),
+      briefContent: Type.Optional(enumeration(['notAssessed', 'externalUnverified', 'unavailable'])),
+      proseMissing: Type.Optional(Type.Array(enumeration(reportHeadings), { maxItems: reportHeadings.length })),
       missing: Type.Array(Type.String({ enum: [...briefHeadings, ...reportHeadings] }), { maxItems: briefHeadings.length }),
     }))),
   }),
-  skillUse: Type.Object(table(Type.Object({ role: label(), name: label(), ...counts(['listedRuns', 'unlistedUseRuns', 'coreRuns', 'fullReadRuns']),
+  skillUse: Type.Object({ ...table(Type.Object({ role: label(), name: label(), ...counts(['listedRuns', 'unlistedUseRuns', 'coreRuns', 'fullReadRuns']),
     sources: Type.Object(Object.fromEntries(['role', 'optional', 'repository', 'instructions', 'other', 'unknown'].map(key => [key, Type.Optional(count)]))),
-    reads: Type.Object(counts(['full', 'partial', 'reference', 'partialReference', 'scripts'])),
-  }))),
+    reads: Type.Object({ ...counts(['full', 'partial', 'reference', 'partialReference', 'scripts']), rereadAfterResume: Type.Optional(count) }),
+  })), unresolvedNames: Type.Optional(count) }),
   // Optional so a report from a host that has not recorded team_skills calls yet still validates.
   skillSearch: Type.Optional(Type.Object({ calls: count, uses: count, unsearched: count, minUses: positive, comparable: Type.Boolean(),
-    groups: Type.Array(Type.Object({ method: Type.Union(skillSearchMethods.map(m => Type.Literal(m))), ...counts(['calls', 'uses', 'hit1', 'hit3', 'hitLimit', 'notShown']) }),
+    groups: Type.Array(Type.Object({ method: enumeration(skillSearchMethods), ...counts(['calls', 'uses', 'hit1', 'hit3', 'hitLimit', 'notShown']) }),
       { maxItems: skillSearchMethods.length }) })),
+  reviews: Type.Optional(Type.Object({ ...table(Type.Object({ team: label(), mode, state: enumeration(reviewStates),
+    ...counts(['completedRuns', 'endedWithoutReport', 'inProgress', 'attempts', 'failedStarts']) })), counts: Type.Object(counts(reviewStates)) })),
   sequentialReadOverlap: Type.Object(table(Type.Object({ team: label(), role: label(), first: label(), next: label(), shared: count, smaller: count,
     firstPath: Type.Optional(path), nextPath: Type.Optional(path),
   }))),
@@ -80,6 +102,8 @@ function consistentTables(value: unknown): boolean {
   return Object.values(value).every(consistentTables);
 }
 
+export type RetroReport = Static<typeof schema>;
+
 type ReportFailure = { kind: 'truncated-json' | 'invalid-json' | 'schema-version' | 'schema' | 'window'; detail: string };
 
 function endedEarly(error: unknown, length: number) {
@@ -90,7 +114,7 @@ function endedEarly(error: unknown, length: number) {
   return error.message === 'Unexpected end of JSON input' || (at !== null && Number(at[1]) === length);
 }
 
-export function checkRetroReport(text: string, since: Date, until: Date): { report: RetroExport } | ReportFailure {
+export function checkRetroReport(text: string, since: Date, until: Date): { report: RetroReport } | ReportFailure {
   let data: unknown;
   try { data = JSON.parse(text); }
   catch (error) {
@@ -111,11 +135,11 @@ export function checkRetroReport(text: string, since: Date, until: Date): { repo
     if (data.window.since !== since.toISOString() || data.window.until !== until.toISOString()) {
       return { kind: 'window', detail: 'retrospective time window mismatch' };
     }
-    return { report: report as RetroExport };
+    return { report: report as RetroReport };
   } catch { return { kind: 'schema', detail: 'retrospective schema mismatch' }; }
 }
 
-export function validateRetroReport(text: string, since: Date, until: Date): RetroExport | undefined {
+export function validateRetroReport(text: string, since: Date, until: Date): RetroReport | undefined {
   const result = checkRetroReport(text, since, until);
   if ('report' in result) return result.report;
 }

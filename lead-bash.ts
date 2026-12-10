@@ -6,11 +6,13 @@ const gitCoordination = new Set(['commit', 'add', 'merge', 'rebase', 'cherry-pic
 const gitValueOptions = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
 const pythonOptions = new Set(['-B', '-E', '-I', '-s', '-S', '-u']);
 export type Coordination = 'reports' | 'ham' | 'git' | 'team' | 'mixed';
+export const leadBashParts = ['reports', 'ham', 'git', 'merge', 'team', 'watch', 'acceptance', 'short-test', 'build', 'test', 'skill', 'work'] as const;
+export type LeadBashPart = typeof leadBashParts[number];
 export type LeadBash = Coordination | 'watch' | 'acceptance' | 'build' | 'test' | 'skill' | 'mixed-work' | 'mixed-activity';
 export const leadTeamPath = (path: string) =>
   /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,32}\/(?:lead|team|members)\.json$/.test(path) && !/(?:^|\/)\.\.(?:\/|$)/.test(path);
 export const memberReportPath = memberResultPath;
-function simpleActivity(words: string[]): Coordination | 'git-check' | 'skill' | undefined {
+function simpleActivity(words: string[]): Coordination | 'merge' | 'git-check' | 'skill' | undefined {
   const [program, ...args] = words;
   const name = program?.split('/').pop();
   if (name === 'herdr_agent_messenger.py') return 'ham';
@@ -43,7 +45,7 @@ function simpleActivity(words: string[]): Coordination | 'git-check' | 'skill' |
   if (options.includes('--dry-run') || (['add', 'push'].includes(verb) && options.includes('-n')) ||
       (verb === 'stash' && ['list', 'show'].includes(sub)) || (verb === 'worktree' && (sub === 'list' || (sub === 'prune' && options.includes('-n')))) ||
       (verb === 'tag' && (!sub || options.some(o => /^(?:-l|--(?:list|contains|no-contains|merged|no-merged|points-at))(?:=|$)/.test(o))))) return;
-  if (gitCoordination.has(verb) || (verb === 'apply' && options.includes('--cached') && !options.includes('--check'))) return 'git';
+  if (gitCoordination.has(verb) || (verb === 'apply' && options.includes('--cached') && !options.includes('--check'))) return verb === 'merge' ? 'merge' : 'git';
   if (['status', 'diff', 'log'].includes(verb)) return 'git-check';
 }
 
@@ -218,12 +220,14 @@ function focusedTest(name: string, args: string[]) {
 }
 
 // Keep compound calls separate instead of charging their full weight to just one activity.
-export function classifyLeadBash(input: string, durationMs?: number): LeadBash | undefined {
+export function leadBashBreakdown(input: string, durationMs?: number): { kind?: LeadBash; parts: LeadBashPart[] } {
+  const unknown = { parts: ['work'] as LeadBashPart[] };
   const shape = commandShape(input);
-  if (!shape || /^\s*\||\|\s*$/.test(shape.text)) return;
+  if (!shape || /^\s*\||\|\s*$/.test(shape.text)) return unknown;
   const statements = shellStatements(shape.text);
   const bindings = new Map<string, NonNullable<ReturnType<typeof hamVariable>> & { used: boolean }>();
   const buckets = new Set<LeadBash | 'work'>();
+  const parts = new Set<LeadBashPart>();
   let piped = false, focused = 0;
   for (const [i, { text, after }] of statements.entries()) {
     const tokens = shellWords(text);
@@ -232,7 +236,7 @@ export function classifyLeadBash(input: string, durationMs?: number): LeadBash |
       if (i === 0 && directoryChange(words)) continue;
       const binding = hamVariable(text);
       if (binding) {
-        if (bindings.has(binding.name)) return;
+        if (bindings.has(binding.name)) return unknown;
         bindings.set(binding.name, { ...binding, used: false });
         continue;
       }
@@ -257,27 +261,33 @@ export function classifyLeadBash(input: string, durationMs?: number): LeadBash |
       const work = buildOrTest(name, args);
       const short = work === 'test' && focusedTest(name, args) && (durationMs ?? 0) <= 30_000;
       if (short) focused++;
-      buckets.add(simple === 'git-check' || short ? 'acceptance'
-        : simple ?? work ?? (at === 0 && watching(name, args, piped) ? 'watch' : 'work'));
+      const part = short ? 'short-test' : simple === 'git-check' ? 'acceptance'
+        : simple === 'mixed' ? 'work' : simple ?? work ?? (at === 0 && watching(name, args, piped) ? 'watch' : 'work');
+      parts.add(part);
+      buckets.add(part === 'short-test' ? 'acceptance' : part === 'merge' ? 'git' : part);
     }
     piped = after === '|';
   }
   if (!buckets.size || piped || [...bindings.values()].some(binding => !binding.used) ||
-      shape.heredoc && !buckets.has('ham') && !buckets.has('git')) return;
+      shape.heredoc && !buckets.has('ham') && !buckets.has('git')) return unknown;
   if (focused > 1 || focused && buckets.has('skill')) {
     // A skill read and a test are distinct activities, even when targeting one test file.
-    if (buckets.size === 1) return 'test';
+    parts.delete('short-test');
+    parts.add('test');
+    if (buckets.size === 1) return { kind: 'test', parts: [...parts] };
     buckets.add('test');
   }
   if (buckets.size === 1) {
     const [only] = buckets;
-    return only === 'work' ? undefined : only;
+    return { kind: only === 'work' ? undefined : only, parts: [...parts] };
   }
-  if ([...buckets].every(b => b === 'ham' || b === 'git' || b === 'reports' || b === 'team')) return 'mixed';
-  return buckets.has('work') || buckets.has('build') || buckets.has('test') || focused ? 'mixed-work' : 'mixed-activity';
+  if ([...buckets].every(b => b === 'ham' || b === 'git' || b === 'reports' || b === 'team')) return { kind: 'mixed', parts: [...parts] };
+  return { kind: buckets.has('work') || buckets.has('build') || buckets.has('test') || focused ? 'mixed-work' : 'mixed-activity', parts: [...parts] };
 }
 
-// Work a lead should hand to members: built-in tools that read, search, run or edit. Team, subagent,
+export const classifyLeadBash = (input: string, durationMs?: number) => leadBashBreakdown(input, durationMs).kind;
+
+// Built-in tools that read, search, run or edit. Team, subagent,
 // mailbox and lesson tools are coordination; reading a SKILL.md is how a skill is used.
 const workTools = new Set(['bash', 'read', 'edit', 'write', 'grep', 'find', 'ls']);
 export type WorkBash = 'acceptance' | 'build' | 'test' | 'mixed-work' | 'mixed-activity';
@@ -293,6 +303,8 @@ export const leadActivity = (tool: 'read' | 'bash', args: unknown, durationMs?: 
 };
 export const leadCheckMayRunLong = (tool: string, args: unknown) => tool === 'bash' &&
   leadActivity('bash', args) === 'acceptance' && leadActivity('bash', args, Infinity) !== 'acceptance';
+export const leadTrackDuration = (tool: string, args: unknown) => tool === 'bash' &&
+  leadBashBreakdown(String((args as { command?: unknown } | undefined)?.command ?? '')).parts.includes('short-test');
 export const leadTool = (tool: string): tool is 'read' | 'bash' => tool === 'read' || tool === 'bash';
 // Watching still uses the lead's context, so it counts for the live warning. The retrospective
 // subtracts it separately so repeated polling does not look like work done in place of a member.
@@ -320,4 +332,21 @@ export const coordinationList = (r: WorkCounts) => {
   });
   if (r.coordinationBash) parts.push(`legacy HAM/Git ${r.coordinationBash}`);
   return parts.join(', ');
+};
+
+export const leadWorkKinds = ['research', 'edit', 'shell', 'build', 'test', 'mixed-work'] as const;
+export type LeadWorkSample = { kind: typeof leadWorkKinds[number]; tool: string; turn: number; line?: number; callId?: string };
+export const researchTool = (tool: string) => ['read', 'grep', 'find', 'ls'].includes(tool);
+export const leadWorkSampleLimit = 12;
+export const leadWorkSummary = (r: WorkCounts) => {
+  const bash = r.leadBash;
+  const calls = directCalls(r);
+  const sum = (match: (tool: string) => boolean) => calls.reduce((n, [tool, c]) => n + (match(tool) ? c : 0), 0);
+  const build = bash?.build ?? 0, test = bash?.test ?? 0;
+  const git = r.coordination?.git;
+  return { research: sum(researchTool), edits: sum(t => t === 'edit' || t === 'write'),
+    shell: Math.max(0, sum(t => t === 'bash') - build - test), build, test,
+    acceptance: bash?.acceptance ?? 0, git: (git?.bash ?? 0) + (git?.read ?? 0), watch: r.watchBash ?? 0,
+    mixedWork: bash?.['mixed-work'] ?? 0, mixedActivity: bash?.['mixed-activity'] ?? 0,
+    mixedCoordination: (r.coordination?.mixed?.bash ?? 0) + (r.coordination?.mixed?.read ?? 0), legacyCoordination: r.coordinationBash ?? 0 };
 };
