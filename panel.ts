@@ -78,11 +78,12 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   const { state, mark, tone, summary, summaryTone, finished, working } = headline(d);
   const used = teamTokens(d);
-  const counts = `${working} live · ${finished} finished${used ? ` · ${shortTokens(used)} tok` : ''}`;
+  const hint = d.closing?.kind === 'branch-missing' ? ' · recorded branch missing' : d.closing?.kind === 'merged-idle' ? ' · merged' : '';
+  const counts = `${working} live · ${finished} finished${used ? ` · ${shortTokens(used)} tok` : ''}${hint}`;
   const lines: Line[] = [{
     left: [[state === 'working' ? spin(0, now) : mark, tone], [' '], [teamLabel(d.team), 'name', true]],
-    right: teamHeadingRight(own, mode === 'summary' && d.team.kind !== 'main' && !d.decision ? counts : summary, summaryTone),
-    keepRight: d.team.kind === 'main' || !!d.decision,
+    right: teamHeadingRight(own, mode === 'summary' && d.team.kind !== 'main' && !d.decision && d.closing?.kind !== 'gone' ? counts : summary, summaryTone),
+    keepRight: d.team.kind === 'main' || !!d.decision || !!d.closing,
   }];
   // Put the board hint above variable-height details so it survives a short panel.
   if (mode === 'summary' && d.team.kind === 'main' && working) {

@@ -205,6 +205,7 @@ export function headline(d: Info) {
     const [mark, tone] = mainGlyph[main.phase];
     return { state: main.phase, mark, tone, summary: mainStateLabel(main), summaryTone: tone, working, finished };
   }
+  if (d.closing?.kind === 'gone') return { state: 'to-close', mark: '!', tone: 'warn' as const, summary: `to close · ${d.closing.reason}`, summaryTone: 'warn' as const, working, finished };
   const state = working && (d.state === 'idle' || d.state === 'working') ? 'working' : d.state;
   const [mark, tone] = glyph[state] ?? ['?', 'label'];
   const summary = d.state === 'done' ? ['done', diffShort(d.diff)].filter(Boolean).join(' · ')
@@ -214,7 +215,8 @@ export function headline(d: Info) {
   // A lead gone for a day is how teams end up forgotten with gigabytes of builds: make it stand out.
   const away = d.state === 'stale' || d.state === 'stopped' ? offlineFor(d.team, d.lead) ?? 0 : 0;
   const summaryTone: Tone = d.state === 'done' ? 'good' : away >= STALE_MS ? 'crit' : d.state === 'stale' ? 'warn' : 'label';
-  return { state, mark, tone, summary, summaryTone, working, finished };
+  const hint = d.closing?.kind === 'merged-idle' ? ' · merged' : d.closing?.kind === 'branch-missing' ? ' · recorded branch missing' : '';
+  return { state, mark, tone, summary: summary + hint, summaryTone, working, finished };
 }
 
 // Paint segments into at most `width` columns; returns the text and the columns it used.

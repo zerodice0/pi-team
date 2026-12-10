@@ -32,10 +32,11 @@ const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
 const { presetCatalog } = await import('./presets.ts');
 const { formatSkillsForPrompt, loadSkills } = await import('@earendil-works/pi-coding-agent');
-const { registerTeamReport } = await import('./index.ts');
+const { default: piTeam, registerTeamReport, startNotes } = await import('./index.ts');
+const { mainCloseTool } = await import('./close-actions.ts');
 // Members start as a stand-in for pi that reports to its run folder and exits.
 process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, join(dirname(new URL(import.meta.url).pathname), 'runtime/native/fixtures/fake-pi.mjs')]);
-const { closeGuide, closeTeam, leadPrompt } = await import('./lifecycle.ts');
+const { closeGuide, closeTeam, leadPrompt, start } = await import('./lifecycle.ts');
 const { loadStats, statsDir, trackRun } = await import('./stats.ts');
 const { retroAsk, retroDraft, retroReport } = await import('./stats-report.ts');
 const { board, status, widget } = await import('./board.ts');
@@ -275,6 +276,8 @@ function session(cwd: string, key: string, installMain = true,
   const blocked: unknown[] = [];
   const notices: [string, string][] = [];
   const sent: { customType: string; content: string }[] = [];
+  const commands = new Map<string, (input: string, ctx: ExtensionContext) => unknown>();
+  const registrations: string[] = [];
   const tools = new Map<string, { name: string; execute(id: string, args: object, signal?: AbortSignal, update?: unknown, ctx?: ExtensionContext): Promise<{ content: { text: string }[] }> }>();
   let active: string[] = [];
   let idle = true;
@@ -291,10 +294,11 @@ function session(cwd: string, key: string, installMain = true,
       },
       on(name: string, f: (event: unknown) => void) { listeners.set(name, f); return () => listeners.delete(name); },
     },
-    registerTool(tool: { name: string }) { tools.set(tool.name, tool as ReturnType<typeof tools.get> & object); },
-    registerCommand() {},
+    registerTool(tool: { name: string }) { registrations.push(tool.name); tools.set(tool.name, tool as ReturnType<typeof tools.get> & object); },
+    registerCommand(name: string, command: { handler: (input: string, ctx: ExtensionContext) => unknown }) { commands.set(name, command.handler); },
     getActiveTools: () => active,
     getAllTools: () => [...tools.values()],
+    getCommands: () => [],
     setActiveTools: (names: string[]) => { active = names; },
     getThinkingLevel: () => 'off',
     appendEntry() {},
@@ -312,6 +316,7 @@ function session(cwd: string, key: string, installMain = true,
     for (const handler of handlers.get(name) ?? []) {
       const result = await handler(event, ctx);
       if (name === 'tool_call' && (result as { block?: boolean } | undefined)?.block) return result as { block: true; reason: string };
+      if (name === 'tool_result' && result) Object.assign(event, result);
     }
   };
   const team = () => getTeam(mainTeamId(key))!;
@@ -324,7 +329,7 @@ function session(cwd: string, key: string, installMain = true,
     try { await tools.get('member_run')!.execute('run', { role, task: `Brief for ${role}` }, undefined, undefined, ctx); return undefined; }
     catch (e) { return e instanceof Error ? e.message : String(e); }
   };
-  return { tools, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, agents, run, notices, state: () => team().mainState,
+  return { tools, commands, registrations, ctx, api: pi as unknown as ExtensionAPI, emit, blocked, main, listeners, team, agents, run, notices, state: () => team().mainState,
     setIdle: (value: boolean) => { idle = value; }, active: () => active, sent };
 }
 
@@ -340,9 +345,170 @@ test('the main prompt and close guide let a lead ask the main session to close i
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   await emit('session_start', { reason: 'startup' });
   const prompt = await mainPrompt(emit);
-  assert.match(prompt, /not the user's approval[^]*lead's request to close its own team may go to team_close, where the user approves in the confirmation dialog/);
-  assert.match(prompt, /merge-and-close request as one request/);
+  assert.match(prompt, /not the user's approval[^]*team mail, HAM mail, or otherwise/);
+  assert.match(prompt, /If the lead said it was the last merge[^]*call team_close for the user to approve[^]*If you do not know whether it was the last merge, ask the user whether to close/);
+  assert.doesNotMatch(prompt, /do not remove.*git/);
   assert.match(closeGuide('some-team'), /you ask the main session to close it and the user approves in its confirmation dialog/);
+  assert.match(closeGuide('some-team'), /session that merges calls team_close for some-team/);
+});
+
+const runGit = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const emptyCommit = (cwd: string) => runGit(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'change');
+function closureFixture(cwd: string, id: string, gone = false) {
+  start(cwd, { preset: 'claude', name: id, goal: `Work of ${id}` });
+  const team = getTeam(id)!;
+  if (gone) {
+    runGit(cwd, 'worktree', 'remove', '--force', team.worktree);
+    runGit(cwd, 'branch', '-d', team.branch);
+    writeJson(join(teamDir(id), 'team.json'), { ...team, createdAt: 1 });
+  }
+  return team;
+}
+async function installSession(s: ReturnType<typeof session>) {
+  const noop = () => {};
+  await piTeam(new Proxy(s.api, { get: (target, key) => key in target ? Reflect.get(target, key) : noop }));
+}
+
+test('main mode includes team_close before team_enable and keeps the tool list between requests', async t => {
+  const cwd = checkout('main-close-tool');
+  emptyCommit(cwd);
+  const s = session(cwd, 'main-close-tool-owner', false, undefined, 'claude');
+  await installSession(s);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  assert.ok(s.active().includes('team_close'));
+  assert.equal(s.tools.has('team_start'), false);
+  await mainPrompt(s.emit);
+  const tools = [...s.active()];
+  await s.emit('turn_start', { turnIndex: 1 });
+  await mainPrompt(s.emit);
+  assert.deepEqual(s.active(), tools);
+  await s.commands.get('team')!('main off', { ...s.ctx, hasUI: true } as ExtensionContext);
+  assert.ok(!s.active().includes('team_close'));
+  await s.tools.get('team_enable')!.execute('enable', {}, undefined, undefined, s.ctx);
+  assert.ok(s.active().includes('team_close'));
+  assert.equal(s.registrations.filter(name => name === 'team_close').length, 1);
+});
+
+test('gone teams appear in status and at startup, not as stale or repeated on reload', async t => {
+  const cwd = checkout('close-startup');
+  emptyCommit(cwd);
+  const team = closureFixture(cwd, 'startup-gone', true);
+  const s = session(cwd, 'close-startup-owner', false, undefined, 'claude');
+  await installSession(s);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  const info = status(team);
+  assert.equal(headline(info).summary, 'to close · worktree removed');
+  assert.ok(teamLines(info, 80, Date.now(), 'summary')[0].right?.some(([text]) => text.includes('to close')));
+  const notes = startNotes(s.ctx, 'startup');
+  assert.ok(notes.some(([note]) => note.includes(`${team.id}: worktree removed`) && note.includes('/team close --gone')));
+  assert.ok(!notes.some(([note]) => note.includes('Resume with') && note.includes(team.id)));
+  for (const reason of ['startup', 'resume', 'reload']) await s.emit('session_start', { reason });
+  assert.equal(s.sent.filter(message => message.customType === 'pi-team-close-hint').length, 1);
+  await s.tools.get('team_enable')!.execute('enable', {}, undefined, undefined, s.ctx);
+  for (const params of [{ team: team.id }, {}]) {
+    const reply = await s.tools.get('team_status')!.execute('status', params, undefined, undefined, s.ctx);
+    const payload = JSON.parse(reply.content[0].text);
+    const item = Array.isArray(payload) ? payload.find(row => row.id === team.id) : payload;
+    assert.equal(item.close, 'gone');
+    assert.equal(item.closeReason, 'worktree removed');
+  }
+});
+
+test('bash results report each newly merged tip and gone state once, regardless of command text', async t => {
+  const cwd = checkout('close-notices');
+  emptyCommit(cwd);
+  const team = closureFixture(cwd, 'notice-team');
+  lead(team, { state: 'working' });
+  const s = session(cwd, 'close-notices-owner', false, undefined, 'claude');
+  await installSession(s);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  const result = async (isError = false) => {
+    const event = { toolName: 'bash', input: { command: './script' }, isError, content: [{ type: 'text', text: 'script result' }] };
+    await s.emit('tool_result', event);
+    return event.content.map(block => block.text).join('');
+  };
+  assert.equal(await result(), 'script result');
+  for (let n = 0; n < 2; n++) {
+    emptyCommit(team.worktree);
+    runGit(cwd, 'merge', '--ff-only', team.branch);
+    assert.match(await result(n > 0), /now merged into refs\/heads\/main[^]*ask the user whether to close/);
+    assert.equal(await result(), 'script result');
+    assert.equal(status(team).closing, undefined, 'merging does not signal that the active team is finished');
+    assert.ok(getTeam(team.id));
+  }
+  runGit(cwd, 'worktree', 'remove', '--force', team.worktree);
+  runGit(cwd, 'branch', '-d', team.branch);
+  assert.match(await result(), /worktree was removed outside pi-team[^]*gone: true/);
+  assert.equal(await result(), 'script result');
+  assert.ok(getTeam(team.id));
+});
+
+test('bulk close has one dialog, tracks each request, and isolates skips and failures', async t => {
+  const cwd = checkout('bulk-close');
+  const otherRepo = checkout('bulk-other');
+  emptyCommit(cwd); emptyCommit(otherRepo);
+  const failed = closureFixture(cwd, 'bulk-a-fail', true);
+  const done = closureFixture(cwd, 'bulk-b-close', true);
+  const busy = closureFixture(cwd, 'bulk-live', true);
+  const renamed = closureFixture(cwd, 'bulk-renamed');
+  const elsewhere = closureFixture(otherRepo, 'bulk-different-repo', true);
+  runGit(renamed.worktree, 'branch', '-m', 'renamed');
+  lead(busy, { state: 'working' });
+  mkdirSync(join(root, 'archive', failed.id), { recursive: true });
+  const s = session(cwd, 'bulk-close-owner', false, undefined, 'claude');
+  await installSession(s);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  const active = [failed, done, busy, renamed, elsewhere];
+  const pending = (id: string) => join(root, 'pending', `bulk-close-owner--${id}.json`);
+  const tool = s.tools.get('team_close')!;
+  const run = async (ctx: ExtensionContext = s.ctx) => (await tool.execute('close', { gone: true }, undefined, undefined, ctx)).content[0].text;
+  const noUI = await run();
+  assert.match(noUI, /Nothing closed/);
+  assert.match(noUI, /bulk-a-fail[^]*bulk-b-close/);
+  for (const team of active) assert.ok(getTeam(team.id));
+  let dialogs = 0;
+  let approved = false;
+  const ctx = { ...s.ctx, hasUI: true, ui: { ...s.ctx.ui, async confirm(title: string, plan: string) {
+    ++dialogs;
+    assert.match(title, /Close 2 gone teams/);
+    for (const team of [failed, done]) {
+      assert.ok(plan.includes(`(${team.id})`));
+      assert.ok(plan.includes(`Worktree ${team.worktree}: already removed`));
+      assert.ok(plan.includes(`Archives the team record and any remaining team artifacts under ${join(root, 'archive', team.id)}`));
+      assert.ok(existsSync(pending(team.id)));
+    }
+    for (const team of [busy, renamed, elsewhere]) assert.ok(!existsSync(pending(team.id)));
+    assert.match(plan, /bulk-live: skipped[^]*bulk-different-repo: another repository/);
+    assert.doesNotMatch(plan, /bulk-renamed/);
+    return approved;
+  } } } as ExtensionContext;
+  assert.match(await run(ctx), /Not approved; nothing closed/);
+  assert.equal(dialogs, 1);
+  for (const team of active) { assert.ok(getTeam(team.id)); assert.ok(!existsSync(pending(team.id))); }
+  approved = true;
+  await s.commands.get('team')!('close --gone', ctx);
+  assert.equal(dialogs, 2, 'the slash command also asks only once');
+  assert.match(s.notices.at(-1)![0], /bulk-a-fail: close failed[^]*Closed bulk-b-close[^]*bulk-live: skipped[^]*another repository/);
+  for (const team of [failed, busy, renamed, elsewhere]) assert.ok(getTeam(team.id));
+  for (const team of active) assert.ok(!existsSync(pending(team.id)));
+  assert.equal(getTeam(done.id), undefined);
+});
+
+test('bulk close cannot archive a team whose branch is checked out again during confirmation', async () => {
+  const cwd = checkout('bulk-changed');
+  emptyCommit(cwd);
+  const team = closureFixture(cwd, 'bulk-changed-team', true);
+  const s = session(cwd, 'bulk-changed-owner', false);
+  const { bulk } = mainCloseTool(s.api, () => {});
+  const result = await bulk({ ...s.ctx, hasUI: true, ui: { ...s.ctx.ui, async confirm() {
+    runGit(cwd, 'worktree', 'add', '-q', '-b', team.branch, join(cwd, 'new-checkout'));
+    return true;
+  } } } as ExtensionContext);
+  assert.match(result, /no longer qualifies as gone/);
+  assert.ok(getTeam(team.id));
 });
 
 test('only the main prompt gives one line of guidance on delegating worktree branches', async t => {

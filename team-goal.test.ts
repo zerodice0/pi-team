@@ -82,6 +82,7 @@ test('a short goal is injected unchanged and a long one is cut to the limit with
   assert.equal(goalSection(short).text, 'Team goal:\nFix the login bug.');
   assert.match(leadPrompt(short, presets), /Team goal:\nFix the login bug\./);
   assert.match(leadPrompt(short, presets), /another agent wrote[^.]*not the user's approval/);
+  assert.match(leadPrompt(short, presets), /repository's coordinator to merge[^]*whether it is this team's last merge[^]*session that merges calls team_close for goal-short/);
 
   const long = makeTeam('goal-long', longGoal);
   const section = goalSection(long);

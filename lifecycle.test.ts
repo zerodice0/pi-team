@@ -207,3 +207,159 @@ test('a failed restore after a failed worktree removal keeps the original error 
   });
   assert.ok(existsSync(join(root, 'archive', 'stuck-closed', 'team.json')), 'the archive is intact');
 });
+
+const { closePlan } = await import('./lifecycle.ts');
+const { closeFacts, closeHint, goneTeams } = await import('./team-closure.ts');
+const { writeTeam } = await import('./registry.ts');
+function worktreeTeam(id: string) {
+  const repo = repository(id);
+  start(repo, { preset: 'claude', name: id, goal: 'finish the team goal' });
+  return getTeam(id)!;
+}
+const commit = (cwd: string) => git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'work');
+const archiveFor = (id: string) => join(root, 'archive', id);
+
+test('incident: git removes a merged worktree and branch, then pi-team lists and archives the team', () => {
+  const team = worktreeTeam('external-cleanup');
+  const { repo, worktree, branch, id } = team;
+  commit(worktree);
+  git(repo, 'merge', '--ff-only', branch);
+  git(repo, 'worktree', 'remove', '--force', worktree);
+  git(repo, 'branch', '-d', branch);
+  const remaining = join(teamDir(id), 'artifacts', 'evidence.txt');
+  mkdirSync(join(teamDir(id), 'artifacts'));
+  writeFileSync(remaining, 'evidence');
+  assert.deepEqual(goneTeams([team]).map(entry => entry.team.id), [id]);
+  assert.equal(closeHint(team)?.kind, 'gone');
+  assert.match(closePlan(id), /already removed outside pi-team[^]*already deleted[^]*Nothing is left to remove in Git/);
+  assert.match(closeTeam(id, false, false), /already removed outside pi-team[^]*Skipped Git worktree removal[^]*skipped branch deletion/);
+  assert.equal(getTeam(id), undefined);
+  assert.ok(existsSync(join(archiveFor(id), 'team.json')));
+  assert.equal(readFileSync(join(archiveFor(id), 'artifacts', 'evidence.txt'), 'utf8'), 'evidence');
+});
+
+test('a missing directory drops only the stale worktree registration and deletes its merged branch', () => {
+  const { id, repo, worktree, branch } = worktreeTeam('stale-checkout');
+  const other = join(temp, 'other-checkout');
+  git(repo, 'worktree', 'add', '-q', '--detach', other);
+  rmSync(worktree, { force: true, recursive: true });
+  assert.match(closePlan(id), /Drops the stale Git worktree registration/);
+  assert.match(closeTeam(id, false, false), /Dropped the stale Git worktree registration[^]*Deleted merged branch/);
+  assert.deepEqual(worktrees(repo), [`worktree ${repo}`, `worktree ${other}`]);
+  assert.equal(git(repo, 'branch', '--list', branch), '');
+});
+
+test('gone worktrees retain unmerged branches without unmerged confirmation', () => {
+  const { id, repo, worktree, branch } = worktreeTeam('gone-unmerged');
+  commit(worktree);
+  git(repo, 'worktree', 'remove', worktree);
+  assert.match(closePlan(id), /NOT merged[^]*Retains the branch/);
+  assert.match(closeTeam(id, false, false), /Unmerged branch retained/);
+  assert.equal(git(repo, 'branch', '--list', branch), branch);
+});
+
+test('an existing worktree with a renamed branch is display only and retains the close checks', () => {
+  const team = worktreeTeam('renamed-branch');
+  git(team.worktree, 'branch', '-m', 'new-name');
+  assert.equal(closeHint(team)?.kind, 'branch-missing');
+  assert.equal(goneTeams([team]).length, 0);
+  assert.throws(() => closeTeam(team.id, false, false), /Branch .* no longer exists.*--keep-worktree/);
+  assert.match(closeTeam(team.id, false, false, true), /Kept the worktree/);
+  assert.equal(git(team.worktree, 'branch', '--show-current'), 'new-name');
+});
+
+test('a moved checkout is neither a display nor bulk-close candidate and is not archived explicitly', () => {
+  const team = worktreeTeam('moved-checkout');
+  const moved = join(temp, 'moved into this path');
+  git(team.repo, 'worktree', 'move', team.worktree, moved);
+  assert.equal(closeHint(team), undefined);
+  assert.equal(goneTeams([team]).length, 0);
+  assert.throws(() => closeTeam(team.id, false, true), /checked out at.*moved into this path/);
+  assert.ok(getTeam(team.id));
+  assert.equal(git(moved, 'branch', '--show-current'), team.branch);
+});
+
+test('missing base gives a deliberate refusal, not a raw Git error', () => {
+  const repo = repository('missing-base');
+  git(repo, 'branch', 'old-base');
+  start(repo, { preset: 'claude', name: 'no-base', base: 'old-base', goal: 'goal' });
+  git(repo, 'branch', '-d', 'old-base');
+  assert.match(closePlan('no-base'), /merge state unknown; base refs\/heads\/old-base no longer exists/);
+  assert.throws(() => closeTeam('no-base', false, false), /Base refs\/heads\/old-base no longer exists/);
+  assert.match(closeTeam('no-base', false, true), /Branch retained/);
+});
+
+test('Git failures are unknown and do not qualify for bulk close', t => {
+  const team = worktreeTeam('close-unknown');
+  git(team.repo, 'worktree', 'remove', team.worktree);
+  const bin = join(temp, 'bin-close-unknown');
+  mkdirSync(bin);
+  const wrapper = join(bin, 'git');
+  withPath(t, bin);
+  for (const command of ['rev-parse', 'worktree']) {
+    script(wrapper, `if [ "$1" = ${command} ]; then exit 128; fi\nexec ${realGit} "$@"`);
+    assert.equal(closeFacts(team).gone, false);
+    assert.deepEqual(goneTeams([team]), []);
+    assert.throws(() => closeTeam(team.id, false, true), /Git could not verify/);
+    assert.ok(getTeam(team.id));
+  }
+});
+
+test('a new team, an active merged team and a main team are not signalled as finished', () => {
+  const team = worktreeTeam('merged-hints');
+  const now = Date.now();
+  assert.equal(closeHint(team, now), undefined);
+  commit(team.worktree);
+  git(team.repo, 'merge', '--ff-only', team.branch);
+  writeJson(join(teamDir(team.id), 'lead.json'), { key: 'lead', state: 'working', pid: process.pid });
+  assert.equal(closeHint(team, now + 31_000), undefined);
+  rmSync(join(teamDir(team.id), 'lead.json'));
+  assert.equal(closeHint(team, now + 31_001)?.kind, 'merged-idle');
+  assert.equal(closeHint({ ...team, kind: 'main' }), undefined);
+  assert.deepEqual(goneTeams([team]), []);
+});
+
+test('gone teams still need explicit approval while a lead is live', () => {
+  const team = worktreeTeam('gone-live-lead');
+  git(team.repo, 'worktree', 'remove', team.worktree);
+  writeJson(join(teamDir(team.id), 'lead.json'), { key: 'lead', state: 'idle', pid: process.pid });
+  assert.throws(() => closeTeam(team.id, false, false), /lead is still live or starting/);
+  assert.match(closeTeam(team.id, true, false), /Closed gone-live-lead/);
+});
+
+test('Herdr closes only the verified gone-team workspace, including with keep-worktree', async t => {
+  for (const mode of ['idle', 'keep', 'missing', 'vanished', 'other-path', 'label', 'own', 'busy', 'shell-and-command', 'other-cwd', 'extra-pane']) {
+    await t.test(mode, t => {
+      const team = worktreeTeam(`herdr-${mode}`);
+      git(team.repo, 'worktree', 'remove', team.worktree);
+      const id = `w-${mode}`, pane = `${id}:p1`;
+      writeTeam({ ...team, workspace: id, pane, createdAt: 1 });
+      const bin = join(temp, `bin-${mode}`);
+      mkdirSync(bin);
+      const calls = join(bin, 'calls');
+      const worktree = mode === 'label' ? undefined : { is_linked_worktree: true, checkout_path: mode === 'other-path' ? team.repo : team.worktree, repo_key: join(team.repo, '.git') };
+      const workspace = { workspace_id: id, label: 'other workspace', worktree, tab_count: 1, pane_count: mode === 'extra-pane' ? 2 : 1 };
+      const output = (result: unknown) => `printf '%s\\n' '${JSON.stringify({ result })}'`;
+      const notFound = `echo '{"error":{"code":"workspace_not_found"}}' >&2; exit 1`;
+      script(join(bin, 'herdr'), `echo "$*" >> '${calls}'
+case "$1 $2" in
+  'workspace get') ${mode === 'missing' ? notFound : output({ workspace })};;
+  'pane list') ${output({ panes: [{ pane_id: pane, cwd: mode === 'other-cwd' ? team.repo : team.worktree }] })};;
+  'pane process-info') ${output({ process_info: { shell_pid: 100, foreground_process_group_id: mode === 'busy' ? 101 : 100, foreground_processes: ['busy', 'shell-and-command'].includes(mode) ? [{ pid: 101, name: 'other-pi' }] : [{ pid: 100, name: 'shell' }] } })};;
+  'workspace close') ${mode === 'vanished' ? notFound : output({})};;
+  *) exit 1;;
+esac`);
+      withPath(t, bin, { HERDR_WORKSPACE_ID: mode === 'own' ? id : undefined });
+      const note = closeTeam(team.id, false, false, mode === 'keep');
+      const commands = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
+      const closes = ['idle', 'keep', 'vanished'].includes(mode);
+      assert.equal(commands.includes(`workspace close ${id}`), closes, note);
+      const detail = { idle: /Closed Herdr workspace/, keep: /Skipped Git cleanup[^]*Closed Herdr workspace/,
+        missing: /already closed/, vanished: /already closed/, 'other-path': /different checkout/, label: /identity could not be verified/,
+        own: /this session’s workspace/, busy: /running other-pi/, 'shell-and-command': /running other-pi/, 'other-cwd': /different directory/, 'extra-pane': /2 panes/ }[mode]!;
+      assert.match(note, detail);
+      assert.ok(existsSync(join(archiveFor(team.id), 'team.json')));
+      assert.equal(!!git(team.repo, 'branch', '--list', team.branch), mode === 'keep');
+    });
+  }
+});

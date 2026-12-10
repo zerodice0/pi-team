@@ -1,3 +1,4 @@
+import { closeHint } from './team-closure.ts';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Editor, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import { join } from 'node:path';
@@ -66,7 +67,9 @@ export function status(t: Team) {
   const mainOnline = t.kind === 'main' && leadPhase !== 'stale' && mainLeadLive(lead, t.session);
   const mainOwner = t.mainOwner ?? t.session;
   const decision = t.kind === 'main' ? (mainOwner ? pendingDecisionLink(`main:${mainOwner}`) : undefined) : pendingDecisionLink(`lead:${t.id}`);
-  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, undelivered, decision, branches: memberBranches, ...(acpRuns.size ? { acpRuns } : {}) };
+  const hint = closeHint(t);
+  const closing = hint?.kind === 'merged-idle' && (pending.length || rows.some(m => live.has(m.state))) ? undefined : hint;
+  return { ...(closing && { closing }), team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, undelivered, decision, branches: memberBranches, ...(acpRuns.size ? { acpRuns } : {}) };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;
 const home = process.env.HOME ?? '';
@@ -107,7 +110,7 @@ function card(d: Info, selected: boolean, inner: number, thisSession: boolean): 
   const main = t.kind === 'main';
   const diff = main ? '' : diffShort(d.diff) || (d.diff === 'not yet recorded' ? '' : oneLine(d.diff));
   return [
-    { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: teamHeadingRight(thisSession, summary, summaryTone), keepRight: main || !!d.decision },
+    { left: [rail, [mark, tone], [' '], [teamLabel(t), 'name', true]], right: teamHeadingRight(thisSession, summary, summaryTone), keepRight: main || !!d.decision || !!d.closing },
     ...decisionLines(d.decision, inner - 2).map(line => ({ left: [rail, ...line.left] })),
     ...details.map(text => ({ left: [rail, ['  '], [text, selected ? 'name' : 'label']] as Segment[] })),
     { left: [rail, ['  '], [teamIds(t), 'label']] },
@@ -362,7 +365,7 @@ async function boardScreen(ctx: ExtensionContext, position: BoardPosition, sende
           const routes = view === 1 && own ? routesLine(ownRoutes, inner) : undefined;
           const leadOnline = d.team.kind === 'main' ? d.mainOnline : isLive(d.lead) && leadState(d.lead, d.team.createdAt) !== 'stale';
           const skills = view === 1 && leadOnline ? roleSkillsLine(d.team.loadedRoleSkills, inner) : undefined;
-          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: teamHeadingRight(own, state, summaryTone), keepRight: d.team.kind === 'main' || !!d.decision },
+          return [{ left: [[mark, tone], [' '], [teamLabel(d.team), 'name', true], [`  ${teamIds(d.team)}`, 'label']], right: teamHeadingRight(own, state, summaryTone), keepRight: d.team.kind === 'main' || !!d.decision || !!d.closing },
             ...(view === 1 ? decisionLines(d.decision, inner) : []),
             ...(view === 1 ? teamDetails(d.team, inner - 2).map(text => ({ left: [['  '], [text, 'label']] as Segment[] })) : []),
             ...(routes ? [routes] : []), ...(skills ? [skills] : []), blank];
@@ -562,6 +565,7 @@ export function widget(pi: ExtensionAPI, options: { team?: string; mainPreset?: 
       const entries = ownTeam(t, viewer) ? memberEntries(d) : [];
       // A decision request stays on the line (it asks the user to act), with the counts beside it once the board is hidden.
       if (entries.length && d.decision) return `${teamIcon(t)} ${label}${preset} ${summary}${board ? '' : ` · ${memberCounts(entries)}`}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
+      if (d.closing) return `${teamIcon(t)} ${label}${preset} ${summary}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;
       if (entries.length) {
         const state = board ? '' : ` ${memberCounts(entries)}`;
         return `${teamIcon(t)} ${label}${preset}${state}${d.sent.length ? ` ✉${d.sent.length}` : ''}`;

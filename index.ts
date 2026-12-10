@@ -2,11 +2,11 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import type { AutocompleteItem } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
 import { join } from 'node:path';
-import { createWriteStream, realpathSync } from 'node:fs';
+import { createWriteStream, existsSync, realpathSync } from 'node:fs';
 import { finished } from 'node:stream/promises';
 import { aliasHints, defaultTarget, delegate, readTargets, resolveTarget, showAliases, startNamed, type TeamTargets } from './aliases.ts';
 import { board, status, widget } from './board.ts';
-import { cacheRetention, closeGuide, closePlan, closeTeam, findSummary, goalProbe, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, setGoal, splitGoal, syncHerdrLabel } from './lifecycle.ts';
+import { cacheRetention, closeGuide, closeTeam, findSummary, goalProbe, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, setGoal, splitGoal, syncHerdrLabel } from './lifecycle.ts';
 import { applyMainCache, cacheNotice, cacheReport, shellCache } from './cache.ts';
 import { ago, cachedUsage, diskUsage, measure, removeRebuildable, size, staleTeams, usageLine } from './disk.ts';
 import { mainMailTools, registerMailbox, send, type Address } from './mailbox.ts';
@@ -28,7 +28,9 @@ import { registerLeadRoute } from './lead-route.ts';
 import { leadCompaction } from './compact.ts';
 import { handoffClaimed, registerHandoffStatus } from './handoff.ts';
 import { registerAutoHandoff } from './handoff/auto.ts';
-import { asker, holdClose, lostCloses, releaseClose } from './requests.ts';
+import { asker, lostCloses } from './requests.ts';
+import { goneNotice, mainCloseTool, registerCloseNotices } from './close-actions.ts';
+import { goneTeams } from './team-closure.ts';
 import { routeCommand, teamTarget, type RouteTarget } from './routing.ts';
 import { routesView } from './routes-view.ts';
 import { watchUpdates } from './updates.ts';
@@ -119,11 +121,12 @@ function watchDirectWork(pi: ExtensionAPI) {
   });
 }
 function teamStatus(ctx: ExtensionContext, select?: string) {
+  const closing = ({ closing }: ReturnType<typeof status>) => closing && { close: closing.kind, closeReason: closing.reason };
   if (!select) {
     const scope = scopedTeams(ctx.cwd, { session: ctx.sessionManager.getSessionId() });
     return [...scope.here, ...scope.elsewhere].map(t => {
       const info = status(t);
-      return { id: t.id, preset: t.preset, state: info.decision ? 'needs-you' : info.state, decision: info.decision, worktree: t.worktree, branch: info.team.branch, workspace: t.workspace,
+      return { ...closing(info), id: t.id, preset: t.preset, state: info.decision ? 'needs-you' : info.state, decision: info.decision, worktree: t.worktree, branch: info.team.branch, workspace: t.workspace,
         diff: t.kind === 'main' ? undefined : info.diff, members: info.rows.length, messages: info.sent.length };
     });
   }
@@ -132,7 +135,7 @@ function teamStatus(ctx: ExtensionContext, select?: string) {
   if (!team && !summary) throw new Error(`No team or summary found for ${select}.`);
   if (!team) return { summary };
   const info = status(team);
-  return { team: info.team, state: info.decision ? 'needs-you' : info.state, decision: info.decision, lead: info.lead, members: info.rows, diff: team.kind === 'main' ? undefined : info.diff, messages: info.sent.length, summary };
+  return { ...closing(info), team: info.team, state: info.decision ? 'needs-you' : info.state, decision: info.decision, lead: info.lead, members: info.rows, diff: team.kind === 'main' ? undefined : info.diff, messages: info.sent.length, summary };
 }
 function presetNotes(ctx: ExtensionContext, targets: TeamTargets, cwd: string, input?: string) {
   try {
@@ -147,7 +150,7 @@ function presetNotes(ctx: ExtensionContext, targets: TeamTargets, cwd: string, i
 // New device presets can be saved after the session registers its commands and tools.
 const liveTargets = (cwd: string) => readTargets(cwd, readPresets(cwd));
 function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: TeamTargets, cwd: string,
-  enableMail: () => void, sender: () => Address | undefined) {
+  enableMail: () => void, enableClose: () => void, sender: () => Address | undefined) {
   const hints = aliasHints(targets);
   const activation = hints
     ? `Only call when the user expressly asks you to create or manage a Pi team or to delegate work to a named team, or when a team's lead asks you to close its own team. Configured team aliases: ${hints}. Use team_delegate for named-team delegation even if the team already exists.`
@@ -157,16 +160,14 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
   const title = Type.Optional(Type.String({ description: 'Short title of the work for the panel, board and Herdr, in the user\'s language, about 15-40 characters, e.g. "폴더블 시뮬레이터 동작 검증". Always give one for a new team.' }));
   const name = Type.Optional(Type.String({ description: 'Team ID for the branch and addresses: 2-4 English words, e.g. foldable-sim-check (lowercased and hyphenated, at most 32 characters). Always give one for a new team unless you name an alias.' }));
   let installed = false;
-  // Set while the session shuts down, so a dialog cut off by it is not taken for the user's answer.
-  let ending = false;
-  pi.on('session_shutdown', () => { installed = false; ending = true; });
-  pi.on('session_start', () => { ending = false; });
+  pi.on('session_shutdown', () => { installed = false; });
+  const mergeGoal = 'If the goal asks the lead to request merges from a coordinator, state who closes after the last merge: the session that merges calls team_close for user approval, or the user runs /team close <team>.';
   pi.registerTool({ name: 'team_enable', label: 'Enable team tools',
     description: `${activation} Enables ${toolNames.join(', ')} without changing model or member tools.`, parameters: Type.Object({}),
     async execute() {
       if (!installed) {
         pi.registerTool({ name: 'team_start', label: 'Start team', description: 'Create a new Pi team from a preset or alias and give the user its interactive lead. Only when explicitly requested.',
-          parameters: Type.Object({ preset: Type.Optional(Type.String({ description: `Preset or alias. Omit it unless the user named one; the team then uses this host's default preset${hostPreset() ? ` (now ${hostPreset()})` : ''}.` })), title, name, base: Type.Optional(Type.String()), fromDirty: Type.Optional(Type.Boolean()), goal: Type.String(), icon: Type.Optional(Type.String({ description: 'One emoji that identifies the team, if the user asked for one.' })) }),
+          parameters: Type.Object({ preset: Type.Optional(Type.String({ description: `Preset or alias. Omit it unless the user named one; the team then uses this host's default preset${hostPreset() ? ` (now ${hostPreset()})` : ''}.` })), title, name, base: Type.Optional(Type.String()), fromDirty: Type.Optional(Type.Boolean()), goal: Type.String({ description: mergeGoal }), icon: Type.Optional(Type.String({ description: 'One emoji that identifies the team, if the user asked for one.' })) }),
           async execute(_id, p, _signal, _update, ctx) {
             const current = liveTargets(cwd);
             const result = startNamed(ctx.cwd, current, { ...p, preset: p.preset ?? '' });
@@ -176,37 +177,17 @@ function registerMainLoader(pi: ExtensionAPI, refresh: () => void, targets: Team
         pi.registerTool({ name: 'team_status', label: 'Team status', description: 'Read active team registry or the selected team summary.', parameters: Type.Object({ team: Type.Optional(Type.String()) }),
           async execute(_id, p, _signal, _update, ctx) { return text(JSON.stringify(teamStatus(ctx, p.team))); } });
         pi.registerTool({ name: 'team_delegate', label: 'Delegate to a team', description: 'Use this for every request to assign work to a named team, including follow-up assignments. Pass the alias key or natural-language name even if you know an existing team ID. This tool selects the current team or starts one. A bare preset starts a new team. Ask the user before using fromDirty. Relay any lead launch command to the user.',
-          parameters: Type.Object({ team: Type.String(), task: Type.String(), title, name, fromDirty: Type.Optional(Type.Boolean({ default: false })) }),
+          parameters: Type.Object({ team: Type.String(), task: Type.String({ description: mergeGoal }), title, name, fromDirty: Type.Optional(Type.Boolean({ default: false })) }),
           async execute(_id, p, _signal, _update, ctx) {
             const current = liveTargets(cwd);
             const result = delegate(ctx.cwd, current, p.team, p.task, p.fromDirty, { title: p.title, name: p.name }, sender());
             refresh();
             return text(result + presetNotes(ctx, current, cwd, p.team));
           } });
-        // Closing removes a worktree and maybe a branch, so the user confirms every call in a dialog.
-        pi.registerTool({ name: 'team_close', label: 'Close team',
-          description: 'Close a team when the user asks, or when that team\'s lead asks you to close its own team (quote the request): archive its record and artifacts/, remove its worktree and delete its branch if merged. The dialog is the user\'s approval. confirmLead closes while the lead still runs, confirmUnmerged removes the worktree of an unmerged branch (the branch stays), keepWorktree archives the team but keeps the worktree and branch for the repository\'s own cleanup. Never close a team to tidy up on your own.',
-          parameters: Type.Object({ team: Type.String(), confirmLead: Type.Optional(Type.Boolean()), confirmUnmerged: Type.Optional(Type.Boolean()), keepWorktree: Type.Optional(Type.Boolean()) }),
-          async execute(_id, p, _signal, _update, ctx) {
-            const target = getTeam(p.team);
-            if (target) requireWorktree(target, 'close');
-            if (!ctx.hasUI) throw new Error(`Closing needs the user's confirmation in interactive pi. Ask the user to run /team close ${p.team}.`);
-            const flags = [p.confirmLead && '--confirm-lead', p.confirmUnmerged && '--confirm-unmerged', p.keepWorktree && '--keep-worktree'].filter(Boolean).join(' ');
-            const who = asker(ctx.cwd);
-            const sessionId = ctx.sessionManager.getSessionId();
-            holdClose({ team: p.team, flags, at: Date.now(), sessionId, who });
-            let ok = false;
-            try { ok = await ctx.ui.confirm(`${who} Close team ${p.team}${flags ? ` (${flags})` : ''}?`, closePlan(p.team, !!p.keepWorktree)); }
-            // A session that is ending did not get the user's answer: keep the record for its next start.
-            finally { if (!ending) releaseClose(sessionId, p.team); }
-            if (!ok) return text(`The user declined; team ${p.team} is still open.`);
-            const result = closeTeam(p.team, !!p.confirmLead, !!p.confirmUnmerged, !!p.keepWorktree);
-            refresh();
-            return text(result);
-          } });
         installed = true;
       }
       enableMail();
+      enableClose();
       pi.setActiveTools([...new Set([...pi.getActiveTools(), ...toolNames])]);
       return text(`Enabled ${toolNames.join(', ')}.`);
     } });
@@ -235,16 +216,18 @@ export function leadSessionOf(file?: string) {
   if (!file) return undefined;
   return teams().filter(t => t.kind !== 'main').find(t => { const lead = getLead(t.id); return lead?.sessionFile === file && !(isLive(lead) && lead.state !== 'stopped'); });
 }
-export function startNotes(ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>, reason: string): [string, 'warning' | 'info'][] {
+export function startNotes(ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>, reason: string, close: string | undefined = reason === 'startup' ? goneNotice(ctx.cwd) : undefined): [string, 'warning' | 'info'][] {
   const notes: [string, 'warning' | 'info'][] = [];
   const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
   const cwd = real(ctx.cwd);
   const file = ctx.sessionManager.getSessionFile();
   const all = teams().filter(t => t.kind !== 'main');
   const own = all.find(t => real(t.worktree) === cwd || (file && getLead(t.id)?.sessionFile === file));
-  if (own) notes.push([`pi-team: this session is in team ${own.id}'s ${real(own.worktree) === cwd ? 'worktree' : 'lead session'} but is not running as its lead, so team mail, the lead prompt and team records are off, and pi-team.<role> agents here do not belong to that worktree team. Exit, then run /team resume ${own.id} from the main session.`, 'warning']);
-  if (reason !== 'startup' || own) return notes;
-  const stale = staleTeams();
+  if (own && existsSync(own.worktree)) notes.push([`pi-team: this session is in team ${own.id}'s ${real(own.worktree) === cwd ? 'worktree' : 'lead session'} but is not running as its lead, so team mail, the lead prompt and team records are off, and pi-team.<role> agents here do not belong to that worktree team. Exit, then run /team resume ${own.id} from the main session.`, 'warning']);
+  if (reason !== 'startup' || (own && existsSync(own.worktree))) return notes;
+  if (close) notes.push([close, 'warning']);
+  const gone = new Set(goneTeams(all).map(({ team }) => team.id));
+  const stale = staleTeams().filter(({ team }) => !gone.has(team.id));
   for (const { team } of stale) diskUsage(team); // refresh sizes in the background for the board
   if (stale.length) notes.push([`pi-team: ${stale.length} open team${stale.length === 1 ? ' has' : 's have'} had no lead for over a day:\n${stale.map(({ team, offline }) => {
     const u = cachedUsage(team.id);
@@ -252,6 +235,7 @@ export function startNotes(ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>
   }).join('\n')}\nResume with /team resume <team>, free builds with /team clean <team>, or finish with /team close <team>.`, 'warning']);
   return notes;
 }
+const closeUsage = 'close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree] | close --gone [--confirm-lead]';
 const closeFlags = ['--confirm-lead', '--confirm-unmerged', '--keep-worktree'];
 // Completions for /team: the subcommand, then team IDs, presets or fixed words where an argument takes one.
 const leadVerbs = ['board', 'worktrees', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'done', 'clean', 'cache', 'setup', 'close'];
@@ -270,7 +254,8 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
     const ids = () => teams().filter(t => verb === 'stats' || t.kind !== 'main').map(t => t.id);
     const presetNames = () => Object.keys(presetCatalog(cwd).presets);
     if (words.length === 1) {
-      if (['close', 'resume', 'collect', 'clean', 'title', 'goal'].includes(verb) && !(lead && verb !== 'clean')) return pick(ids());
+      if (verb === 'close' && !lead) return pick(['--gone', ...ids()]);
+      if (['resume', 'collect', 'clean', 'title', 'goal'].includes(verb) && !(lead && verb !== 'clean')) return pick(ids());
       if (verb === 'worktrees') return pick(['remove']);
       if (verb === 'panel') return pick(['on', 'off', 'reset']);
       if (verb === 'decision') return pick(decisionActions);
@@ -282,7 +267,7 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
     }
     if (verb === 'retro' && words.at(-1) !== '--since') return pick(['--since', '--all', '--json', '--hosts'].filter(flag =>
       !words.includes(flag) && (!['--json', '--hosts'].includes(flag) || !words.some(word => word === '--json' || word === '--hosts'))));
-    if (verb === 'close' && words.length >= 2) return pick(closeFlags.filter(f => !words.includes(f)));
+    if (verb === 'close' && words.length >= 2) return pick((words[1] === '--gone' ? ['--confirm-lead'] : closeFlags).filter(f => !words.includes(f)));
     if (verb === 'preset' && words.length === 2 && ['show', 'use'].includes(words[1])) return pick(presetNames());
     if (verb === 'stats' && words.length === 2 && words[1] === 'retro') return pick(ids());
   } catch { /* completions are a convenience */ }
@@ -365,7 +350,7 @@ async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI'
   return output([`Retro JSON: ${path}`, ...failed.map(item => `${item.destination}: ${item.error}`)].join('\n'));
 }
 // What the registration steps below share. `main`, `mainMail` and `targets` exist only in a plain session.
-interface Wiring { team?: Team; configCwd: string; presets: ReturnType<typeof readPresets>; targets?: TeamTargets; main?: ReturnType<typeof mainMode>; mainMail?: ReturnType<typeof mainMailTools>;
+interface Wiring { team?: Team; configCwd: string; presets: ReturnType<typeof readPresets>; targets?: TeamTargets; main?: ReturnType<typeof mainMode>; mainMail?: ReturnType<typeof mainMailTools>; mainClose?: ReturnType<typeof mainCloseTool>;
   sender: () => Address | undefined; refresh: () => void; panel: ReturnType<typeof teamPanel> }
 export default async function piTeam(pi: ExtensionAPI) {
   if (isMemberProcess()) return; // The required child extension owns member mode.
@@ -405,8 +390,9 @@ export default async function piTeam(pi: ExtensionAPI) {
   memberViewer(pi, { team: () => team?.id ?? main?.owner()?.team });
   const sender = () => main?.owner();
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
-  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, mainMail.mode, refresh);
-  const wiring: Wiring = { team, configCwd, presets, targets, main, mainMail, sender, refresh, panel };
+  const mainClose = targets ? mainCloseTool(pi, refresh) : undefined;
+  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, on => { mainMail.mode(on); mainClose?.mode(on); }, refresh);
+  const wiring: Wiring = { team, configCwd, presets, targets, main, mainMail, mainClose, sender, refresh, panel };
   // Only one of these applies. Their session_start handlers run in registration order, after the widget's and main mode's above and before anything registered below.
   if (team) lead = await wireLead(pi, team, wiring); else wireMain(pi, wiring);
   registerAutoHandoff(pi, async () => {});
@@ -415,7 +401,7 @@ export default async function piTeam(pi: ExtensionAPI) {
 }
 // A plain pi session: main mode, its mailbox and loader, and the start-up questions.
 function wireMain(pi: ExtensionAPI, w: Wiring) {
-  const { presets, configCwd, targets, main, mainMail, sender, refresh } = w;
+  const { presets, configCwd, targets, main, mainMail, mainClose, sender, refresh } = w;
   // Members run only through a lead or main mode, which count their own runs; a plain session has none.
   registerHandoffStatus(pi, (ctx, action) => {
     const preset = main?.preset();
@@ -424,19 +410,21 @@ function wireMain(pi: ExtensionAPI, w: Wiring) {
   });
   // Main mode restores its preset in its own session_start, which runs before this one.
   if (main) pi.on('session_start', () => refresh());
-  if (targets && mainMail) {
+  if (targets && mainMail && mainClose) {
     registerModels(pi, presets, undefined, { skipOrchestrator: true });
-    registerMainLoader(pi, refresh, targets, configCwd, mainMail.load, sender);
+    registerMainLoader(pi, refresh, targets, configCwd, mainMail.load, mainClose.load, sender);
     try { removeGeneratedAgents(); } catch { /* leftover files only */ }
   }
   applyMainCache();
-  registerPlainStartup(pi);
+  const canClose = () => pi.getActiveTools().includes('team_close');
+  registerCloseNotices(pi, canClose);
+  registerPlainStartup(pi, canClose);
 }
 // What a plain session does at start: offer to restart as the lead of a restored team, then notes and open questions.
-function registerPlainStartup(pi: ExtensionAPI) {
+function registerPlainStartup(pi: ExtensionAPI, canClose: () => boolean) {
   pi.on('session_start', async (event, ctx) => {
     const restored = leadSessionOf(ctx.sessionManager.getSessionFile());
-    if (restored) {
+    if (restored && existsSync(restored.worktree)) {
       // pi-ai reads PI_CACHE_RETENTION on every request, so this keeps the lead's large context on the
       // 1-hour cache even if the user stays in this session.
       // The shell's values win; main.json's (main sessions only) must not apply to a lead's conversation.
@@ -452,7 +440,10 @@ function registerPlainStartup(pi: ExtensionAPI) {
         }
       }
     }
-    if (ctx.hasUI) for (const [text, level] of startNotes(ctx, event.reason)) ctx.ui.notify(text, level);
+    const close = event.reason === 'startup' && (ctx.hasUI || canClose()) ? goneNotice(ctx.cwd) : undefined;
+    if (ctx.hasUI) for (const [text, level] of startNotes(ctx, event.reason, close)) ctx.ui.notify(text, level);
+    if (close && canClose()) pi.sendMessage({ customType: 'pi-team-close-hint', display: false,
+      content: `${close} You can offer team_close with gone: true for this repository; the user approves in its dialog.` }, { deliverAs: 'nextTurn' });
     // A close request whose dialog was open when this session last ended never ran.
     for (const lost of lostCloses(ctx.sessionManager.getSessionId())) {
       const open = !!getTeam(lost.team);
@@ -460,7 +451,7 @@ function registerPlainStartup(pi: ExtensionAPI) {
       const note = `pi-team: a request to close team ${lost.team}${lost.flags ? ` (${lost.flags})` : ''}, made at ${when}, did not finish. This session ended while its confirmation dialog was open, so nothing was closed. Team ${lost.team} is ${open ? 'still open' : 'no longer open (closed some other way since)'}.`;
       if (ctx.hasUI) ctx.ui.notify(note, 'warning');
       pi.sendMessage({ customType: 'pi-team-lost-request', display: true, details: lost,
-        content: `${note}${open ? ` If the user still wants it closed, call team_close again (after team_enable) or ask them to run /team close ${lost.team}.` : ''}` }, { deliverAs: 'nextTurn' });
+        content: `${note}${open ? ` If the user still wants it closed, call team_close again (after team_enable if it is not among your tools) or ask them to run /team close ${lost.team}.` : ''}` }, { deliverAs: 'nextTurn' });
     }
     if (ctx.hasUI && !restored && event.reason === 'startup') { const note = cacheNotice(); if (note) ctx.ui.notify(note, 'info'); }
   });
@@ -681,7 +672,8 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
       }
       if (!team && verb === 'close') {
         const [name, ...flags] = args.split(/\s+/).filter(Boolean);
-        if (!name || flags.some(f => !closeFlags.includes(f))) throw new Error('Usage: /team close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]');
+        if (name === '--gone' && w.mainClose && flags.every(f => f === '--confirm-lead')) return show(ctx, await w.mainClose.bulk(ctx, flags.includes('--confirm-lead')));
+        if (!name || name.startsWith('--') || flags.some(f => !closeFlags.includes(f))) throw new Error(`Usage: /team ${closeUsage}`);
         const output = closeTeam(name, flags.includes('--confirm-lead'), flags.includes('--confirm-unmerged'), flags.includes('--keep-worktree'));
         refresh(); return show(ctx, output);
       }
@@ -718,7 +710,7 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | worktrees [remove <branch>] | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${opsUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] [--text] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | worktrees [remove <branch>] | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${opsUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] [--text] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | ' + closeUsage}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }

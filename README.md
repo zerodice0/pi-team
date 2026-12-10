@@ -53,6 +53,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | `/team stats` · `/team retro` | 역할별 실행 기록과 회고를 봅니다. |
 | `/team ops stats\|hosts\|test` | 실행 기록 집계(역할별 중단 비율, 소요 시간, 비용, 품질 기록), SSH 호스트별 pi와 pi-team 설치 버전 비교, 격리된 테스트 실행을 모델 비용 없이 실행합니다. 팀장과 메인 세션에는 같은 기능의 `team_ops` 도구도 있습니다. |
 | `/team resume <team>` · `/team close <team>` | 꺼진 팀장을 다시 띄우거나 팀을 닫습니다. |
+| `/team close --gone` | 현재 저장소에서 worktree가 사라진 팀을 한 번의 확인으로 닫습니다. |
 | `/team decision <show\|cancel\|republish\|setup>` | 결정 페이지를 확인·취소·재게시하거나 접근 방식을 설정합니다. |
 | `/team setup` | 이 호스트의 설정(기본 preset, 캐시 보존, 회고 호스트, 장기 실행 알림, 결정 페이지 접근)을 한 메뉴에서 바꿉니다. 메인 세션에서 실행합니다. 임베딩 검색은 [pi-embedding-gemma2](https://github.com/zerodice0/pi-embedding-gemma2)의 `/embedding setup`에서 설정합니다. |
 | `/handoff [목표]` | TUI에서 인계 초안을 작성하고 편집한 뒤 새 세션을 엽니다. |

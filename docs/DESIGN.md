@@ -182,10 +182,14 @@ macOS에서는 명령이 끝나거나 구성원이 종료 신호를 처리할 �
 6. **정리:** `/team close <team>`은 다음 조건이 모두 충족될 때 진행합니다.
    - 팀장 프로세스가 종료되었거나 사용자가 확인함(`--confirm-lead`). 팀장 기록이 아직 없는 시작 직후 10초도 같게 봅니다.
    - 살아 있는 팀원이 없음. 아직 구성원 기록을 쓰지 않은 실행 중인 run도 살아 있는 팀원으로 셉니다(`lifecycle.ts` `liveNativeRuns`). 실행 중인 run을 멈추지는 않습니다.
-   - branch가 base에 병합되었거나 사용자가 확인함(`--confirm-unmerged`는 branch를 남기고 worktree만 지웁니다. `--keep-worktree`는 둘 다 남깁니다.)
-   - worktree에 커밋하지 않은 변경이 없음. `artifacts/`는 변경으로 세지 않고 팀 archive로 옮깁니다. `--keep-worktree`일 때는 변경이 있어도 진행하고 그대로 둡니다.
+   - worktree가 남아 있으면 branch가 base에 병합되었거나 사용자가 확인함(`--confirm-unmerged`는 branch를 남기고 worktree만 지웁니다. `--keep-worktree`는 둘 다 남깁니다.)
+   - worktree가 남아 있으면 커밋하지 않은 변경이 없음. `artifacts/`는 변경으로 세지 않고 팀 archive로 옮깁니다. `--keep-worktree`일 때는 변경이 있어도 진행하고 그대로 둡니다.
 
    진행 순서는 다음과 같습니다. 먼저 Git으로 병합 여부와 변경을 점검합니다(잠금 없이). 이어서 팀 잠금을 잡고 살아 있는 세션이 없는지 다시 확인한 뒤, `artifacts/`를 팀 폴더로 옮기고 회고 초안을 쓰고 팀 폴더를 `teams/archive/<team>/`로 옮깁니다. 이 구역이 잠금 아래의 전부입니다. 그다음 Herdr이면 `herdr worktree remove --workspace <id>`(workspace가 이미 없으면 `git worktree remove`), 아니면 `git worktree remove`를 실행합니다. 제거가 실패하면 팀 폴더를 되돌리고 오류를 알립니다. 병합된 branch는 `git branch -d`로 지우고, 병합되지 않은 branch는 지우지 않습니다. 전달되지 않은 우편은 `undelivered`로 기록하고(원장 기록 없이 받은편지함에만 남은 우편은 먼저 `sent`로 채택한 뒤 기록합니다), 이 팀 때문에 열린 Herdr 기본 workspace가 비어 있으면 닫습니다.
+
+   worktree 경로가 사라졌고 Git이 다른 worktree에서 팀 브랜치를 사용하지 않는다고 확인하면 팀 기록과 남은 산출물을 보관합니다. 남은 worktree 등록과 병합된 브랜치만 정리하며, `--keep-worktree`는 Git 정리를 건너뜁니다. Herdr workspace는 팀의 checkout과 원래 pane이 일치하고 다른 세션이 사용 중이지 않다고 확인한 경우에만 닫습니다. 팀 저장소 경로가 사라진 경우는 개별 닫기로만 보관하고 Git 정리를 건너뜁니다. 다른 Git 오류는 사라짐으로 간주하지 않습니다.
+
+   `team_status`, 보드, 패널, 위젯에 worktree가 사라진 팀을 `to close`로 표시합니다. 브랜치만 사라졌거나 사용하지 않는 팀의 브랜치가 병합된 경우는 별도로 표시하고 일괄 닫기에 넣지 않습니다. 표시용 Git 조회는 팀마다 30초 동안 재사용하고, 실제 일괄 닫기는 Git을 다시 조회합니다. `/team close --gone`과 `team_close`의 `gone: true`는 현재 저장소의 대상 팀마다 계획을 나열하고 한 번만 승인을 받습니다. 화면이 없으면 아무 팀도 닫지 않습니다.
 
 ## 6. 메시징
 
@@ -289,7 +293,7 @@ macOS에서는 명령이 끝나거나 구성원이 종료 신호를 처리할 �
 - **팀이 없을 때 메인에 보이는 것:**
   - `/team` 명령
   - virtual model 목록
-  - loader 도구 `team_enable` 하나가 보입니다. 사용자가 팀 생성·관리를 명시적으로 요청하거나 설정된 이름의 팀에 위임을 요청할 때만 호출합니다. 호출하면 `team_start`, `team_status`, `team_send`, `team_delegate`를 활성화합니다.
+  - loader 도구 `team_enable` 하나가 보입니다. 사용자가 팀 생성·관리를 명시적으로 요청하거나 설정된 이름의 팀에 위임을 요청할 때만 호출합니다. 호출하면 `team_start`, `team_status`, `team_send`, `team_delegate`, `team_close`를 활성화합니다. 메인 모드는 켤 때 `team_close`를 함께 활성화하고, 팀 상태나 병합에 따라 도구 목록을 바꾸지 않습니다([캐시 규칙](DESIGN-member-runtime.md#517-토큰-예산)).
 - **팀이 없을 때 하지 않는 것:** 파일 감시, polling, widget 표시.
 
 ### 별칭
@@ -320,4 +324,4 @@ macOS에서는 명령이 끝나거나 구성원이 종료 신호를 처리할 �
 | A5 | `/team board`가 두 팀, worktree, 구성원별 모델·상태·현재 도구, 메시지를 2초 안에 갱신해 보여 줍니다(Herdr 밖 overlay). |
 | A6 | Herdr 안: `/team start`가 worktree workspace를 만들고 팀장을 실행합니다. `/team close`가 workspace와 worktree를 정리하고, 병합되지 않은 branch는 남깁니다. |
 | A7 | image 역할이 `artifacts/`에 PNG를 만듭니다(OAuth). 실패하면 원인을 기록하고 역할을 비활성화합니다. vision 역할이 PNG를 읽고 설명합니다. |
-| A8 | `team_enable`을 호출하기 전에는 메인 모델 도구 목록에 `team_start` 등이 없습니다. |
+| A8 | `team_enable`을 호출하기 전에는 메인 모델 도구 목록에 `team_start` 등이 없습니다. 메인 모드에서는 `team_close`를 기본으로 쓸 수 있습니다. |

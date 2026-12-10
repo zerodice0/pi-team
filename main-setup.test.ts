@@ -416,6 +416,11 @@ test('/team completes setup in main and lead sessions', () => {
   }
 });
 
+test('/team close completes --gone with only the lead confirmation flag', () => {
+  assert.ok(teamCompletions('close --g', false, temp)?.some(item => item.value === 'close --gone'));
+  assert.deepEqual(teamCompletions('close --gone ', false, temp)?.map(item => item.label), ['--confirm-lead']);
+});
+
 test('/team setup without a screen reaches the original stdout even when pi routes process.stdout to stderr', () => {
   const home = folder();
   const script = join(home, 'run-setup.ts');
