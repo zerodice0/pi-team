@@ -1,6 +1,6 @@
 # pi-team
 
-`pi-team`은 [pi](https://pi.dev) 1.6+ 확장으로, 필요할 때만 구성원 **팀**을 띄워 작업을 맡깁니다. `/team start`로 만든 팀은 git worktree 하나와 branch `pi-team/<team>`을 따로 받고, 그 worktree에서 사용자가 직접 대화하는 **팀장**(실제 orchestrator 모델로 도는 대화형 pi 세션)이 작은 일은 직접 하고 나머지는 `member_run`으로 역할별 팀원(task, scout, planner, reviewer, vision, art-reviewer, image, modeler, animator, video-editor 등)에게 맡깁니다. 일반 구성원은 각자 별도의 `pi --mode json` 프로세스로 실행되며, 별도 서버나 확장이 필요하지 않습니다. 선택 역할인 `agy`는 브리지의 헤드리스 호스트에서 실행됩니다. 두 경우 모두 상태와 결과는 팀 폴더의 실행 기록(`runs/<run id>/`)에 남습니다. `/team main`을 켜면 별도 worktree 없이 메인 세션이 자기 팀의 팀장이 되며, 팀장과 구성원의 상태와 실행 통계는 worktree 팀과 같은 방식으로 기록합니다. `/team main`을 실행하지 않으면 메인 세션의 모델과 도구는 바뀌지 않습니다.
+`pi-team`은 [pi](https://pi.dev) 1.6+ 확장으로, 필요할 때만 구성원 **팀**을 띄워 작업을 맡깁니다. `/team start`로 만든 팀은 git worktree 하나와 branch `pi-team/<team>`을 따로 받고, 그 worktree에서 사용자가 직접 대화하는 **팀장**(실제 orchestrator 모델로 도는 대화형 pi 세션)이 작은 일은 직접 하고 나머지는 `member_run`으로 역할별 팀원(task, scout, planner, reviewer, vision, art-reviewer, image, modeler, animator, video-editor 등)에게 맡깁니다. 일반 구성원은 각자 별도의 `pi --mode json` 프로세스로 실행되며, 별도 서버나 확장이 필요하지 않습니다. 선택 역할인 `agy`는 브리지의 헤드리스 호스트에서 실행됩니다. 두 경우 모두 상태와 결과는 팀 폴더의 실행 기록(`runs/<run id>/`)에 남습니다. `/team main`을 켜면 메인 세션이 현재 위치에서 자기 팀의 팀장이 되며, 팀장과 구성원의 상태와 실행 통계는 worktree 팀과 같은 방식으로 기록합니다. `/team main`을 실행하지 않으면 메인 세션의 모델과 도구는 바뀌지 않습니다. 메인 모드에서 `member_run`에 `worktree`로 새 브랜치 이름을 지정하면 구성원이 별도 Git worktree에서 작업합니다.
 
 ## 요구 사항과 설치
 

@@ -69,6 +69,35 @@ echo '{"result":{}}'`);
   assert.equal(existsSync(join(temp, 'worktrees', 'herdr-fail', 'team-orphan-check')), false);
 });
 
+test('failed team creation cannot roll back a member worktree with the same slug', async t => {
+  const { gitFixture } = await import('./tests/git-fixture.ts');
+  const { createRunWorktree } = await import('./runtime/native/worktree.ts');
+  const { repo, git } = gitFixture(t);
+  const member = await createRunWorktree(repo, 'team-guard');
+  writeFileSync(join(member.path, 'untracked'), 'must remain');
+  const bin = join(temp, 'bin-member-guard');
+  mkdirSync(bin);
+  const teamCheckout = join(member.path, '..', '..', 'team-guard');
+  const used = join(bin, 'used-path');
+  script(join(bin, 'herdr'), `
+if [ "$1 $2" = "workspace list" ]; then echo '{"result":{"workspaces":[]}}'; exit 0; fi
+if [ "$1 $2" = "worktree create" ]; then
+  while [ $# -gt 0 ]; do case "$1" in --branch) b=$2;; --base) c=$2;; --path) p=$2;; esac; shift; done
+  printf '%s' "$p" > "${used}"
+  ${realGit} worktree add -q -b "$b" "$p" "$c"
+  echo '{"error":{"message":"herdr failed after checkout"}}'; exit 1
+fi
+echo '{"result":{}}'`);
+  withPath(t, bin, { HERDR_PANE_ID: 'test-pane' });
+  assert.throws(() => start(repo, { preset: 'claude', name: 'guard', goal: 'goal' }), /herdr failed after checkout/);
+  assert.equal(readFileSync(used, 'utf8'), teamCheckout);
+  assert.notEqual(member.path, teamCheckout);
+  assert.equal(existsSync(teamCheckout), false);
+  assert.ok(git(repo, 'worktree', 'list', '--porcelain').includes(`worktree ${member.path}`));
+  assert.equal(git(repo, 'branch', '--list', 'team-guard').trim().replace(/^\+ /, ''), 'team-guard');
+  assert.equal(readFileSync(join(member.path, 'untracked'), 'utf8'), 'must remain');
+});
+
 test('a failed creation keeps a branch that moved on from the base commit', t => {
   const repo = repository('herdr-fail-moved');
   const bin = join(temp, 'bin-herdr-moved');

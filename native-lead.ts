@@ -89,6 +89,7 @@ export async function attachNativeMain(pi: ExtensionAPI, side: MainSide) {
   const agy = agySupport(pi);
   const delivery = runDelivery(pi, { team: side.team, isOwner: side.owns, ownerSession: () => { const id = side.team(); return id ? getLead(id)?.sessionId : undefined; } });
   registerMemberTools(pi, {
+    worktrees: true,
     team() {
       const id = side.team();
       if (!id) throw new Error('member_* tools work only in main mode (/team main <preset>).');

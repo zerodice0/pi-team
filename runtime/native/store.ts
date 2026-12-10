@@ -3,7 +3,7 @@
 // second session on the same team only rereads files. Nothing here keeps run history in memory.
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { plainText } from '../../fence.ts';
 import { locked, mkdir, names, processAlive, readJson, root, teamDir, teams, writeJson } from '../../registry.ts';
 import { maskSecrets } from '../../step.ts';
@@ -162,5 +162,15 @@ export function liveRunsOnHost() {
   let count = 0;
   for (const team of teams()) for (const runId of runIds(team.id)) if (isLiveState(currentStatus(team.id, runId)?.state)) count++;
   return count;
+}
+/** Check matching specs first, so unrelated runs do not need a process lookup. */
+export function liveRunUsing(path: string) {
+  return teams().some(team => runIds(team.id).some(runId => {
+    const spec = readSpec(team.id, runId);
+    if (!spec) return false;
+    const sub = relative(path, spec.cwd);
+    const usesPath = spec.worktree?.path === path || (sub !== '..' && !sub.startsWith(`..${sep}`) && !isAbsolute(sub));
+    return usesPath && isLiveState(currentStatus(team.id, runId)?.state);
+  }));
 }
 export const withHostLock = <T>(fn: () => T) => locked(hostLock, fn);

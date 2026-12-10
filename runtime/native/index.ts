@@ -7,3 +7,4 @@ export { launch, LaunchRefused, type LaunchRequest, type MemberDefinition } from
 export { sendControl, type Control } from './control.ts';
 export { currentStatus, findRun, isLiveState, listRuns, runIds, type RunRecord, type RunSpec, type RunStatus } from './store.ts';
 export { agySupport } from '../acp/hello.ts';
+export { cleanupRunWorktree, listRunWorktrees, locateWorktree, worktreeContains } from './worktree.ts';

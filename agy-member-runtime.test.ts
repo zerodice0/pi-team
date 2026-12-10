@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
@@ -34,16 +34,16 @@ const usage = { input: 9, output: 3, cacheRead: 2, cacheWrite: 1, reasoning: 1, 
 const gatewayWait = { type: 'tool', source: 'gateway', piTool: 'team_wait', callId: 'wait', title: 'wait' } as const;
 const cwd = process.cwd();
 
-function fixture(team: string, { main = false, native = false, resumedFrom, timeoutMs = 60_000 }:
-  { main?: boolean; native?: boolean; resumedFrom?: string; timeoutMs?: number } = {}) {
+function fixture(team: string, { main = false, native = false, resumedFrom, timeoutMs = 60_000, location }:
+  { main?: boolean; native?: boolean; resumedFrom?: string; timeoutMs?: number; location?: { repo: string; cwd: string; worktree: RunSpec['worktree'] } } = {}) {
   const role = native ? 'coder' : 'agy';
   const dir = join(teamDir(team), 'runs', runId);
-  writeTeam({ id: team, preset: 'test', repo: cwd, worktree: cwd, branch: '', base: '', baseCommit: '', goal: '', createdAt: 0,
+  writeTeam({ id: team, preset: 'test', repo: location?.repo ?? cwd, worktree: location?.repo ?? cwd, branch: '', base: '', baseCommit: '', goal: '', createdAt: 0,
     ...(main ? { kind: 'main', session: 'main-owner', icon: 'M' } : {}) });
   writeJson(join(teamDir(team), 'preset.json'), { test: { orchestrator: { models: ['fake/lead:low'] }, coder: { models: ['fake/coder:low'] },
     agy: { models: [], runtime: 'acp:agy' } } });
   mkdirSync(join(dir, 'control'), { recursive: true });
-  const spec: RunSpec = { v: 1, runId, team, preset: 'test', role, cwd, label: 'example', ownerSession: 'lead', background: false, sessionFile: join(dir, 'test.jsonl'), createdAt: 10_000, timeoutMs,
+  const spec: RunSpec = { v: 1, runId, team, preset: 'test', role, cwd: location?.cwd ?? cwd, worktree: location?.worktree, label: 'example', ownerSession: 'lead', background: false, sessionFile: join(dir, 'test.jsonl'), createdAt: 10_000, timeoutMs,
     ...(native ? {} : { runtime: 'acp:agy', acp: { model: 'fake-agy', effort: 'low', exposeTools: ['team_wait'] } }),
     ...(resumedFrom ? { resumedFrom } : {}) };
   writeJson(join(dir, 'spec.json'), spec);
@@ -56,7 +56,7 @@ function fixture(team: string, { main = false, native = false, resumedFrom, time
   return { team, dir, spec, status, result, control };
 }
 
-function fakeBridge(f: ReturnType<typeof fixture>, reply: 'accept' | 'none' | 'reject' = 'accept', native = false) {
+function fakeBridge(f: ReturnType<typeof fixture>, reply: 'accept' | 'none' | 'reject' = 'accept', native = false, actualCwd = cwd) {
   const eventBus = new EventEmitter();
   const handlers = new Map<string, Handler[]>();
   const tools = new Map<string, FakeTool>();
@@ -87,7 +87,7 @@ function fakeBridge(f: ReturnType<typeof fixture>, reply: 'accept' | 'none' | 'r
     triggerTurn: unexpected,
   } as unknown as ExtensionAPI;
   const ctx = {
-    cwd, model: native ? { provider: 'team', id: 'test.coder' } : undefined, hasUI: false, isIdle: () => !native,
+    cwd: actualCwd, model: native ? { provider: 'team', id: 'test.coder' } : undefined, hasUI: false, isIdle: () => !native,
     isProjectTrusted: () => true, shutdown() { shutdowns++; }, abort: unexpected,
     sessionManager: { getSessionFile: () => f.spec.sessionFile, getSessionId: () => `${f.team}-session`, getEntries: () => [], getBranch: () => [] },
   } as unknown as ExtensionContext;
@@ -366,4 +366,42 @@ test('native child still registers virtual models and receives control through P
   while (!b.prompts.length && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(b.prompts, [['[User instruction]\nkeep this change', { deliverAs: 'steer' }]]);
   assert.equal(existsSync(join(f.dir, 'control-events.jsonl')), false);
+});
+
+test('main agy checks the recorded member worktree and passes its subfolder cwd to ACP', async t => {
+  const { gitFixture } = await import('./tests/git-fixture.ts');
+  const { createRunWorktree } = await import('./runtime/native/worktree.ts');
+  const { repo, git } = gitFixture(t);
+  mkdirSync(join(repo, 'sub'));
+  writeFileSync(join(repo, 'sub', 'tracked'), 'tracked');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'add folder');
+  const lead = join(repo, '..', 'linked');
+  git(repo, 'worktree', 'add', '-qb', 'agy-lead', lead);
+  const worktree = { ...await createRunWorktree(lead, 'agy-work'), createdBy: runId };
+  const memberCwd = join(worktree.path, 'sub');
+  const f = fixture('acp-worktree', { main: true, location: { repo: lead, cwd: memberCwd, worktree } });
+  const b = fakeBridge(f, 'accept', false, memberCwd);
+  await startChild(t, f, b);
+  assert.equal(b.starts.length, 1);
+  assert.equal(b.starts[0].cwd, memberCwd);
+  b.end();
+});
+
+test('main agy refuses an out-of-worktree cwd and a worktree in another repository', async t => {
+  const { gitFixture } = await import('./tests/git-fixture.ts');
+  const { createRunWorktree } = await import('./runtime/native/worktree.ts');
+  const { repo } = gitFixture(t);
+  const other = gitFixture(t);
+  const worktree = { ...await createRunWorktree(repo, 'agy-work'), createdBy: runId };
+  for (const [name, teamRepo, actualCwd, message] of [
+    ['outside', repo, repo, /recorded cwd inside its worktree/],
+    ['foreign', other.repo, worktree.path, /different checkout or repository/],
+  ] as const) {
+    await t.test(name, async sub => {
+      const f = fixture(`acp-worktree-${name}`, { main: true, location: { repo: teamRepo, cwd: actualCwd, worktree } });
+      const b = fakeBridge(f, 'accept', false, actualCwd);
+      await assert.rejects(startChild(sub, f, b), message);
+      assert.equal(b.starts.length, 0);
+    });
+  }
 });

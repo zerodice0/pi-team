@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { spawn } from 'node:child_process';
-import { pidLive, processIdentity, teamDir, writeJson, writeTeam } from './registry.ts';
+import { pidLive, processIdentity, readJson, root, teamDir, writeJson, writeTeam } from './registry.ts';
 import type { roleSkillCatalog } from './skills.ts';
-import { loadNativeRuntime } from './runtime/index.ts';
+import { gitFixture } from './tests/git-fixture.ts';
+import { createRunWorktree, discardRunWorktree, git as worktreeGit, GitTimeout, memberSlug, memberWorktreePath, worktreeBeingRemoved } from './runtime/native/worktree.ts';
+import { loadNativeRuntime, MEMBER_WORKTREE_DIR } from './runtime/index.ts';
 import { openRuns } from './runtime/runs-view.ts';
 import { resultNotice } from './fence.ts';
 import { launchDefinition } from './native-lead.ts';
@@ -16,7 +18,7 @@ import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { readLive } from './runtime/viewer-data.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
 import { endRun, killTiming, overdue, workedMs } from './runtime/native/terminate.ts';
-import { isLiveState, readDelivery, readStatus, runFile, runIds, type RunSpec } from './runtime/native/store.ts';
+import { isLiveState, readDelivery, readSpec, readStatus, runFile, runIds, type RunSpec } from './runtime/native/store.ts';
 
 const fakePi = fileURLToPath(new URL('./runtime/native/fixtures/fake-pi.mjs', import.meta.url));
 process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, fakePi]);
@@ -66,14 +68,15 @@ function team() {
 const definition = { model: 'team/example.coder', systemPrompt: 'You are a coder.', tools: ['read', 'bash', 'team_send'], excludeTools: [], extensions: ['/x/child.ts'], skillDirs: ['/s/one'] };
 // Extra skills the fake prepare reports as not installed.
 const uninstalled = new Set<string>();
-async function lead(id: string, max?: number, reason?: string, isOwner = () => true) {
+async function lead(id: string, max?: number, reason?: string, isOwner = () => true,
+  worktrees?: { cwd: string; definition?: Partial<LaunchRequest['definition']> }) {
   const native = await loadNativeRuntime();
   const s = fakeSession();
   const delivery = native.runDelivery(s.pi, { team: () => id, isOwner, ownerSession: () => 'lead-session' });
   const prepared: (string[] | undefined)[] = [];
   native.registerMemberTools(s.pi, {
-    team: () => id, delivery,
-    prepare: (role, _ctx, skills) => (prepared.push(skills), { team: id, role, preset: 'example', cwd: process.cwd(), definition: { ...definition, skipped: skills?.filter(name => uninstalled.has(name)) ?? [] }, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
+    team: () => id, delivery, worktrees: !!worktrees,
+    prepare: (role, _ctx, skills) => (prepared.push(skills), { team: id, role, preset: 'example', cwd: worktrees?.cwd ?? process.cwd(), definition: { ...definition, ...worktrees?.definition, skipped: skills?.filter(name => uninstalled.has(name)) ?? [] }, env: { PI_TEAM_ID: id }, projectTrusted: false, roleMax: max }),
   });
   await s.emit('session_start', reason ? { reason } : {});
   const call = (name: string, params: object, signal?: AbortSignal) => s.tools.get(name)!.execute('call', params, signal, undefined, s.ctx);
@@ -771,4 +774,302 @@ test('child arguments use an absolute session file on resume', () => {
   assert.equal(env.PATH, '/bin');
   assert.equal(env.HERDR_SOCKET, undefined);
   assert.equal(env.PI_TEAM_MAIN_KEY, undefined);
+});
+
+const worktreeRecords = join(root, 'member-worktrees.json');
+type TestEntry = Omit<NonNullable<RunSpec['worktree']>, 'createdBy'> & { runId: string; team: string; removing?: number };
+const recorded = () => readJson<{ v: 1; entries: TestEntry[] }>(worktreeRecords) ?? { v: 1, entries: [] };
+const setRemoval = (id: string, at: number | undefined) => {
+  const data = recorded();
+  const item = data.entries.find(e => e.runId === id)!;
+  item.removing = at;
+  writeJson(worktreeRecords, data);
+};
+
+async function mainLead(t: Parameters<typeof gitFixture>[0], cwd: string, def?: Partial<LaunchRequest['definition']>) {
+  const id = team();
+  const s = await lead(id, undefined, undefined, () => true, { cwd, definition: def });
+  t.after(() => s.emit('session_shutdown'));
+  const fork = async (branch: string, task = 'CWD', background = false) => {
+    const result = await s.call('member_run', { role: 'coder', worktree: branch, task, background });
+    const runId: string = result.details.runId;
+    const spec = readSpec(id, runId)!;
+    return { result, runId, spec, worktree: spec.worktree! };
+  };
+  const resume = (run: string, message = 'CWD', background = false) => s.call('member_resume', { run, message, background });
+  return { ...s, id, fork, resume };
+}
+
+test('only main member schemas accept a worktree, for 90 more characters within budget', async t => {
+  const regular = await lead(team());
+  t.after(() => regular.emit('session_shutdown'));
+  const main = await mainLead(t, process.cwd());
+  const size = (s: typeof regular) => [...s.tools.values()].reduce((n, x) => n + x.description.length + JSON.stringify(x.parameters).length, 0);
+  assert.equal(main.tools.size, 6);
+  assert.equal(size(main) - size(regular), 90);
+  assert.ok(size(main) <= 2500);
+  assert.doesNotMatch(JSON.stringify(regular.tools.get('member_run')?.parameters), /worktree/);
+  await assert.rejects(regular.call('member_run', { role: 'coder', task: 'x', worktree: 'branch' }), /only in main mode/);
+});
+
+test('worktree slug and path stay in the dedicated member folder', () => {
+  for (const [branch, slug] of [['feat/login', 'feat-login'], ['team/foo', 'team-foo'], ['..x//y', 'x-y'], ['é', 'branch'], ['x'.repeat(61), 'x'.repeat(60)]]) {
+    assert.equal(memberSlug(branch), slug);
+    assert.equal(memberWorktreePath('/projects/repo', slug, 2), join('/projects', 'worktrees', 'repo', MEMBER_WORKTREE_DIR, `${slug}-2`));
+  }
+});
+
+test('worktree launches use their checkout, report missing lead files and leave default runs unchanged', async t => {
+  const { repo, git } = gitFixture(t);
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n.env\n');
+  git(repo, 'add', '.gitignore'); git(repo, 'commit', '-qm', 'ignore local dependencies');
+  mkdirSync(join(repo, 'node_modules'));
+  writeFileSync(join(repo, 'node_modules', 'module'), 'ignored');
+  writeFileSync(join(repo, '.env'), 'ignored');
+  writeFileSync(join(repo, 'AGENTS.md'), 'untracked');
+  const s = await mainLead(t, repo);
+  const ordinary = await s.call('member_run', { role: 'coder', task: 'CWD', background: false });
+  assert.equal(readSpec(s.id, ordinary.details.runId)?.cwd, repo);
+  assert.equal(readSpec(s.id, ordinary.details.runId)?.worktree, undefined);
+  const r = await s.fork('feature/checkout');
+  const path = memberWorktreePath(repo, 'feature-checkout');
+  assert.equal(r.spec.cwd, path);
+  assert.deepEqual(r.worktree, { path, repo, branch: 'feature/checkout', baseCommit: git(repo, 'rev-parse', 'HEAD'), createdBy: r.runId });
+  assert.deepEqual(r.result.details.worktree, { branch: 'feature/checkout', path });
+  const reply = r.result.content[0].text.split('\n');
+  assert.ok(reply.includes(`cwd: ${path}`));
+  assert.equal(reply.at(-1), `Worktree feature/checkout: ${path}.`);
+  for (const missing of ['node_modules/', '.env', 'AGENTS.md']) assert.ok(reply.at(-2).includes(missing), missing);
+  assert.equal(existsSync(join(path, '.env')), false);
+  assert.equal(recorded().entries.find(e => e.runId === r.runId)?.path, path);
+  assert.doesNotMatch((await s.call('member_status', { run: r.runId })).content[0].text, /Worktree/);
+});
+
+test('linked checkout HEAD and repo-local skill and extension paths follow the member cwd', async t => {
+  const { repo, git } = gitFixture(t);
+  const leadPath = join(dirname(repo), 'linked');
+  git(repo, 'worktree', 'add', '-qb', 'lead-branch', leadPath);
+  const sub = join(leadPath, 'sub');
+  const skill = join(sub, 'skill');
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, 'SKILL.md'), 'tracked');
+  writeFileSync(join(sub, 'ext.ts'), 'tracked');
+  git(leadPath, 'add', '.'); git(leadPath, 'commit', '-qm', 'add a skill and extension');
+  const s = await mainLead(t, sub, { skillDirs: [skill, '/global/skill'], extensions: ['/global/child.ts', join(sub, 'ext.ts')] });
+  const r = await s.fork('feature');
+  assert.equal(r.worktree.repo, repo);
+  assert.equal(r.worktree.path, memberWorktreePath(repo, 'feature'));
+  assert.equal(r.worktree.baseCommit, git(leadPath, 'rev-parse', 'HEAD'));
+  assert.notEqual(r.worktree.baseCommit, git(repo, 'rev-parse', 'HEAD'));
+  assert.equal(r.spec.cwd, join(r.worktree.path, 'sub'));
+  const { argv } = readJson<{ argv: string[] }>(join(dirname(runFile(s.id, r.runId, 'spec.json')), 'args.json'))!;
+  for (const path of [join(r.spec.cwd, 'skill'), '/global/skill', join(r.spec.cwd, 'ext.ts'), '/global/child.ts']) assert.ok(argv.includes(path), path);
+  const resumed = await s.resume(r.runId);
+  assert.equal(readSpec(s.id, resumed.details.runId)?.cwd, r.spec.cwd);
+});
+
+test('bad branch, existing branch, non-repository, uncommitted cwd and local skill all refuse launch without fallback', async t => {
+  const { repo, git } = gitFixture(t);
+  git(repo, 'branch', 'existing');
+  const local = join(repo, 'local'); mkdirSync(local);
+  const s = await mainLead(t, repo);
+  await assert.rejects(s.fork('existing'), /already exists; choose a new branch name/);
+  for (const branch of ['-x', 'a..b', '']) await assert.rejects(s.fork(branch), /Invalid.*branch name/);
+  const outside = await mainLead(t, dirname(repo));
+  await assert.rejects(outside.fork('no-repo'), /not a git repository/);
+  const sub = await mainLead(t, local);
+  await assert.rejects(sub.fork('no-folder'), /Folder local is not in the new worktree/);
+  const skills = await mainLead(t, repo, { skillDirs: [local] });
+  await assert.rejects(skills.fork('no-skill'), /Repository skill or extension local is not in the worktree/);
+  assert.deepEqual([s, outside, sub, skills].map(x => runIds(x.id)), [[], [], [], []]);
+  assert.equal(git(repo, 'branch', '--list', 'no-*'), '');
+  assert.doesNotMatch(git(repo, 'worktree', 'list', '--porcelain'), /members/);
+});
+
+test('worktree add preserves someone else’s reservation and branch after errors and timeout', async t => {
+  const { repo, git } = gitFixture(t);
+  const occupied = memberWorktreePath(repo, 'occupied'); mkdirSync(occupied, { recursive: true });
+  const w = await createRunWorktree(repo, 'occupied');
+  assert.equal(w.path, memberWorktreePath(repo, 'occupied', 2));
+  await discardRunWorktree({ ...w, branch: 'different-branch' });
+  assert.ok(existsSync(w.path));
+  const before = recorded().entries.length;
+  for (const branch of ['racing', 'timed']) {
+    const run: typeof worktreeGit = async (cwd, args) => {
+      if (args[0] === 'worktree' && args[1] === 'add') {
+        git(repo, 'branch', branch);
+        if (branch === 'timed') {
+          // Git may already have removed the reservation when the hook is interrupted.
+          rmSync(args[4], { recursive: true });
+          mkdirSync(args[4]);
+          throw new GitTimeout();
+        }
+      }
+      return worktreeGit(cwd, args);
+    };
+    await assert.rejects(createRunWorktree(repo, branch, undefined, run), branch === 'timed' ? /Branch timed .*git branch --list timed.*git worktree list/ : /already exists/);
+    assert.equal(git(repo, 'branch', '--list', branch), branch);
+    assert.equal(existsSync(memberWorktreePath(repo, branch)), branch === 'timed');
+  }
+  assert.equal(recorded().entries.length, before);
+});
+
+test('host cap rejection rolls a new worktree back, and three parallel launches can create worktrees', async t => {
+  const { repo, git } = gitFixture(t);
+  const s = await mainLead(t, repo);
+  writeJson(join(root, 'main.json'), { maxMembersPerHost: 1 });
+  try {
+    await s.call('member_run', { role: 'coder', task: 'SLEEP 2000' });
+    await assert.rejects(s.fork('too-many'), /limit 1/);
+    assert.equal(git(repo, 'branch', '--list', 'too-many'), '');
+    assert.equal(existsSync(memberWorktreePath(repo, 'too-many')), false);
+    await s.call('member_wait', { seconds: 8 });
+  } finally { writeJson(join(root, 'main.json'), {}); }
+  const rs = await Promise.all(['first', 'second', 'third'].map(branch => s.fork(branch)));
+  assert.ok(rs.every(r => existsSync(r.worktree.path)));
+});
+
+test('worktree resume recreates Git-removed and prunable folders, but refuses missing or elsewhere branches', async t => {
+  const { repo, git } = gitFixture(t);
+  const s = await mainLead(t, repo);
+  const r = await s.fork('resume-me');
+  const check = async (old: string, path: string) => {
+    const result = await s.resume(old);
+    const spec = readSpec(s.id, result.details.runId)!;
+    assert.equal(spec.cwd, path);
+    assert.equal(spec.worktree?.createdBy, r.runId);
+    assert.equal(spec.resumedFrom, old);
+    return spec.runId;
+  };
+  let prior = await check(r.runId, r.worktree.path);
+  git(repo, 'worktree', 'remove', r.worktree.path);
+  prior = await check(prior, r.worktree.path);
+  rmSync(r.worktree.path, { recursive: true });
+  assert.match(git(repo, 'worktree', 'list', '--porcelain'), /prunable/);
+  prior = await check(prior, r.worktree.path);
+  git(repo, 'worktree', 'remove', r.worktree.path);
+  const moved = join(dirname(repo), 'elsewhere');
+  git(repo, 'worktree', 'add', '-q', moved, 'resume-me');
+  await assert.rejects(s.resume(prior), { message: `Branch resume-me is checked out at ${moved}; remove that worktree first, or start a new run with a new branch name.` });
+  git(repo, 'worktree', 'remove', moved);
+  git(repo, 'branch', '-D', 'resume-me');
+  await assert.rejects(s.resume(prior), /branch resume-me no longer exists;.*new.*branch name/);
+});
+
+test('cleanup deletes merged branches and asks before deleting unmerged branches, even after a worktree is gone', async t => {
+  const { repo, git } = gitFixture(t);
+  const s = await mainLead(t, repo);
+  const { cleanupRunWorktree, listRunWorktrees } = await loadNativeRuntime();
+  const skip = async () => false;
+  const merged = await s.fork('merged');
+  git(merged.worktree.path, 'commit', '-q', '--allow-empty', '-m', 'merged work');
+  git(repo, 'merge', '-q', '--ff-only', 'merged');
+  assert.match(await cleanupRunWorktree('merged', repo, skip), /removed \(branch deleted\)/);
+  assert.equal(git(repo, 'branch', '--list', 'merged'), '');
+  assert.equal(existsSync(merged.worktree.path), false);
+  assert.ok(!recorded().entries.some(e => e.runId === merged.runId));
+  const unmerged = await s.fork('unmerged');
+  git(unmerged.worktree.path, 'commit', '-q', '--allow-empty', '-m', 'unmerged work');
+  assert.match(await cleanupRunWorktree('unmerged', repo, skip, async (branch, commits) => {
+    assert.equal(branch, 'unmerged');
+    assert.match(commits, /^[a-f0-9]+ unmerged work$/);
+    return false;
+  }), /worktree gone, branch kept/);
+  assert.equal(existsSync(unmerged.worktree.path), false);
+  assert.equal(git(repo, 'branch', '--list', 'unmerged'), 'unmerged');
+  assert.match((await listRunWorktrees(repo)).join(' '), /worktree gone, branch kept/);
+  assert.equal(worktreeBeingRemoved(unmerged.worktree.path), false);
+  const resume = await s.resume(unmerged.runId);
+  assert.equal(readSpec(s.id, resume.details.runId)?.worktree?.path, unmerged.worktree.path);
+  assert.match(await cleanupRunWorktree('unmerged', repo, skip), /branch kept/);
+  assert.match(await cleanupRunWorktree('unmerged', repo, skip, async () => {
+    git(repo, 'branch', '-f', 'unmerged', 'HEAD');
+    return true;
+  }), /branch or HEAD changed; try again/);
+  assert.equal(git(repo, 'branch', '--list', 'unmerged'), 'unmerged');
+  // Restore the unmerged tip and approve the commit list from a fresh cleanup.
+  git(repo, 'branch', '-f', 'unmerged', 'unmerged@{1}');
+  assert.match(await cleanupRunWorktree('unmerged', repo, skip, async (_, commits) => /unmerged work/.test(commits)), /removed \(branch deleted\)/);
+  assert.equal(git(repo, 'branch', '--list', 'unmerged'), '');
+  assert.ok(!recorded().entries.some(e => e.runId === unmerged.runId));
+});
+
+test('cleanup skips changes, live runs, and refused ignored items; its marker clears on every exit', async t => {
+  const { repo, git } = gitFixture(t);
+  writeFileSync(join(repo, '.gitignore'), 'local/\n');
+  git(repo, 'add', '.gitignore'); git(repo, 'commit', '-qm', 'ignore local files');
+  const s = await mainLead(t, repo);
+  const { cleanupRunWorktree, listRunWorktrees } = await loadNativeRuntime();
+  const r = await s.fork('guarded');
+  const path = r.worktree.path;
+  const denied = async () => false;
+  assert.match(await cleanupRunWorktree('guarded', path, denied), /skipped: this worktree is the current checkout/);
+  writeFileSync(join(path, 'untracked'), 'changes');
+  assert.match(await cleanupRunWorktree('guarded', repo, denied), /skipped: has changes/);
+  assert.equal(worktreeBeingRemoved(path), false);
+  rmSync(join(path, 'untracked'));
+  const run = await s.resume(r.runId, 'SLEEP 3000 CWD', true);
+  assert.match(await cleanupRunWorktree('guarded', repo, denied), /skipped: in use/);
+  assert.equal(worktreeBeingRemoved(path), false);
+  await assert.rejects(s.resume(r.runId), /already in use by a live run/);
+  await s.call('member_wait', { runs: [run.details.runId], seconds: 10 });
+  mkdirSync(join(path, 'local'));
+  writeFileSync(join(path, 'local', 'notes'), 'ignored');
+  assert.match((await listRunWorktrees(repo)).join(' '), /clean · ignored: local\//);
+  assert.match(await cleanupRunWorktree('guarded', repo, async (branch, paths) => {
+    assert.equal(branch, 'guarded');
+    assert.match(paths, /local\//);
+    assert.equal(worktreeBeingRemoved(path), true);
+    await assert.rejects(s.resume(r.runId), /being removed/);
+    return false;
+  }), /skipped: ignored files not confirmed/);
+  assert.equal(worktreeBeingRemoved(path), false);
+  assert.equal(existsSync(join(path, 'local', 'notes')), true);
+  git(repo, 'worktree', 'lock', path);
+  await assert.rejects(cleanupRunWorktree('guarded', repo, async () => true), /locked/);
+  assert.equal(worktreeBeingRemoved(path), false);
+  git(repo, 'worktree', 'unlock', path);
+  setRemoval(r.runId, Date.now());
+  await assert.rejects(s.resume(r.runId), /being removed/);
+  setRemoval(r.runId, Date.now() - 601_000);
+  await s.resume(r.runId);
+  assert.match(await cleanupRunWorktree('guarded', repo, async () => true), /removed/);
+  assert.equal(worktreeBeingRemoved(path), false);
+});
+
+test('worktree commands scope to the repository, leave unmanaged and changed registrations alone, and ask before force deletion', async t => {
+  const { repo, git } = gitFixture(t);
+  const other = gitFixture(t);
+  const s = await mainLead(t, repo);
+  const outside = await mainLead(t, other.repo);
+  const w = await s.fork('owned');
+  await outside.fork('foreign');
+  const unmanaged = join(dirname(repo), 'team-checkout');
+  git(repo, 'worktree', 'add', '-qb', 'unmanaged', unmanaged);
+  git(w.worktree.path, 'switch', '-qc', 'changed-branch');
+  const { teamCompletions, worktreesCommand } = await import('./index.ts');
+  const prompts: { title: string; choices: string[] }[] = [];
+  const ctx = { hasUI: true, cwd: repo, ui: { select: async (title: string, choices: string[]) => {
+    prompts.push({ title, choices }); return choices[1];
+  } } } as unknown as ExtensionContext;
+  assert.equal(teamCompletions('worktr', false, repo)?.[0].value, 'worktrees');
+  assert.equal(teamCompletions('worktrees r', true, repo)?.[0].value, 'worktrees remove');
+  const listed = await worktreesCommand('', ctx);
+  assert.match(listed, /owned.*skipped: worktree no longer matches record/);
+  assert.doesNotMatch(listed, /foreign|unmanaged/);
+  assert.match(await worktreesCommand('remove unmanaged', ctx), /No recorded/);
+  assert.match(await worktreesCommand('remove foreign', ctx), /No recorded/);
+  assert.match(await worktreesCommand('remove owned', ctx), /no longer matches record/);
+  assert.equal(worktreeBeingRemoved(w.worktree.path), false);
+  assert.ok(existsSync(unmanaged));
+  assert.ok(existsSync(w.worktree.path));
+  await assert.rejects(worktreesCommand('remove', ctx), /Usage:/);
+  git(w.worktree.path, 'switch', '-q', 'owned');
+  git(w.worktree.path, 'commit', '-q', '--allow-empty', '-m', 'only here');
+  assert.match(await worktreesCommand('remove owned', { ...ctx, hasUI: false }), /branch kept/);
+  assert.match(await worktreesCommand('remove owned', ctx), /branch deleted/);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].title, /Permanently delete unmerged branch owned/);
+  assert.match(prompts[0].title, /only here/);
+  assert.equal(prompts[0].choices[0], 'Keep branch');
 });

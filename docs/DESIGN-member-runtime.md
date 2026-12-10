@@ -222,7 +222,7 @@ interface MemberRuntime {
 
 | 도구 | 인자 | 하는 일 |
 |---|---|---|
-| `member_run` | `role`, `task`, `label?`, `background?`(기본 true), `timeoutMinutes?`, `skills?`, `output?` | 구성원 하나를 띄웁니다. background면 run ID를 바로 돌려주고, 아니면 끝날 때까지 기다려 결과를 돌려줍니다. 병렬 실행은 한 턴에 여러 번 부릅니다(결정 Q2: 묶음 호출 `tasks`는 두지 않음). `timeoutMinutes`는 팀장이 일부러 시간을 제한할 때만 줍니다. |
+| `member_run` | `role`, `task`, `label?`, `background?`(기본 true), `timeoutMinutes?`, `skills?`, `output?`, `worktree?`(메인 모드만) | 구성원 하나를 띄웁니다. background면 run ID를 바로 돌려주고, 아니면 끝날 때까지 기다려 결과를 돌려줍니다. 병렬 실행은 한 턴에 여러 번 부릅니다(결정 Q2: 묶음 호출 `tasks`는 두지 않음). `timeoutMinutes`는 팀장이 일부러 시간을 제한할 때만 줍니다. |
 | `member_resume` | `run`, `message`, `timeoutMinutes?` | 같은 세션으로 이어서 맡깁니다. |
 | `member_steer` | `run`, `message` | 실행 중인 구성원에게 지시를 끼워 넣습니다. |
 | `member_stop` | `run`, `mode?`(`interrupt` 또는 `stop`) | 지금 턴만 멈추거나 run을 끝냅니다. |
@@ -233,6 +233,12 @@ interface MemberRuntime {
 
 - 팀장과 메인 모드의 도구 허용 목록에서 `subagent`, `subagents_enable`, `subagent_supervisor`, `bg_wait`를 빼고 `member_*`를 넣습니다.
 - 역할 검사, preset에 없는 역할 차단, image 역할 비활성 검사, 동시 실행 제한은 도구 안에서 합니다. 가드 코드(`index.ts` 290~330행, `main.ts` 565~640행)는 대부분 사라집니다.
+
+메인 모드의 `member_run`은 `worktree`로 새 브랜치 이름을 받습니다. 기준은 명령을 실행한 checkout의 `HEAD`이고, 경로는 Git 공용 디렉터리로 찾은 주 checkout을 기준으로 `../worktrees/<repo>/members/<branch-slug>`에 둡니다. `members/`를 나눈 이유는 `/team start`의 실패 처리에서 `team-<id>` 경로를 비울 때 구성원 worktree를 건드리지 않게 하기 위해서입니다. 마지막 디렉터리는 `mkdir`로 예약하고, 충돌하면 번호를 붙입니다. 하위 폴더에서 호출했다면 새 checkout의 같은 하위 폴더를 작업 폴더로 쓰며, 저장소 안의 스킬과 확장 경로도 새 checkout 기준으로 바꿉니다. 새 checkout에 폴더나 필요한 파일이 없으면 실행하지 않습니다.
+
+`spec.json`은 worktree 경로, 브랜치, 주 checkout, 기준 커밋과 최초 run ID를 저장합니다. 재개는 같은 팀의 run만 지원하며, 실제 worktree를 검증한 뒤 재사용합니다. 폴더가 사라졌다면 Git의 오래된 등록을 정리한 뒤 남은 브랜치로 다시 추가합니다. 새 세션에서 별도 메인 팀을 만들면 이전 팀의 구성원을 재개할 수 없습니다. 초기 실행에 실패하면 경로와 브랜치가 모두 일치하는 worktree만 되돌립니다. 브랜치는 이 호출에서 추가에 성공했고 등록 제거 뒤에도 브랜치 끝이 기준 커밋과 같을 때만 지웁니다. Git이 시간 초과로 끊겼다면 나중에 누가 만든 브랜치인지 판별할 수 없어 남깁니다.
+
+`/team worktrees`는 팀 폴더와 별도로 저장한 호스트 기록(`member-worktrees.json`)을 읽습니다. 기록과 실제 Git 등록이 일치하며 사용 중이 아닌 worktree를 명시적인 요청으로만 삭제합니다. 수정 파일과 추적되지 않은 파일이 있으면 삭제하지 않으며, 무시된 항목은 먼저 확인받습니다. 현재 checkout에 병합된 브랜치는 안전 삭제(`branch -d`)를 시도합니다. 미병합 브랜치를 강제로 삭제하려면 현재 `HEAD`에 없는 커밋 목록을 표시하고 따로 확인받아야 합니다. 정리 시작 때 `removing`을 기록해 실행과 재개를 막고, 결과나 오류에 관계없이 끝날 때 표시를 지웁니다. 프로세스가 중간에 죽어 표시를 지우지 못했으면 10분이 지난 표시를 무시합니다. Git 명령은 호스트 잠금 밖에서 실행하며, 같은 프로세스의 작업은 저장소별로 순서를 맞춥니다.
 
 ### 5.8 결과, 질문, 진행 보고
 

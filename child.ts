@@ -13,7 +13,7 @@ import { skillGate } from './skill-gate.ts';
 import { setupHostOnly } from './main-setup.ts';
 import { loadAcpMemberRuntime, loadNativeRuntime, RUN_DIR_ENV } from './runtime/index.ts';
 
-type MemberSpec = { runtime?: string; preset: string; role: string };
+type MemberSpec = { runtime?: string; preset: string; role: string; cwd?: string; worktree?: { path: string } };
 type Model = { provider: string; id: string };
 const modelRole = (model?: Model) => model?.provider === 'team' ? model.id.split('.') : [];
 
@@ -96,7 +96,7 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets, acp?:
   const main = team.kind === 'main';
   const roleFor = acp ? () => [acp.spec.preset, acp.spec.role] : modelRole;
   let role: string | undefined;
-  pi.on('session_start', (_e, ctx) => {
+  pi.on('session_start', async (_e, ctx) => {
     const model = ctx.model;
     const [preset, selected, ...extra] = roleFor(model);
     const item = preset && selected && Object.hasOwn(presets, preset) && Object.hasOwn(presets[preset], selected)
@@ -109,7 +109,18 @@ export function teamMember(pi: ExtensionAPI, team: Team, presets: Presets, acp?:
       // A launch may still use the old model after the main session switches presets.
       if (main) team.preset = preset;
     }
-    if ((!main || acp) && realpathSync(ctx.cwd) !== realpathSync(team.worktree)) throw new Error('A team member must run from its team worktree.');
+    if (main && acp?.spec.worktree) {
+      const { cwd, worktree } = acp.spec;
+      const { locateWorktree, worktreeContains } = await loadNativeRuntime();
+      if (!cwd || !worktreeContains(worktree.path, cwd) || realpathSync(ctx.cwd) !== realpathSync(cwd)) {
+        throw new Error('An agy member must run from its recorded cwd inside its worktree.');
+      }
+      // The main team records its checkout root, which may itself be linked.
+      const [location, owner] = await Promise.all([locateWorktree(worktree.path), locateWorktree(team.repo)]);
+      if (location.mainCheckout !== owner.mainCheckout || location.leadTop !== worktree.path) {
+        throw new Error('The agy member worktree belongs to a different checkout or repository.');
+      }
+    } else if ((!main || acp) && realpathSync(ctx.cwd) !== realpathSync(team.worktree)) throw new Error('A team member must run from its team worktree.');
     if (selected === 'image' && imageDisabled()) throw new Error(`Image role disabled: ${imageDisabled()}`);
     role = selected;
   });

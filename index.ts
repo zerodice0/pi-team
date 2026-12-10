@@ -35,7 +35,7 @@ import { watchUpdates } from './updates.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { listedRoleSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, skillSize } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
-import { isMemberProcess, MEMBER_CACHE_ENV, MEMBER_TOOLS } from './runtime/index.ts';
+import { isMemberProcess, loadNativeRuntime, MEMBER_CACHE_ENV, MEMBER_TOOLS } from './runtime/index.ts';
 import { retroOptions, retroUsage, weeklyRetro } from './weekly-retro.ts';
 import { opsUsage, registerTeamOps, runOps } from './repo-tools/ops.ts';
 import { retroExport } from './retro-export.ts';
@@ -254,8 +254,8 @@ export function startNotes(ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>
 }
 const closeFlags = ['--confirm-lead', '--confirm-unmerged', '--keep-worktree'];
 // Completions for /team: the subcommand, then team IDs, presets or fixed words where an argument takes one.
-const leadVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'done', 'clean', 'cache', 'setup', 'close'];
-const mainVerbs = ['board', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'clean', 'cache', 'setup', 'main', 'start', 'delegate', 'alias', 'collect', 'resume', 'close'];
+const leadVerbs = ['board', 'worktrees', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'done', 'clean', 'cache', 'setup', 'close'];
+const mainVerbs = ['board', 'worktrees', 'panel', 'routes', 'effort', 'model', 'preset', 'stats', 'retro', 'decision', 'send', 'title', 'goal', 'clean', 'cache', 'setup', 'main', 'start', 'delegate', 'alias', 'collect', 'resume', 'close'];
 export function teamCompletions(prefix: string, lead: boolean, cwd: string): AutocompleteItem[] | null {
   const words = prefix.split(/\s+/);
   const last = words.pop() ?? '';
@@ -271,6 +271,7 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
     const presetNames = () => Object.keys(presetCatalog(cwd).presets);
     if (words.length === 1) {
       if (['close', 'resume', 'collect', 'clean', 'title', 'goal'].includes(verb) && !(lead && verb !== 'clean')) return pick(ids());
+      if (verb === 'worktrees') return pick(['remove']);
       if (verb === 'panel') return pick(['on', 'off', 'reset']);
       if (verb === 'decision') return pick(decisionActions);
       if (verb === 'preset') return pick(['show', 'use', 'reset']);
@@ -286,6 +287,21 @@ export function teamCompletions(prefix: string, lead: boolean, cwd: string): Aut
     if (verb === 'stats' && words.length === 2 && words[1] === 'retro') return pick(ids());
   } catch { /* completions are a convenience */ }
   return null;
+}
+export async function worktreesCommand(args: string, ctx: ExtensionContext) {
+  const input = args.trim();
+  const remove = /^remove\s+(\S+)$/.exec(input);
+  if (input && !remove) throw new Error('Usage: /team worktrees [remove <branch>]');
+  const { listRunWorktrees, cleanupRunWorktree } = await loadNativeRuntime();
+  if (!remove) return (await listRunWorktrees(ctx.cwd)).join('\n') || 'No recorded member worktrees in this repository.';
+  return cleanupRunWorktree(remove[1], ctx.cwd,
+    async (branch, ignored) => ctx.hasUI && await ctx.ui.confirm(`Remove worktree ${branch}?`, `Git will also delete these ignored items: ${ignored}`),
+    async (branch, commits) => {
+      if (!ctx.hasUI) return false;
+      const removeBranch = 'Delete branch permanently';
+      return await ctx.ui.select(`Permanently delete unmerged branch ${branch}?\nCommits this branch has that the current HEAD does not:\n${commits}`,
+        ['Keep branch', removeBranch]) === removeBranch;
+    });
 }
 export function registerTeamReport(pi: ExtensionAPI, team: Team, markDone: () => void) {
   pi.registerTool({ name: 'team_report', label: 'Team report', description: 'Save the team summary and gathered outcomes to summary.md. Use status done on completion.',
@@ -592,6 +608,7 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
         try { await board(ctx, team?.id, from, own); } finally { refresh(); }
         return;
       }
+      if (verb === 'worktrees') return show(ctx, await worktreesCommand(args, ctx));
       if (verb === 'panel') return panel.command(args.trim(), ctx);
       if (verb === 'stats' && /^import(\s+--dry-run)?$/.test(args.trim())) return show(ctx, backfillStats(args.includes('--dry-run')));
       if (verb === 'stats' && /^retro\s+\S+$/.test(args.trim())) return show(ctx, retroReport(args.trim().split(/\s+/)[1]));
@@ -701,7 +718,7 @@ function registerTeamCommand(pi: ExtensionAPI, w: Wiring, lead?: Awaited<ReturnT
         pi.sendMessage({ customType: 'pi-team-summary', content: summary, display: true, details: { team: args } }, { deliverAs: 'nextTurn' });
         return show(ctx, `Queued ${args} summary for the next user turn (no model request).`);
       }
-      show(ctx, `Usage: /team board | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${opsUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] [--text] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
+      show(ctx, `Usage: /team board | worktrees [remove <branch>] | panel [on|off|reset] | stats [role|import|retro <team>] | ${retroUsage.slice('/team '.length)} | ${opsUsage.slice('/team '.length)} | ${decisionUsage} | preset show [preset] [--text] | preset use <preset>|reset [--team <id>] | send <address> <body> | routes | effort <role|all> <level|reset> | model <role|all> <model|reset> [--team <id>] | clean [team] [--yes] | cache | setup${team ? ' | title <title> | goal <text> | done [summary]' : ' | title <team> <title> | goal <team> <text> | main [preset|off] [--default] | start [preset or alias] [options] -- <goal> | delegate <alias or preset> -- <task> | alias show | collect <team> | resume <team> | close <team> [--confirm-lead] [--confirm-unmerged] [--keep-worktree]'}`);
     } catch (e) { if (ctx.hasUI) ctx.ui.notify(e instanceof Error ? e.message : String(e), 'error'); else throw e; }
   } });
 }

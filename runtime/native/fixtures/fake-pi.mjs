@@ -40,4 +40,4 @@ const poll = brief.includes('IGNORE_STOP') ? undefined : setInterval(() => {
     if (c.type === 'interrupt') end('paused', 'interrupted');
   }
 }, 50);
-setTimeout(() => { clearInterval(poll); brief.includes('FAIL') ? end('failed', '') : end('done', `echo: ${brief.trim()}`); }, sleep);
+setTimeout(() => { clearInterval(poll); brief.includes('FAIL') ? end('failed', '') : end('done', `echo: ${brief.trim()}${brief.includes('CWD') ? `\ncwd: ${process.cwd()}` : ''}`); }, sleep);

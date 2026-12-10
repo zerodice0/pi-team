@@ -3,6 +3,8 @@
 // result is a few short lines: what the model reads here is paid on every later turn.
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { realpathSync } from 'node:fs';
+import { relative } from 'node:path';
 import { clip } from '../../fence.ts';
 import { memberActions, setMemberActions, type MemberActions } from '../actions.ts';
 import { readText } from '../../registry.ts';
@@ -12,11 +14,13 @@ import { endRun, killTiming } from './terminate.ts';
 import { insideFolder, quotaPercent } from '../runs-view.ts';
 import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
 import { currentStatus, findRun, isLiveState, listRuns, runFile, sessionsDir, type RunRecord, type RunSpec } from './store.ts';
+import { createRunWorktree, discardRunWorktree, inRepository, locateWorktree, memberCwd, missingLeadItems, rebaseDefinition, recordRunWorktree, recordedWorktree, recreateRunWorktree, verifyRunWorktree, worktreeBeingRemoved, worktreeLabel, worktreeRemovalError } from './worktree.ts';
 
 export interface MemberToolDeps {
+  worktrees?: boolean;
   team(): string;
   /** Everything but the task for a role (an extra skill not installed is left out and named in definition.skipped); throws a model-readable error for a role it cannot run. */
-  prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]): Omit<LaunchRequest, 'task' | 'label' | 'background' | 'timeoutMs' | 'ownerSession' | 'resume' | 'skills'>;
+  prepare(role: string, ctx: ExtensionContext, extraSkills?: string[]): Omit<LaunchRequest, 'task' | 'label' | 'background' | 'timeoutMs' | 'ownerSession' | 'resume' | 'skills' | 'worktree'>;
   delivery: RunDelivery;
   /** Called once a member process exists (the team is working again). */
   launched?(spec: RunSpec): void;
@@ -36,14 +40,18 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     if (!found) throw new Error(`No run ${run} in this team. member_status lists them.`);
     return found;
   };
-  const start = async (request: LaunchRequest, background: boolean, signal: AbortSignal | undefined) => {
-    let spec;
-    try { spec = launch(request); }
+  const start = (request: LaunchRequest, signal?: AbortSignal) => {
+    if (request.worktree && deps.team() !== request.team) throw new Error('Main team changed before the worktree run started.');
+    if (request.worktree) signal?.throwIfAborted();
+    try { return launch(request); }
     catch (e) { if (e instanceof LaunchRefused) throw new Error(e.message); throw e; }
+  };
+  const finish = async (spec: RunSpec, signal: AbortSignal | undefined) => {
     deps.launched?.(spec);
     // The board reads these details to pair the call with its run and the result message.
-    const details = { runId: spec.runId, role: spec.role, label: spec.label, ...(spec.resumedFrom ? { resumedFrom: spec.resumedFrom } : {}) };
-    if (background) { deps.delivery.kick(); return { ...text(`Started ${spec.role} run ${spec.runId}. Its result arrives as a message, or in member_wait if the run ends during a wait; do not poll for it.`), details }; }
+    const details = { runId: spec.runId, role: spec.role, label: spec.label, ...(spec.resumedFrom ? { resumedFrom: spec.resumedFrom } : {}),
+      ...(spec.worktree ? { worktree: { branch: spec.worktree.branch, path: spec.worktree.path } } : {}) };
+    if (spec.background) { deps.delivery.kick(); return { ...text(`Started ${spec.role} run ${spec.runId}. Its result arrives as a message, or in member_wait if the run ends during a wait; do not poll for it.`), details }; }
     deps.delivery.hold(spec.runId);
     const how = await deps.delivery.wait([spec.runId], 7 * 24 * 3_600_000, signal);
     if (how === 'shutdown') { deps.delivery.release(spec.runId); return { ...text(`The session closed; run ${spec.runId} keeps running.`), details }; }
@@ -83,7 +91,24 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     const { skipped } = prepared.definition;
     const request = { ...prepared, skills: old.spec.skills?.filter(name => !skipped.includes(name)), task: message, label: old.spec.label, background, timeoutMs: minutes(timeoutMinutes),
       ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
-    const result = await start(request, background, signal);
+    const w = old.spec.worktree;
+    let spec: RunSpec;
+    if (w) {
+      const ensureNotRemoving = () => {
+        if (worktreeBeingRemoved(w.path, w.createdBy)) throw new Error(worktreeRemovalError(w.path));
+      };
+      ensureNotRemoving();
+      spec = await inRepository(w.repo, async () => {
+        ensureNotRemoving();
+        const { leadTop } = await locateWorktree(request.cwd);
+        const recorded = recordedWorktree(w);
+        const worktree = await verifyRunWorktree(recorded) ?? await recreateRunWorktree(recorded, old.runId);
+        const cwd = memberCwd(worktree, relative(w.path, old.spec.cwd));
+        const definition = rebaseDefinition(request.definition, leadTop, worktree.path);
+        return start({ ...request, cwd, worktree, definition }, signal);
+      });
+    } else spec = start(request, signal);
+    const result = await finish(spec, signal);
     if (skipped.length) result.content[0].text = `Not installed any more, left out: ${skipped.join(', ')}.\n${result.content[0].text}`;
     return result;
   };
@@ -100,13 +125,41 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       role: Type.String(), task: Type.String({ description: 'The full brief' }), label: Type.Optional(Type.String({ description: "Always: a short name for lists, in the user's language" })),
       background: Type.Optional(Type.Boolean()), timeoutMinutes: Type.Optional(Type.Number({ description: 'Only to cap a run on purpose' })),
       skills: Type.Optional(Type.Array(Type.String(), { description: 'Extra skills, added to the role defaults' })),
+      ...(deps.worktrees ? { worktree: Type.Optional(Type.String({ description: 'New branch name: run in its own git worktree' })) } : {}),
     }),
     async execute(_id, p, signal, _update, ctx) {
       const prepared = deps.prepare(p.role, ctx, p.skills), unknown = prepared.definition.skipped;
       if (unknown.length) throw new Error(`Unknown skill${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}. team_skills lists installed ones.`);
       const request = { ...prepared, task: p.task, label: p.label, background: p.background !== false, skills: p.skills,
         timeoutMs: minutes(p.timeoutMinutes), ownerSession: ctx.sessionManager.getSessionId() };
-      return start(request, request.background, signal);
+      const branchName = p.worktree;
+      if (branchName === undefined) return finish(start(request, signal), signal);
+      if (!deps.worktrees) throw new Error('Worktree runs are available only in main mode.');
+      if (typeof branchName !== 'string') throw new Error('Worktree branch name must be a string.');
+      const location = await locateWorktree(request.cwd);
+      const { spec, missing } = await inRepository(location.mainCheckout, async () => {
+        signal?.throwIfAborted();
+        const attempt = await createRunWorktree(request.cwd, branchName, location);
+        const { repo, path, branch, baseCommit } = attempt;
+        let spec: RunSpec;
+        let missing: string | undefined;
+        try {
+          const cwd = memberCwd(attempt, relative(location.leadTop, realpathSync(request.cwd)));
+          const definition = rebaseDefinition(request.definition, location.leadTop, path);
+          missing = await missingLeadItems(location.leadTop, path).catch(() => undefined);
+          spec = start({ ...request, cwd, definition, worktree: { repo, path, branch, baseCommit } }, signal);
+        } catch (e) {
+          try { await discardRunWorktree(attempt); }
+          catch (rollback) { throw new Error(`${e instanceof Error ? e.message : e} Could not roll back ${worktreeLabel(attempt)}`, { cause: rollback }); }
+          throw e;
+        }
+        try { recordRunWorktree(spec); }
+        catch { missing = [missing, 'Could not record this worktree for /team worktrees; keep its path for manual cleanup.'].filter(Boolean).join('\n'); }
+        return { spec, missing };
+      });
+      const result = await finish(spec, signal);
+      result.content[0].text += `\n${[missing, worktreeLabel(spec.worktree!)].filter(Boolean).join('\n')}`;
+      return result;
     } });
   pi.registerTool({ name: 'member_resume', label: 'Resume member',
     description: 'Continue an ended or paused run in its own session with a new message; it keeps what it read.',

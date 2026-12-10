@@ -9,7 +9,8 @@ import { clip, plainText } from '../../fence.ts';
 import { processIdentity, writeAtomic } from '../../registry.ts';
 import { maskSecrets } from '../../step.ts';
 import { gitLocation, maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
-import { agyHostFailure, createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
+import { agyHostFailure, createRunDir, currentStatus, isLiveState, liveRunUsing, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
+import { worktreeBeingRemoved, worktreeContains, worktreeRemovalError, type Worktree } from './worktree.ts';
 
 /** Everything the child needs, prepared by the caller from the team's preset. */
 export interface MemberDefinition {
@@ -35,6 +36,7 @@ export interface LaunchRequest {
   /** The extra skills already in `definition`, recorded so a resume can ask for the same ones. */
   skills?: string[];
   resume?: { from: string; sessionFile: string };
+  worktree?: Omit<Worktree, 'createdBy'> & { createdBy?: string };
 }
 export class LaunchRefused extends Error {}
 
@@ -89,6 +91,12 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
   if (acp && !host) throw new LaunchRefused('agy has no available bridge host.');
   const label = labelOf(request.label?.trim() || request.task);
   return withHostLock(() => {
+    const w = request.worktree;
+    if (w) {
+      if (worktreeBeingRemoved(w.path, w.createdBy)) throw new LaunchRefused(worktreeRemovalError(w.path));
+      if (liveRunUsing(w.path)) throw new LaunchRefused(`Worktree ${w.path} is already in use by a live run.`);
+      if (!worktreeContains(w.path, request.cwd)) throw new LaunchRefused(`Member cwd must be inside worktree ${w.path}.`);
+    }
     const max = maxMembersPerHost();
     if (max > 0) {
       const live = liveRunsOnHost();
@@ -104,6 +112,7 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
     const spec: RunSpec = {
       v: 1, runId, team: request.team, role: request.role, preset: request.preset, label,
       cwd: request.cwd, ownerSession: request.ownerSession, background: request.background, createdAt: now,
+      ...(w ? { worktree: { ...w, createdBy: w.createdBy ?? runId } } : {}),
       ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
       ...(request.skills?.length ? { skills: request.skills } : {}),
       ...(request.resume ? { resumedFrom: request.resume.from } : {}),
