@@ -54,7 +54,7 @@ function memberLine(p: PanelPerson, state: string, seed: number, now: number, in
   }
   return { left: [...prefix, [step, busy ? 'name' : 'label']], right };
 }
-function taskLine(p: PanelPerson, inner: number, now: number, test: boolean, showAge: boolean, preferTask: boolean): Line | undefined {
+function taskLine(p: PanelPerson, inner: number, now: number, test: boolean, showAge: boolean, preferTask: boolean, branch?: string): Line | undefined {
   const seconds = test || !showAge ? undefined : stepSeconds(p, now);
   const elapsed = seconds === undefined ? undefined : elapsedText(seconds);
   const tokens = p.tokens ? `${shortTokens(p.tokens)} tok` : '';
@@ -63,25 +63,32 @@ function taskLine(p: PanelPerson, inner: number, now: number, test: boolean, sho
     return p.task && facts ? ` · ${facts}` : facts;
   };
   let detail = withFacts([elapsed, tokens]);
-  if (!p.task && !detail && !test) return undefined;
+  if (!p.task && !detail && !test && !branch) return undefined;
   const indent = '      ';
   const right = test ? modelCell(p) : undefined;
-  const room = inner - indent.length - (preferTask ? modelSpace(right, inner) : test ? MODEL + 1 : 0);
+  const tag = branch ? `⎇ ${clip(branch, 16)}` : '';
+  const prefix = tag && (p.task || detail) ? `${tag} · ` : tag;
+  const room = inner - indent.length - visibleWidth(prefix) - (preferTask ? modelSpace(right, inner) : test ? MODEL + 1 : 0);
   if (preferTask && p.task && elapsed && visibleWidth(p.task + detail) > room) detail = withFacts([tokens]);
   const task = p.task ? clip(p.task, room - visibleWidth(detail)) : '';
-  return { left: [[indent], ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']], right };
+  return { left: [[indent], ...(tag ? [[task || detail ? prefix : tag, 'label']] as Segment[] : []), ...(task ? [[task, 'label']] as Segment[] : []), [detail, 'label']], right };
 }
 export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detail' | 'summary' = 'detail',
   listed: readonly Team[] = [d.team], routeSummary?: TeamRoutes, own = false, rowLimit = Infinity): Line[] {
   const rows = [...d.rows].sort((a, b) => Number(live.has(b.state)) - Number(live.has(a.state)) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
-  const { state, mark, tone, summary, summaryTone, finished } = headline(d);
+  const { state, mark, tone, summary, summaryTone, finished, working } = headline(d);
   const used = teamTokens(d);
-  const counts = `${rows.length - finished + d.pending.length} live · ${finished} finished${used ? ` · ${shortTokens(used)} tok` : ''}`;
+  const counts = `${working} live · ${finished} finished${used ? ` · ${shortTokens(used)} tok` : ''}`;
   const lines: Line[] = [{
     left: [[state === 'working' ? spin(0, now) : mark, tone], [' '], [teamLabel(d.team), 'name', true]],
     right: teamHeadingRight(own, mode === 'summary' && d.team.kind !== 'main' && !d.decision ? counts : summary, summaryTone),
     keepRight: d.team.kind === 'main' || !!d.decision,
-  }, ...(d.decision ? decisionLines(d.decision, inner) : own && state === 'needs-you' ? mainQuestionLine(d.team, inner) : [])];
+  }];
+  // Put the board hint above variable-height details so it survives a short panel.
+  if (mode === 'summary' && d.team.kind === 'main' && working) {
+    lines.push({ left: [['  '], [`${working} live member${working === 1 ? '' : 's'} · /team board`, 'label']] });
+  }
+  lines.push(...(d.decision ? decisionLines(d.decision, inner) : own && state === 'needs-you' ? mainQuestionLine(d.team, inner) : []));
   const details = teamDetails(d.team, inner - 2, d.state === 'done' ? 1 : 2);
   lines.push(...details.map(text => ({ left: [['  '], [text, 'name']] as Segment[] })));
   const routes = routesLine(routeSummary, inner);
@@ -119,7 +126,9 @@ export function teamLines(d: Info, inner: number, now = Date.now(), mode: 'detai
   let nextRow = lines.length;
   const roster = shown.map(({ p, state, member }) => {
     const test = !!panelTest(p, state, now);
-    const detail = live.has(state) || test ? taskLine(p, inner, now, test, !member || state === 'working', !!member) : undefined;
+    const branch = member?.runId ? d.branches.get(member.runId) : undefined;
+    const detail = live.has(state) || test ? taskLine(p, inner, now, test, !member || state === 'working', !!member, branch)
+      : branch ? { left: [['      '], [`⎇ ${clip(branch, 16)}`, 'label']] } satisfies Line : undefined;
     const visible = nextRow < rowLimit;
     nextRow += detail ? 2 : 1;
     return { p, state, member, detail, visible };

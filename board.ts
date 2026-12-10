@@ -6,7 +6,7 @@ import { findSummary, threads } from './lifecycle.ts';
 import { activity, BG, BG_OFF, clip, decisionLines, diffShort, edge, fg, glyph, headline, live, mainRosterEmpty, modelName, noMembersLine, oneLine, pad, roleLabels, roleSkillsLine, roleText, row, routesLine, shortTokens, teamDetails, teamHeadingRight, teamTokens, wrap, type Info, type Line, type Segment, type Tone } from './frame.ts';
 import { teamRoutes, type TeamRoutes } from './overrides.ts';
 import { clipText, displayTeams, getLead, git, isLive, leadState, ledger, mailLabeler, members, ownTeam, participantProgress, readJson, takeLedgerWarnings, teamDir, teamIcon, teamTitle, type LedgerEntry, type Participant, type Snapshot, type Team } from './registry.ts';
-import { openRuns, quotaPercent, type RunView } from './runtime/index.ts';
+import { openRuns, quotaPercent, runWorktree, type RunView } from './runtime/index.ts';
 import { formatProgress, type TestProgress } from './progress.ts';
 import { ago, diskUsage, offlineFor, STALE_MS, usageLine } from './disk.ts';
 import { mainHistory, type MainExchange } from './main-board.ts';
@@ -46,9 +46,17 @@ export function status(t: Team) {
   const runs = openRuns(t.id);
   const acpRuns = new Map(runs.flatMap(r => r.acp ? [[r.runId, r.acp] as const] : []));
   const byRun = new Map(rows.flatMap(m => m.runId ? [[m.runId, m] as const] : []));
-  for (const r of runs) {
-    const m = byRun.get(r.runId);
-    if (m && r.quiet) m.quiet = r.quiet;
+  const openById = new Map(runs.map(r => [r.runId, r]));
+  const memberBranches = new Map<string, string>();
+  for (const id of new Set([...byRun.keys(), ...openById.keys()])) {
+    const r = openById.get(id);
+    const m = byRun.get(id);
+    if (m && r?.quiet) m.quiet = r.quiet;
+    const worktree = r?.worktree ?? runWorktree(t.id, id);
+    if (worktree) {
+      const branch = oneLine(worktree.branch);
+      if (branch) memberBranches.set(id, branch);
+    }
   }
   const pending = runs.filter(r => r.live && !byRun.has(r.runId));
   const undelivered = runs.filter(r => !r.live);
@@ -58,7 +66,7 @@ export function status(t: Team) {
   const mainOnline = t.kind === 'main' && leadPhase !== 'stale' && mainLeadLive(lead, t.session);
   const mainOwner = t.mainOwner ?? t.session;
   const decision = t.kind === 'main' ? (mainOwner ? pendingDecisionLink(`main:${mainOwner}`) : undefined) : pendingDecisionLink(`lead:${t.id}`);
-  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, undelivered, decision, ...(acpRuns.size ? { acpRuns } : {}) };
+  return { team: t, state, mainOnline, lead, rows, events, sent, diff: lead?.diff ?? 'not yet recorded', pending, undelivered, decision, branches: memberBranches, ...(acpRuns.size ? { acpRuns } : {}) };
 }
 const views = ['Teams', 'Team', 'Messages', 'Summary'] as const;
 const home = process.env.HOME ?? '';
@@ -120,14 +128,14 @@ function disk(d: Info, rail: Segment): Line[] {
   return [{ left: [rail, ['  '], [usageLine(u), heavy ? 'warn' : 'label'], ...(hint ? [[' · ', 'dim'], [hint, 'label']] as Segment[] : [])] }];
 }
 // Team view: a roster whose columns size to their content; "now" takes whatever width is left.
-function roster(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): Line[] {
-  if (mainRosterEmpty(d)) return [noMembersLine()];
+function roster(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): { lines: Line[]; runIds: (string | undefined)[] } {
+  if (mainRosterEmpty(d) && !d.undelivered.length) return { lines: [noMembersLine()], runIds: [undefined] };
   const t = d.team;
   const mail = (key: string) => {
     const address = `${key}@${t.id}`;
     return `${d.events.filter(e => e.event === 'sent' && e.from === address).length}/${d.events.filter(e => e.event === 'delivered' && e.to === address).length}`;
   };
-  type Row = { role: string; key: string; model: string; fallback?: boolean; state: string; now: string; mail: string; tokens: string };
+  type Row = { runId?: string; role: string; key: string; model: string; fallback?: boolean; state: string; now: string; mail: string; tokens: string };
   const tokens = (acp: RunView['acp'], fallback = '—') => acp ? acp.tokens?.toLocaleString('en-US') ?? '—' : fallback;
   const withQuota = (text: string, acp: RunView['acp']) => {
     const quota = quotaPercent(acp?.remainingFraction);
@@ -137,41 +145,54 @@ function roster(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): 
     ...(d.lead ? [{ role: 'lead', key: 'lead', model: modelName(d.lead.model, d.lead.level), fallback: d.lead.fallback, state: d.state, now: activity(d.lead, d.state), mail: mail('lead'), tokens: d.lead.tokens.toLocaleString('en-US') }] : []),
     ...d.rows.map(p => {
       const acp = p.runId ? d.acpRuns?.get(p.runId) : undefined;
-      return { role: p.role, key: p.key, model: modelName(p.model, p.level), fallback: p.fallback, state: p.state, now: withQuota(activity(p, p.state), acp), mail: mail(p.key), tokens: tokens(acp, p.tokens.toLocaleString('en-US')) };
+      return { runId: p.runId, role: p.role, key: p.key, model: modelName(p.model, p.level), fallback: p.fallback, state: p.state, now: withQuota(activity(p, p.state), acp), mail: mail(p.key), tokens: tokens(acp, p.tokens.toLocaleString('en-US')) };
     }),
-    ...d.pending.map(r => ({ role: r.role, key: r.runId, model: '', state: 'starting', now: withQuota(r.label || 'starting', r.acp), mail: '0/0', tokens: tokens(r.acp) })),
+    ...d.pending.map(r => ({ runId: r.runId, role: r.role, key: r.runId, model: '', state: 'starting', now: withQuota(r.label || 'starting', r.acp), mail: '0/0', tokens: tokens(r.acp) })),
   ];
   // A finished run whose result has not reached the lead yet; its member row may already say done.
   for (const r of d.undelivered) {
-    const member = d.rows.find(p => p.runId === r.runId);
-    const row = member && people.find(x => x.key === member.key);
+    const row = people.find(p => p.runId === r.runId);
     if (row) row.now = withQuota('result not delivered yet', r.acp);
-    else people.push({ role: r.role, key: r.runId, model: '', state: r.state, now: withQuota('result not delivered yet', r.acp), mail: '0/0', tokens: tokens(r.acp) });
+    else people.push({ runId: r.runId, role: r.role, key: r.runId, model: '', state: r.state, now: withQuota('result not delivered yet', r.acp), mail: '0/0', tokens: tokens(r.acp) });
   }
   // "Now" repeats the state word when a member is not in a tool; show a dash instead.
   for (const r of people) if (r.now === r.state || (r.state === 'idle' && r.now === 'idle')) r.now = '—';
   const widest = (pick: (r: Row) => string, head: string, cap: number) => Math.min(cap, Math.max(head.length, ...people.map(r => visibleWidth(pick(r)))));
   // Members are named after their role unless a role runs twice; drop the column when it adds nothing.
   const keyed = people.some(r => r.key !== r.role);
-  const w = { role: widest(r => r.role, 'ROLE', 18), key: keyed ? widest(r => r.key, 'MEMBER', 16) : 0, model: widest(r => r.model, 'MODEL', 22), state: 10, mail: widest(r => r.mail, 'MAIL', 7), tokens: widest(r => r.tokens, 'TOKENS', 9) };
-  const fixed = 2 + w.role + (keyed ? w.key + 2 : 0) + w.state + w.model + w.mail + w.tokens + 10;
+  const branch = (r: Row) => (r.runId && d.branches.get(r.runId)) || '';
+  const w = { role: widest(r => r.role, 'ROLE', 18), key: keyed ? widest(r => r.key, 'MEMBER', 16) : 0, model: widest(r => r.model, 'MODEL', 22), state: 10,
+    branch: people.some(branch) ? widest(branch, 'BRANCH', 20) : 0, mail: widest(r => r.mail, 'MAIL', 7), tokens: widest(r => r.tokens, 'TOKENS', 9) };
+  const fixed = () => 2 + Object.values(w).reduce((sum, n) => sum + (n ? n + 2 : 0), 0);
+  // Keep the branch and a usable activity column before mail and model on narrow boards.
+  if (w.branch) {
+    if (fixed() + 8 > inner) w.mail = 0;
+    if (fixed() + 8 > inner) w.model = 0;
+    for (const [column, min] of [['branch', 12], ['key', 6], ['role', 4], ['branch', 6]] as const) {
+      w[column] -= Math.min(Math.max(0, fixed() + 8 - inner), Math.max(0, w[column] - min));
+    }
+  }
   // Size "now" to its content so the table stays one compact block on wide terminals.
-  const now = Math.max(8, Math.min(inner - fixed, Math.max(24, widest(r => r.now, 'NOW', 60))));
+  const now = Math.max(8, Math.min(inner - fixed(), Math.max(24, widest(r => r.now, 'NOW', 60))));
   const cell = (text: string, width: number, tone: Tone, bold = false): Segment[] => width ? [[pad(text, width), tone, bold], ['  ']] : [];
-  const lines: Line[] = [{ left: [['  '], ...cell('ROLE', w.role, 'dim'), ...cell('MEMBER', w.key, 'dim'), ...cell('STATE', w.state, 'dim'), ...cell('NOW', now, 'dim'), ...cell('MODEL', w.model, 'dim'), ...cell('MAIL', w.mail, 'dim'), ['TOKENS'.padStart(w.tokens), 'dim']] }];
+  const lines: Line[] = [{ left: [['  '], ...cell('ROLE', w.role, 'dim'), ...cell('MEMBER', w.key, 'dim'), ...cell('STATE', w.state, 'dim'), ...cell('BRANCH', w.branch, 'dim'),
+    ...cell('NOW', now, 'dim'), ...cell('MODEL', w.model, 'dim'), ...cell('MAIL', w.mail, 'dim'), ['TOKENS'.padStart(w.tokens), 'dim']] }];
+  const runIds: (string | undefined)[] = [undefined];
+  if (!d.lead) { lines.push({ left: [['  '], ['The lead has not registered yet.', 'label']] }); runIds.push(undefined); }
   for (const r of people) {
     const [mark, tone] = glyph[r.state] ?? ['?', 'label'];
     const busy = r.state === 'working' || r.state === 'waiting';
     lines.push({ left: [['  '], ...cell(r.role, w.role, 'name', true), ...cell(r.key, w.key, 'label'), [mark, tone], [` ${pad(r.state, w.state - 2)}`, tone], ['  '],
-      ...cell(r.now, now, busy ? 'name' : 'label'), ...cell(r.model, w.model, r.fallback ? 'warn' : 'label'), ...cell(r.mail, w.mail, 'label'), [r.tokens.padStart(w.tokens), 'label']] });
+      ...cell(branch(r), w.branch, 'label'), ...cell(r.now, now, busy ? 'name' : 'label'), ...cell(r.model, w.model, r.fallback ? 'warn' : 'label'), ...cell(r.mail, w.mail, 'label'), [r.tokens.padStart(w.tokens), 'label']] });
+    runIds.push(r.runId);
   }
-  if (!d.lead) lines.splice(1, 0, { left: [['  '], ['The lead has not registered yet.', 'label']] });
   const recent = d.sent.slice(-5);
   if (recent.length) {
     lines.push(blank, { left: [['  '], ['RECENT MESSAGES', 'dim']] });
     for (const e of recent) lines.push({ left: [['  '], [`${label(e.from)} → ${label(e.to)}`, 'name'], ['  '], [oneLine(maskSecrets(e.subject ?? e.body ?? '')), 'label']], right: [[clock(e.at), 'label']] });
+    runIds.push(...Array.from({ length: 2 + recent.length }, () => undefined));
   }
-  return lines;
+  return { lines, runIds };
 }
 // Messages view: each thread opens with its first message; replies sit indented beneath it.
 function messages(d: Info, inner: number, label: ReturnType<typeof mailLabeler>): Line[] {
@@ -203,8 +224,21 @@ function summary(d: Info, inner: number): Line[] {
 // Replies are written inside the board so the decisions it shows stay in view while the user answers.
 // Where the reply goes depends on the session: a lead's own team gets it as the user's own message
 // (`own`); any other team's lead gets it through the mailbox.
+type BoardPosition = { team?: string; view: 1; runId?: string; all: boolean };
+type BoardResult = { open: { team: string; runId: string; own: boolean }; all: boolean };
 export async function board(ctx: ExtensionContext, initial?: string, sender?: Address, own?: (body: string) => void) {
   if (!ctx.hasUI) throw new Error('The team board requires interactive Pi.');
+  let position: BoardPosition = { team: initial, view: 1, all: false };
+  for (;;) {
+    const result = await boardScreen(ctx, position, sender, own);
+    if (!result) return;
+    const { team, runId, own: writable } = result.open;
+    const { showViewer } = await import('./viewer-screen.ts');
+    await showViewer(ctx, team, () => ctx, { runId, readOnly: !writable });
+    position = { team, view: 1, runId, all: result.all };
+  }
+}
+async function boardScreen(ctx: ExtensionContext, position: BoardPosition, sender?: Address, own?: (body: string) => void) {
   const viewer = { session: ctx.sessionManager.getSessionId(), team: sender?.key === 'lead' ? sender.team : undefined };
   const thisSession = (d: Info) => ownTeam(d.team, viewer);
   const entryKey = (d?: Info) => d?.team.id;
@@ -219,7 +253,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
     return history;
   };
   // Teams of this session's repository (its main checkout or any of its worktrees); a toggles all.
-  let all = false;
+  let all = position.all;
   let hidden = 0;
   let inRepo = true;
   let ownRoutes: TeamRoutes | undefined;
@@ -232,12 +266,14 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
     ownRoutes = own ? teamRoutes(own) : undefined;
     return listed.map(status);
   };
-  const initialKey = initial;
+  const initialKey = position.team;
   let data = load();
   if (initialKey && !data.some(d => entryKey(d) === initialKey) && hidden) { all = true; data = load(); }
   const index = initialKey ? data.findIndex(d => entryKey(d) === initialKey) : -1;
   let selected = Math.max(0, index);
-  let view = index >= 0 ? 1 : 0;
+  let view = index >= 0 ? position.view : 0;
+  let selectedRun = position.runId;
+  let followRun = true;
   let offset = 0;
   let room = 10;
   let timer: NodeJS.Timeout | undefined;
@@ -249,7 +285,22 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
   const canReply = (d: Info) => d.team.kind !== 'main' || (!thisSession(d) && (!sender || sender.key === 'lead' || sender.team === d.team.id));
   const herdr = herdrEnvironment();
   const closing = new AbortController();
-  await ctx.ui.custom<void>((tui, _theme, _keys, done) => {
+  return ctx.ui.custom<BoardResult | undefined>((tui, _theme, _keys, done) => {
+    let rosterWidth = Math.max(1, tui.terminal.columns - 4);
+    let rosterCache: { team: Info; width: number; result: ReturnType<typeof roster> } | undefined;
+    const teamRoster = (d: Info) => {
+      if (rosterCache?.team !== d || rosterCache.width !== rosterWidth) {
+        rosterCache = { team: d, width: rosterWidth, result: roster(d, rosterWidth, mailLabeler(d.events, data.map(t => t.team))) };
+      }
+      return rosterCache.result;
+    };
+    const selectRun = (runIds: readonly (string | undefined)[]) => {
+      if (!selectedRun || !runIds.includes(selectedRun)) {
+        selectedRun = runIds.find(Boolean);
+        followRun = true;
+      }
+      return selectedRun;
+    };
     let focusing = false;
     let teamRows: (Team | undefined)[] = [];
     const jump = async (team: Team) => {
@@ -258,7 +309,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
       const found = await focusTeamPane(herdr, team, ownTeam(team, viewer), closing.signal);
       focusing = false;
       if (closing.signal.aborted) return;
-      if (found) { done(); return; }
+      if (found) { done(undefined); return; }
       note = [`pi-team: no Herdr pane found for ${team.id}`, 'warn'];
       tui.requestRender();
     };
@@ -291,6 +342,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
       data = next;
       const index = data.findIndex(d => entryKey(d) === id);
       selected = index >= 0 ? index : Math.max(0, Math.min(selected, data.length - 1));
+      if (id !== entryKey(data[selected])) { selectedRun = undefined; followRun = true; offset = 0; }
     };
     timer = setInterval(() => {
       try { update(load()); refreshError = undefined; } catch (e) { refreshError = String(e); }
@@ -325,6 +377,7 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         room = Math.max(3, height - 4 - header.length - (refreshError ? 1 : 0) - compose.length);
         let body: Line[];
         let begin = 0;
+        let hasRun = false;
         teamRows = [];
         const noTeams: Line = { left: [['  '], [!inRepo && !all ? 'This folder is not a Git repository' : hidden && !all ? 'No teams in this repository' : 'No teams yet', 'name', true]] };
         if (!d) body = [noTeams, { left: [['  '], [hidden && !all ? `a shows ${count(hidden, 'team')} in other repositories` : '/team start [preset or alias] -- <goal>', 'label']] }];
@@ -341,9 +394,20 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
             teamRows = [undefined, undefined, ...teams.slice(begin, begin + room)];
           }
         } else {
-          const label = mailLabeler(d.events, data.map(t => t.team));
-          if (view === 1) body = roster(d, inner, label);
-          else if (view === 2) {
+          if (view === 1) {
+            rosterWidth = inner;
+            const { lines, runIds } = teamRoster(d);
+            const run = selectRun(runIds);
+            const at = run ? runIds.indexOf(run) : -1;
+            hasRun = at >= 0;
+            body = lines;
+            if (hasRun) {
+              body = lines.slice();
+              body[at] = { left: [['▌ ', 'title'], ...lines[at].left.slice(1)] };
+              if (followRun) offset = Math.max(at - room + 1, Math.min(offset, at));
+            }
+          } else if (view === 2) {
+            const label = mailLabeler(d.events, data.map(t => t.team));
             const history = d.team.kind === 'main' && thisSession(d) ? mainMessages(loadHistory(), inner, label(`lead@${d.team.id}`)) : [];
             const mail = d.sent.length || !history.length ? messages(d, inner, label) : [];
             body = [...history, ...(history.length && mail.length ? [blank] : []), ...mail];
@@ -354,19 +418,24 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
         }
         const shown = body.slice(begin, begin + room);
         const filler = Array.from({ length: room - shown.length }, () => blank);
-        const tabs = views.map((v, i) => i === view ? fg('title', v, true) : fg('label', v)).join(fg('dim', ' · '));
+        const tabs = ` ${views.map((v, i) => i === view ? fg('title', v, true) : fg('label', v)).join(fg('dim', ' · '))} `;
+        const title = 'pi-team board';
+        const scopeRoom = width - visibleWidth(tabs) - title.length - 7; // Two label spaces and at least five border cells.
+        const scope = !hidden ? '' : all ? ' · all repositories' : inRepo ? ' · this repository' : ' · no repository';
+        const scopeLabel = scope.length <= scopeRoom ? scope : clip(scope.replace(/repositor(?:ies|y)/, all ? 'repos' : 'repo'), scopeRoom);
         const scroll = body.length > room ? fg('label', ` ${begin + 1}–${Math.min(body.length, begin + room)} of ${body.length} `) : '';
         const key = (k: string, what: string) => `${fg('name', k)} ${fg('label', what)}`;
+        const runKeys: Line = !composing && hasRun ? { left: [['  '], ['↑↓', 'name'], [' select · ', 'label'], ['enter', 'name'], [' open · ', 'label'], ['pgup/pgdn', 'name'], [' scroll', 'label']] } : blank;
         const keys = composing
           ? ` ${[key('enter', 'send'), key('shift+enter', 'new line'), key('pgup/pgdn', 'scroll'), key('esc', 'cancel')].join(fg('dim', '  '))} `
-          : ` ${[view === 0 ? key('↑↓', 'select') : key('↑↓', 'scroll'), view === 0 ? key('enter', herdr ? 'focus pane' : 'open') : key('←→', 'team'), key('tab', 'view'), ...(d && canReply(d) ? [key('s', 'reply')] : []), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
+          : ` ${[...(hasRun ? [] : [key('↑↓', view === 0 ? 'select' : 'scroll')]), view === 0 ? key('enter', herdr ? 'focus pane' : 'open') : key('←→', 'team'), key('tab', 'view'), ...(d && canReply(d) ? [key('s', 'reply')] : []), ...(hidden ? [key('a', all ? 'this repo' : `all +${hidden}`)] : []), key('esc', 'close')].join(fg('dim', '  '))} `;
         return [
-          edge(width, ['╭', '╮'], ` ${fg('title', 'pi-team board', true)}${hidden ? fg('label', all ? ' · all repositories' : inRepo ? ' · this repository' : ' · no repository') : ''} `, ` ${tabs} `),
+          edge(width, ['╭', '╮'], ` ${fg('title', title, true)}${fg('label', scopeLabel)} `, tabs),
           row(blank, width),
           ...[...header, ...shown, ...filler].map(line => row(line, width, 0.4)),
           ...(refreshError ? [row({ left: [[oneLine(refreshError), 'crit']] }, width)] : []),
           ...compose,
-          row(blank, width),
+          row(runKeys, width),
           edge(width, ['╰', '╯'], keys, scroll),
         ];
       },
@@ -377,38 +446,63 @@ export async function board(ctx: ExtensionContext, initial?: string, sender?: Ad
       handleInput(key: string) {
         if (composing) {
           if (matchesKey(key, 'escape')) { composing = undefined; editor.setText(''); focus(); }
-          else if (matchesKey(key, 'pageUp')) offset = Math.max(0, offset - room);
-          else if (matchesKey(key, 'pageDown')) offset += room;
+          else if (matchesKey(key, 'pageUp')) { offset = Math.max(0, offset - room); followRun = false; }
+          else if (matchesKey(key, 'pageDown')) { offset += room; followRun = false; }
           else editor.handleInput(key);
           tui.requestRender();
           return;
         }
-        if (matchesKey(key, 'escape')) { closing.abort(); done(); return; }
+        if (matchesKey(key, 'escape')) { closing.abort(); done(undefined); return; }
         if (focusing) return;
         const d = data[selected];
         if (key === 's') {
           if (d && canReply(d)) { composing = d.team.id; note = undefined; focus(); tui.requestRender(); }
           return;
         }
-        const move = (to: number) => { selected = Math.max(0, Math.min(data.length - 1, to)); offset = 0; };
+        const resetScroll = () => { offset = 0; followRun = true; };
+        const move = (to: number) => {
+          const next = Math.max(0, Math.min(data.length - 1, to));
+          if (selected !== next) selectedRun = undefined;
+          selected = next;
+          // Teams rendering scrolls only as far as needed to keep the selected card visible.
+          if (view !== 0) resetScroll();
+        };
         if (key === 'a' && hidden) {
           const id = entryKey(d);
           all = !all; data = load();
-          selected = Math.max(0, data.findIndex(x => entryKey(x) === id)); offset = 0;
+          selected = Math.max(0, data.findIndex(x => entryKey(x) === id));
+          if (id !== entryKey(data[selected])) selectedRun = undefined;
+          resetScroll();
           tui.requestRender(); return;
         }
-        if (matchesKey(key, 'tab')) { view = (view + 1) % views.length; offset = 0; }
-        else if (matchesKey(key, 'shift+tab')) { view = (view + views.length - 1) % views.length; offset = 0; }
-        else if (matchesKey(key, 'enter') && view === 0 && d) {
-          if (herdr) { void jump(d.team); return; }
-          view = 1; offset = 0;
+        if (matchesKey(key, 'tab')) { view = (view + 1) % views.length; resetScroll(); }
+        else if (matchesKey(key, 'shift+tab')) { view = (view + views.length - 1) % views.length; resetScroll(); }
+        else if (matchesKey(key, 'enter') && d) {
+          if (view === 0) {
+            if (herdr) { void jump(d.team); return; }
+            view = 1; resetScroll();
+          } else if (view === 1) {
+            const runId = selectRun(teamRoster(d).runIds);
+            if (runId) { done({ open: { team: d.team.id, runId, own: thisSession(d) }, all }); return; }
+          }
         }
         else if (matchesKey(key, 'left') && view) move(selected - 1);
         else if (matchesKey(key, 'right') && view) move(selected + 1);
-        else if (matchesKey(key, 'up')) { if (view === 0) selected = Math.max(0, selected - 1); else offset = Math.max(0, offset - 1); }
-        else if (matchesKey(key, 'down')) { if (view === 0) selected = Math.max(0, Math.min(data.length - 1, selected + 1)); else offset++; }
-        else if (matchesKey(key, 'pageUp')) offset = Math.max(0, offset - room);
-        else if (matchesKey(key, 'pageDown')) offset += room;
+        else if (matchesKey(key, 'up') || matchesKey(key, 'down')) {
+          const step = matchesKey(key, 'up') ? -1 : 1;
+          const clamp = (i: number, length: number) => Math.max(0, Math.min(length - 1, i));
+          if (view === 0) move(selected + step);
+          else {
+            const runs = view === 1 && d ? teamRoster(d).runIds.filter(id => id !== undefined) : [];
+            if (runs.length) {
+              const at = runs.indexOf(selectRun(runs)!);
+              selectedRun = runs[clamp(at + step, runs.length)];
+              followRun = true;
+            } else offset = Math.max(0, offset + step);
+          }
+        }
+        else if (matchesKey(key, 'pageUp')) { offset = Math.max(0, offset - room); followRun = false; }
+        else if (matchesKey(key, 'pageDown')) { offset += room; followRun = false; }
         note = undefined;
         tui.requestRender();
       },
