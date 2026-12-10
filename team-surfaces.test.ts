@@ -25,7 +25,7 @@ after(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
-const { displayTeams, getLead, getTeam, ledger, locked, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
+const { displayTeams, getLead, getTeam, ledger, locked, log, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
 const { headline, row } = await import('./frame.ts');
 const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
@@ -343,6 +343,19 @@ test('the main prompt and close guide let a lead ask the main session to close i
   assert.match(prompt, /not the user's approval[^]*lead's request to close its own team may go to team_close, where the user approves in the confirmation dialog/);
   assert.match(prompt, /merge-and-close request as one request/);
   assert.match(closeGuide('some-team'), /you ask the main session to close it and the user approves in its confirmation dialog/);
+});
+
+test('only the main prompt gives one line of guidance on delegating worktree branches', async t => {
+  const cwd = checkout('worktree-prompt');
+  const { emit } = session(cwd, 'worktree-prompt-owner', true);
+  t.after(() => emit('session_shutdown', { reason: 'quit' }));
+  await emit('session_start', { reason: 'startup' });
+  const prompt = await mainPrompt(emit);
+  const guide = '- To split one goal into parallel branches, give each member_run its own worktree. Do not open a separate session or team per branch unless the user asks for one or the pieces are unrelated.';
+  const lines = prompt.split('\n');
+  assert.deepEqual(lines.filter(line => line.includes('parallel branches')), [guide]);
+  assert.match(lines[lines.indexOf(guide) - 1], /^- Delegate when work spans several steps or files:/);
+  assert.ok(!leadPrompt({ ...fixture('worktree-lead-prompt', cwd), preset: 'test' }, sessionPresets).includes(guide));
 });
 
 test('main mode appends a fixed agy section without changing the ordinary prompt, and retries on reload', async t => {
@@ -1557,27 +1570,41 @@ test('a Herdr pane without a main team clears team_state', async t => {
   assert.deepEqual(metadata[0].params.tokens, { team_state: null });
 });
 
-function overlay(cwd: string, session = 'viewer') {
-  type Component = { render(width: number): string[]; handleInput?(key: string): void; handleMouse?(event: TuiMouseEvent): unknown };
+function overlay(cwd: string, session = 'viewer', rows = 32) {
+  type Component = { render(width: number): string[]; handleInput?(key: string): void; handleMouse?(event: TuiMouseEvent): unknown; dispose?(): void };
   let component: Component;
-  let close: () => void;
+  let close: (result?: unknown) => void;
   let closed = false;
+  let opened = 0;
+  let finishing = false;
+  const results: unknown[] = [];
   const notices: string[] = [];
   const ctx = {
     cwd, hasUI: true, sessionManager: { getSessionId: () => session },
     ui: {
-      setWidget() {}, notify(message: string) { notices.push(message); },
-      custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component,
+      setWidget() {}, setWorkingVisible() {}, notify(message: string) { notices.push(message); },
+      custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: (result?: unknown) => void) => Component,
         options?: { onHandle?: (handle: unknown) => void }) {
-        return new Promise<void>(resolve => {
-          close = () => { closed = true; resolve(); };
-          component = factory({ terminal: { columns: 120, rows: 32 }, requestRender() {} }, undefined, undefined, close);
+        return new Promise<unknown>(resolve => {
+          assert.ok(!opened || closed, 'custom overlays must open in sequence');
+          opened++;
+          closed = false;
+          close = result => {
+            if (closed) return;
+            component.dispose?.();
+            closed = true;
+            results.push(result);
+            resolve(result);
+          };
+          component = factory({ terminal: { columns: 120, rows }, requestRender() {} }, undefined, { matches: () => false }, close);
           options?.onHandle?.({ setHidden() {} });
+          if (finishing) queueMicrotask(() => close());
         });
       },
     },
   } as unknown as ExtensionContext;
-  return { ctx, notices, closed: () => closed, close: () => close(),
+  return { ctx, notices, results, closed: () => closed, opened: () => opened, close: () => close(),
+    finish: () => { finishing = true; close(); },
     render: (width = 110) => component.render(width).map(stripVTControlCharacters),
     key: (key: string) => component.handleInput?.(key),
     mouse: (type: TuiMouseEvent['type'], y: number, x = 8, button: TuiMouseEvent['button'] = 'left') =>
@@ -1587,6 +1614,131 @@ function overlay(cwd: string, session = 'viewer') {
 async function until(check: () => boolean) {
   for (let i = 0; i < 100 && !check(); i++) await setTimeout(10);
   assert.ok(check(), 'expected state was not reached');
+}
+
+function surfaceRun(team: Team, id: number, role: string, state: string, branch?: string, delivered = false) {
+  const runId = `r-surface-${String(id).padStart(6, '0')}`;
+  const dir = join(teamDir(team.id), 'runs', runId);
+  writeJson(join(dir, 'spec.json'), { role, label: `Check ${role}`, cwd: team.worktree, createdAt: Date.now(),
+    ...(branch ? { worktree: { branch, path: join(team.worktree, 'member-checkout') } } : {}) });
+  writeJson(join(dir, 'status.json'), { state, at: Date.now(), ...(state === 'running' ? { pid: process.pid } : {}) });
+  if (delivered) writeJson(join(dir, 'delivery.json'), { state: 'delivered' });
+  return runId;
+}
+function surfaceMember(team: Team, key: string, role: string, runId?: string, overrides: Partial<Participant> = {}) {
+  writeJson(join(teamDir(team.id), 'members', `${key}.json`), { key, role, runId, pid: process.pid, sessionId: key,
+    at: Date.now(), state: 'working', tokens: 0, sideEffects: false, ...overrides });
+}
+
+test('the board only shows BRANCH for teams with worktrees and the panel counts active members', async t => {
+  const cwd = checkout('branch-surfaces');
+  const owner = 'branch-surfaces-owner';
+  const team = fixture(mainTeamId(owner), cwd, owner);
+  const plain = fixture('no-branches', checkout('no-branches'));
+  setMainDisplaySession(owner);
+  t.after(() => setMainDisplaySession(undefined));
+  lead(team);
+  lead(plain);
+  const active = surfaceRun(team, 1, 'reviewer', 'running', 'topic/panel-branch-display');
+  const finished = surfaceRun(team, 2, 'task', 'done', 'topic/board-delivered', true);
+  const pending = surfaceRun(team, 3, 'scout', 'starting', 'topic/queued');
+  const undelivered = surfaceRun(team, 4, 'test', 'done', 'topic/result');
+  surfaceMember(team, 'reviewer-1', 'reviewer', active, { task: 'Review the board', tool: 'read', path: 'src/board.ts', step: 'read src/board.ts', model: 'provider/sonnet-4' });
+  surfaceMember(team, 'task-1', 'task', finished, { state: 'done' });
+  for (const [index, role] of ['editor', 'scout', 'tester'].entries()) {
+    surfaceMember(team, `${role}-1`, role, surfaceRun(team, index + 5, role, 'done', undefined, true), { state: 'done' });
+  }
+  surfaceMember(plain, 'task', 'task', surfaceRun(plain, 1, 'task', 'running'));
+  const d = status(team);
+  assert.equal(d.rows.length, 5);
+  assert.deepEqual(d.branches, new Map([[active, 'topic/panel-branch-display'], [finished, 'topic/board-delivered'], [pending, 'topic/queued'], [undelivered, 'topic/result']]));
+
+  const boardUI = overlay(cwd, owner);
+  const showingBoard = board(boardUI.ctx, team.id);
+  const panelUI = overlay(cwd, owner);
+  const pi = { on() {}, registerShortcut() {} } as unknown as ExtensionAPI;
+  const panel = teamPanel(pi);
+  panel.command('on', panelUI.ctx);
+  try {
+    boardUI.key('\x1b[B');
+    for (const width of [72, 100, 160]) {
+      const boardFrame = boardUI.render(width);
+      const panelFrame = panelUI.render(width);
+      for (const line of [...boardFrame, ...panelFrame]) assert.equal(visibleWidth(line), width, line);
+      assert.match(boardFrame.join('\n'), /BRANCH/);
+      assert.match(boardFrame.join('\n'), width === 72 ? /topic\/panel…/ : /topic\/panel-branch-…/);
+      assert.match(boardFrame.join('\n'), width === 72 ? /topic\/board…/ : /topic\/board-deliver…/);
+      assert.match(boardFrame.join('\n'), /topic\/queued/);
+      assert.match(boardFrame.join('\n'), /topic\/result/);
+      assert.match(panelFrame.join('\n'), /reviewer · read board\.ts/);
+      assert.match(panelFrame.join('\n'), /⎇ topic\/panel-bra… · Review the board/);
+      assert.match(panelFrame.join('\n'), /⎇ topic\/queued · Check scout/);
+    }
+  } finally {
+    boardUI.close();
+    await showingBoard;
+    panel.command('off', panelUI.ctx);
+    panelUI.close();
+  }
+
+  const plainUI = overlay(plain.worktree);
+  const showingPlain = board(plainUI.ctx, plain.id);
+  try { assert.doesNotMatch(plainUI.render().join('\n'), /BRANCH/); }
+  finally { plainUI.close(); await showingPlain; }
+
+  // The first card will not fit at this height; the live count stays on screen.
+  log(team.id, { event: 'sent', at: Date.now(), id: 'follow-up', from: 'main', to: `lead@${team.id}`, body: 'Check the board.' });
+  const otherUI = overlay(cwd, 'spectator', 20);
+  const otherPanel = teamPanel(pi);
+  otherPanel.command('on', otherUI.ctx);
+  try {
+    const short = otherUI.render(60).join('\n');
+    assert.match(short, /2 live members · \/team board/);
+    assert.match(short, /… more in \/team board/);
+    assert.doesNotMatch(short, /Check the board\./);
+  } finally { otherPanel.command('off', otherUI.ctx); otherUI.close(); }
+  const summary = (rows: typeof d.rows, pending: typeof d.pending) => teamLines({ ...d, rows, pending }, 56, Date.now(), 'summary')
+    .map(l => l.left.map(([s]) => s).join('')).join('\n');
+  assert.match(summary(d.rows, []), /1 live member · \/team board/);
+  assert.doesNotMatch(summary([], []), /live members? · \/team board/);
+});
+
+for (const inHerdr of [false, true]) {
+  test(`the Team board opens and restores a run ${inHerdr ? 'in Herdr' : 'outside Herdr'}`, async t => {
+    herdrEnv(t, inHerdr ? {} : { HERDR_ENV: undefined });
+    const cwd = checkout(inHerdr ? 'herdr-run-rows' : 'plain-run-rows');
+    const owner = 'run-rows-owner';
+    const team = fixture(mainTeamId(owner), cwd, owner);
+    setMainDisplaySession(owner);
+    t.after(() => setMainDisplaySession(undefined));
+    lead(team);
+    for (let i = 0; i < 14; i++) surfaceMember(team, `task-${String(i).padStart(2, '0')}`, 'task', i === 1 ? undefined : surfaceRun(team, i, 'task', 'running'));
+    for (const own of [true, false]) {
+      const ui = overlay(cwd, own ? owner : 'spectator', 14);
+      const running = board(ui.ctx, team.id);
+      const marked = () => ui.render(72).find(line => /^│ ▌ /.test(line)) ?? '';
+      try {
+        assert.match(marked(), /task-00/);
+        assert.match(ui.render(72).join('\n'), /↑↓ select · enter open · pgup\/pgdn scroll/);
+        ui.key('\x1b[A');
+        assert.match(marked(), /task-00/);
+        ui.key('\x1b[B');
+        assert.match(marked(), /task-02/);
+        for (let i = 0; i < 12; i++) ui.key('\x1b[B');
+        assert.match(marked(), /task-13/);
+        ui.key('\x1b[5~');
+        assert.equal(marked(), '');
+        ui.key('\x1b[A');
+        assert.match(marked(), /task-12/);
+        ui.key('\r');
+        assert.deepEqual(ui.results[0], { open: { team: team.id, runId: 'r-surface-000012', own } });
+        await until(() => ui.opened() === 2);
+        ui.close();
+        await until(() => ui.opened() === 3);
+        assert.match(marked(), /task-12/);
+      } finally { ui.finish(); await running; }
+    }
+  });
 }
 
 test('Herdr focus verifies the stored pane, falls back by live PID and does not focus an unverified pane', async t => {
