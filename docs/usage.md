@@ -4,7 +4,7 @@
 
 ## 주요 기능
 
-- **역할 → 모델 preset:** 팀원 역할은 virtual model(`team/<preset>.<role>`)로 등록되며, fallback 체인과 cooldown을 따라 모델을 고릅니다. preset은 상속 구조이므로, 새 모델이 나오면 모델 별칭 한 줄만 바꿉니다. 기본 preset은 `mix`, `advanced`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다.
+- **역할 → 모델 preset:** pi 팀원 역할은 virtual model(`team/<preset>.<role>`)로 등록되며, 예비 후보 목록과 대기 시간을 기준으로 모델을 고릅니다. `mix-gemini`와 `gemini`의 Gemini 역할은 별도 예비 후보 없이 Antigravity CLI를 씁니다. [기본 preset 목록과 설정](configuration.md#preset-구조)을 참고하세요.
 - **메인 모드(`/team main <preset>`):** 메인 세션이 preset의 orchestrator 모델로 실행되고, `member_run`으로 역할별 구성원에게 바로 위임합니다.
 - **구성원 들여다보기:** 팀장과 메인 세션은 `member_status`로 실행 상태를 보고, `member_steer`로 지시를 보내고, `member_stop`으로 멈춥니다. 각 실행의 기록(오류 출력 `stderr.log`, 결과 `result.md`)은 `~/.pi/agent/teams/<team>/runs/<run id>/`에 남습니다.
 - **팀 메시징:** 메인 팀과 worktree 팀은 파일 우편함으로 메시지를 주고받고 `replyTo`로 스레드를 잇습니다. 다른 팀과는 팀장끼리만 주고받습니다. 메인 모드를 켜면 메인 세션도 자기 팀의 팀장 주소로 보내고 받습니다.

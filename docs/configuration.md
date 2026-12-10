@@ -116,10 +116,14 @@ export PI_CACHE_RETENTION=long
 |---|---|---|---|
 | `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna → haiku), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
 | `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
+| `mix-gemini` | opus:high → sol:xhigh | `task`만 Gemini 4 Neon `high`(agy), 나머지는 `mix`와 같음 | 범용 구현에 Google AI Pro를 쓸 때 |
+| `gemini` | sol:xhigh → opus:high | `task`는 Gemini 4 Neon `high`(agy), `frontend-dev`·`mobile-dev`·`game-dev`·`cloud-dev`는 Gemini 4 Carbon `high`(agy), 나머지는 `mix`와 같음 | 범용 구현과 전문 개발에 Google AI Pro를 쓸 때 |
 | `claude` | opus:high | task와 구현 역할 sonnet:high → opus:high, 설계·검토 opus:high, scout haiku, image 역할 없음 | Claude 계정만 쓸 때 |
 | `claude-advanced` | fable:xhigh → opus:xhigh | opus·sonnet, image 역할 없음 | Claude만 쓰면서 더 강한 팀이 필요할 때 |
 | `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), luna 정찰 | Codex 계정만 쓸 때 |
 | `codex-advanced` | astra:xhigh → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
+
+두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. agy 역할에는 예비 모델 후보가 없으며, 브리지를 사용할 수 없으면 해당 역할의 실행 요청을 시작 전에 거절합니다. Carbon 모델 ID `gemini-4-carbon`은 Pro 계정이 없어 실제 CLI에서 확인하지 못했습니다.
 
 호스트 파일과 저장소 파일은 `"version": 2`를 적고, 바꿀 부분만 씁니다. `models`는 별칭 단위로, 같은 이름의 preset은 슬롯과 역할 단위로 아래 층에 합쳐집니다.
 
@@ -153,7 +157,7 @@ export PI_CACHE_RETENTION=long
 
 ## 역할 설정
 
-일반 역할은 `models`에 pi 모델의 fallback 순서를 지정하며, 슬롯 이름도 쓸 수 있습니다. `runtime: "acp:agy"`는 Antigravity CLI를 쓰는 구성원 역할을 지정합니다. 이 역할은 `models`를 비우거나 생략합니다. 모델은 선택 속성 `agyModel`에 CLI 모델 ID로, 추론 강도는 선택 속성 `effort`에 `low`, `medium`, `high`, `xhigh` 중 하나로 지정합니다. 둘 다 생략하면 CLI의 기본 설정을 따릅니다. `gemini-4-hydrogen-high`처럼 강도 접미사가 붙은 모델 ID만 지정해도 됩니다. `effort`를 함께 지정하면 접미사와 일치해야 합니다. `runtime`, `agyModel`, `effort`는 저장소가 아닌 호스트 preset에서만 지정할 수 있습니다. `acp:agy` 역할에는 `readOnly: true`와 `mcp`를 지정할 수 없습니다.
+일반 역할은 `models`에 pi 모델의 fallback 순서를 지정하며, 슬롯 이름도 쓸 수 있습니다. `runtime: "acp:agy"`는 Antigravity CLI를 쓰는 구성원 역할을 지정합니다. 이 역할은 `models`를 비우거나 생략합니다. 모델은 선택 속성 `agyModel`에 CLI 모델 ID로, 추론 강도는 선택 속성 `effort`에 `low`, `medium`, `high`, `xhigh` 중 하나로 지정합니다. 둘 다 생략하면 CLI의 기본 설정을 따릅니다. `gemini-4-hydrogen-high`처럼 강도 접미사가 붙은 모델 ID만 지정해도 됩니다. `effort`를 함께 지정하면 접미사와 일치해야 합니다. `runtime`, `agyModel`, `effort`는 기본 preset과 호스트 preset에서 적용하며, 저장소 preset에서는 무시합니다. `acp:agy` 역할에는 `readOnly: true`와 `mcp`를 지정할 수 없습니다.
 
 각 역할에는 다음 속성을 함께 쓸 수 있습니다.
 

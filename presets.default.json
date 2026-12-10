@@ -414,6 +414,60 @@
         ]
       }
     },
+    "mix-gemini": {
+      "extends": "mix",
+      "description": "mix with Gemini 4 Neon for task members through Antigravity CLI.",
+      "roles": {
+        "task": {
+          "models": [],
+          "runtime": "acp:agy",
+          "agyModel": "gemini-4-neon",
+          "effort": "high"
+        }
+      }
+    },
+    "gemini": {
+      "extends": "mix",
+      "description": "mix with a Sol lead, Gemini 4 Neon task members, and Gemini 4 Carbon specialist developers through Antigravity CLI.",
+      "slots": {
+        "lead": [
+          "sol:xhigh",
+          "opus:high"
+        ]
+      },
+      "roles": {
+        "task": {
+          "models": [],
+          "runtime": "acp:agy",
+          "agyModel": "gemini-4-neon",
+          "effort": "high"
+        },
+        "frontend-dev": {
+          "models": [],
+          "runtime": "acp:agy",
+          "agyModel": "gemini-4-carbon",
+          "effort": "high"
+        },
+        "mobile-dev": {
+          "models": [],
+          "runtime": "acp:agy",
+          "agyModel": "gemini-4-carbon",
+          "effort": "high"
+        },
+        "game-dev": {
+          "models": [],
+          "runtime": "acp:agy",
+          "agyModel": "gemini-4-carbon",
+          "effort": "high"
+        },
+        "cloud-dev": {
+          "models": [],
+          "runtime": "acp:agy",
+          "agyModel": "gemini-4-carbon",
+          "effort": "high"
+        }
+      }
+    },
     "claude": {
       "extends": "base",
       "description": "Claude only: Opus lead, Sonnet builders, Haiku scouts; no image role.",

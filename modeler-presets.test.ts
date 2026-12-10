@@ -34,7 +34,7 @@ test('the built-in preset definitions and resolved catalog have no specialist 3D
 
   const { presets, problems } = presetCatalog(project);
   assert.deepEqual(problems, {});
-  assert.deepEqual(Object.keys(presets).sort(), ['advanced', 'claude', 'claude-advanced', 'codex', 'codex-advanced', 'mix']);
+  assert.deepEqual(Object.keys(presets).sort(), ['advanced', 'claude', 'claude-advanced', 'codex', 'codex-advanced', 'gemini', 'mix', 'mix-gemini']);
   for (const [preset, roles] of Object.entries(presets)) {
     for (const role of Object.keys(roles)) {
       assert.doesNotMatch(role, specialist, `${preset}.${role}`);

@@ -91,12 +91,42 @@ test('all default presets inherit a writable agy role, but register no agy virtu
     assert.notEqual(roles.agy.readOnly, true);
     assert.deepEqual(roles.agy.models, []);
     for (const field of ['max', 'agyModel', 'effort']) assert.ok(!Object.hasOwn(roles.agy, field));
-    assert.ok(virtual.includes(`${preset}.task`));
-    assert.ok(!virtual.includes(`${preset}.agy`));
-    assert.ok(!piRouteRoles(roles).includes('agy'));
+    const piRoles = piRouteRoles(roles);
+    assert.equal(virtual.includes(`${preset}.task`), roles.task.runtime !== 'acp:agy', preset);
+    for (const [key, item] of Object.entries(roles)) {
+      if (item.runtime !== 'acp:agy') continue;
+      assert.ok(!virtual.includes(`${preset}.${key}`), `${preset}.${key}`);
+      assert.ok(!piRoles.includes(key), `${preset}.${key}`);
+    }
   }
   assert.match(routeTable({ agy: { ...role, agyModel: 'mock-model', effort: 'high' } }, registry, {}), /acp:agy\/mock-model:high/);
   assert.equal(parseModel('acp-agy/mock-model:high', team.repo, 'off'), 'acp-agy/mock-model:high');
+});
+
+test('Gemini presets change only the intended mix roles and keep their inherited metadata', t => {
+  const team = fixture(t, 'gemini-defaults');
+  const { presets, models, problems } = presetCatalog(team.repo);
+  assert.deepEqual(problems, {});
+  const mix = presets.mix;
+  const neon = { models: [], runtime: 'acp:agy', agyModel: 'gemini-4-neon', effort: 'high' } as const;
+  const carbon = { ...neon, agyModel: 'gemini-4-carbon' };
+  const task = { ...mix.task, ...neon };
+
+  assert.equal(task.max, 3);
+  assert.deepEqual(presets['mix-gemini'], {
+    ...mix,
+    orchestrator: { ...mix.orchestrator, models: [`${models.opus}:high`, `${models.sol}:xhigh`] },
+    task,
+  });
+  assert.deepEqual(presets.gemini, {
+    ...mix,
+    orchestrator: { ...mix.orchestrator, models: [`${models.sol}:xhigh`, `${models.opus}:high`] },
+    task,
+    'frontend-dev': { ...mix['frontend-dev'], ...carbon },
+    'mobile-dev': { ...mix['mobile-dev'], ...carbon },
+    'game-dev': { ...mix['game-dev'], ...carbon },
+    'cloud-dev': { ...mix['cloud-dev'], ...carbon },
+  });
 });
 
 test('only a writable agy member without pi candidates or role MCP validates', t => {
