@@ -896,14 +896,12 @@ test('worktree add preserves someone else’s reservation and branch after error
   const before = recorded().entries.length;
   for (const branch of ['racing', 'timed']) {
     const run: typeof worktreeGit = async (cwd, args) => {
-      if (args[0] === 'worktree' && args[1] === 'add') {
-        git(repo, 'branch', branch);
-        if (branch === 'timed') {
-          // Git may already have removed the reservation when the hook is interrupted.
-          rmSync(args[4], { recursive: true });
-          mkdirSync(args[4]);
-          throw new GitTimeout();
-        }
+      if (branch === 'racing' && args[0] === 'branch' && args[1] === '--no-track') git(repo, 'branch', branch);
+      if (branch === 'timed' && args[0] === 'worktree' && args[1] === 'add') {
+        // Git may already have removed the reservation when the hook is interrupted.
+        rmSync(args[3], { recursive: true });
+        mkdirSync(args[3]);
+        throw new GitTimeout();
       }
       return worktreeGit(cwd, args);
     };
@@ -912,6 +910,35 @@ test('worktree add preserves someone else’s reservation and branch after error
     assert.equal(existsSync(memberWorktreePath(repo, branch)), branch === 'timed');
   }
   assert.equal(recorded().entries.length, before);
+});
+
+test('a failed checkout hook rolls back an unchanged new branch and explains one it cannot delete', async t => {
+  const { repo, git } = gitFixture(t);
+  const s = await mainLead(t, repo);
+  const hook = join(repo, '.git', 'hooks', 'post-checkout');
+  writeFileSync(hook, '#!/bin/sh\necho checkout-hook-failed >&2\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(s.fork('hook-failed'), /checkout-hook-failed/);
+  assert.equal(git(repo, 'branch', '--list', 'hook-failed'), '');
+  assert.equal(existsSync(memberWorktreePath(repo, 'hook-failed')), false);
+  assert.deepEqual(runIds(s.id), []);
+
+  // Advance the branch from the hook before returning an error: its commit must survive.
+  writeFileSync(hook, '#!/bin/sh\ngit -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m hook-commit\nexit 1\n');
+  await assert.rejects(s.fork('hook-commit'), /Branch hook-commit remains .*git branch --list hook-commit/);
+  assert.equal(git(repo, 'log', '-1', '--format=%s', 'hook-commit'), 'hook-commit');
+  assert.equal(existsSync(memberWorktreePath(repo, 'hook-commit')), false);
+  await assert.rejects(s.fork('hook-commit'), (error: Error) => {
+    assert.match(error.message, /already exists; choose a new branch name or delete the existing branch/);
+    assert.doesNotMatch(error.message, /member_resume/);
+    return true;
+  });
+  assert.deepEqual(runIds(s.id), []);
+  assert.ok(!recorded().entries.some(e => e.team === s.id));
+  rmSync(hook);
+  git(repo, 'tag', 'hook-failed');
+  const succeeded = await s.fork('hook-failed');
+  assert.equal(git(succeeded.worktree.path, 'symbolic-ref', 'HEAD'), 'refs/heads/hook-failed');
+  await assert.rejects(s.fork('hook-failed'), new RegExp(`Use member_resume with run ${succeeded.runId}`));
 });
 
 test('host cap rejection rolls a new worktree back, and three parallel launches can create worktrees', async t => {
@@ -992,6 +1019,59 @@ test('cleanup deletes merged branches and asks before deleting unmerged branches
   assert.match(await cleanupRunWorktree('unmerged', repo, skip, async (_, commits) => /unmerged work/.test(commits)), /removed \(branch deleted\)/);
   assert.equal(git(repo, 'branch', '--list', 'unmerged'), '');
   assert.ok(!recorded().entries.some(e => e.runId === unmerged.runId));
+});
+
+test('confirmation previews at most twenty unmerged commits and reports the rest', async t => {
+  const { repo, git } = gitFixture(t);
+  const s = await mainLead(t, repo);
+  const { worktreesCommand } = await import('./index.ts');
+  const w = await s.fork('many-commits');
+  const messageFile = join(dirname(repo), 'message');
+  writeFileSync(messageFile, 'long oldest subject '.repeat(64 * 1024));
+  git(w.worktree.path, 'commit', '-q', '--allow-empty', '-F', messageFile);
+  for (let n = 2; n <= 23; n++) git(w.worktree.path, 'commit', '-q', '--allow-empty', '-m', `commit ${n}`);
+  git(w.worktree.path, 'commit', '-q', '--allow-empty', '-m', `commit 24 ${'sample '.repeat(200)}`);
+  let prompt = '';
+  const ctx = { hasUI: true, cwd: repo, ui: { select: async (title: string, choices: string[]) => {
+    prompt = title;
+    return choices[0];
+  } } } as unknown as ExtensionContext;
+  assert.match(await worktreesCommand('remove many-commits', ctx), /branch kept/);
+  const lines = prompt.split('\n').slice(2);
+  assert.equal(lines.length, 21);
+  assert.match(lines[0], /^[a-f0-9]+ commit 24 sample .*\.\.$/);
+  assert.match(lines[19], /^[a-f0-9]+ commit 5$/);
+  assert.equal(lines[20], '+4 more');
+  assert.equal(git(repo, 'branch', '--list', 'many-commits'), 'many-commits');
+});
+
+test('cleanup reports an unregistered folder and preserves it when keeping or deleting the branch', async t => {
+  const { repo, git } = gitFixture(t);
+  const s = await mainLead(t, repo);
+  const { cleanupRunWorktree, listRunWorktrees } = await loadNativeRuntime();
+  const orphan = async (branch: string) => {
+    const w = await s.fork(branch);
+    git(w.worktree.path, 'commit', '-q', '--allow-empty', '-m', 'unmerged work');
+    const marker = join(w.worktree.path, 'local');
+    writeFileSync(marker, 'keep');
+    rmSync(git(w.worktree.path, 'rev-parse', '--absolute-git-dir'), { recursive: true });
+    return { ...w, marker, label: `${branch}: ${w.worktree.path}` };
+  };
+  const folder = await orphan('orphan');
+  const denied = async () => false;
+  assert.ok((await listRunWorktrees(repo)).some(line => line.startsWith(`${folder.label} · folder left (not a registered worktree); branch kept`)));
+  assert.equal(await cleanupRunWorktree('orphan', repo, denied), `${folder.label} · folder left (not a registered worktree); branch kept (not merged)`);
+  assert.ok(recorded().entries.some(e => e.runId === folder.runId));
+  assert.equal(await cleanupRunWorktree('orphan', repo, denied, async () => true), `${folder.label} · folder left (not a registered worktree); branch deleted`);
+  assert.equal(readFileSync(folder.marker, 'utf8'), 'keep');
+  assert.equal(git(repo, 'branch', '--list', 'orphan'), '');
+  assert.ok(!recorded().entries.some(e => e.runId === folder.runId));
+
+  const gone = await orphan('branch-already-gone');
+  git(repo, 'branch', '-D', 'branch-already-gone');
+  assert.ok((await listRunWorktrees(repo)).some(line => line.startsWith(`${gone.label} · folder left (not a registered worktree); branch gone`)));
+  assert.equal(readFileSync(gone.marker, 'utf8'), 'keep');
+  assert.ok(!recorded().entries.some(e => e.runId === gone.runId));
 });
 
 test('cleanup skips changes, live runs, and refused ignored items; its marker clears on every exit', async t => {

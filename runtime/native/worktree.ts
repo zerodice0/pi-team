@@ -86,26 +86,49 @@ async function registered(repo: string, run = git) {
   }
   return rows;
 }
-export type WorktreeAttempt = Pick<Worktree, 'path' | 'branch' | 'repo' | 'baseCommit'> & { added: boolean; timedOut: boolean };
+export type WorktreeAttempt = Pick<Worktree, 'path' | 'branch' | 'repo' | 'baseCommit'> & { createdBranch: boolean; timedOut: boolean };
 export async function discardRunWorktree(w: WorktreeAttempt, run = git) {
   const row = (await registered(w.repo, run)).find(r => r.path === w.path);
   if (row) {
     if (row.branch !== w.branch || !worktreeContains(w.path, w.path)) return;
     await run(w.repo, ['worktree', 'remove', '--force', w.path]);
-    if (w.added && await branchTip(w.repo, w.branch, run) === w.baseCommit) await run(w.repo, ['branch', '-D', '--', w.branch]);
   } else if (!w.timedOut) {
     try { rmdirSync(w.path); }
     catch (e) { if (!['ENOENT', 'ENOTDIR', 'ENOTEMPTY', 'EEXIST'].includes(errorCode(e) ?? '')) throw e; }
   }
+  if (w.createdBranch && !w.timedOut && await branchTip(w.repo, w.branch, run) === w.baseCommit) {
+    await run(w.repo, ['branch', '-D', '--', w.branch]);
+  }
 }
-async function add(w: WorktreeAttempt, args: string[], run: Git, isNew: boolean) {
+export class WorktreeBranchExists extends Error {
+  constructor(branch: string) {
+    super(`Branch ${shown(branch)} already exists; choose a new branch name or delete the existing branch if you no longer need it.`);
+  }
+}
+async function add(w: WorktreeAttempt, run: Git, createBranch = false) {
   try {
-    await run(w.repo, ['worktree', 'add', ...args]);
-    w.added = isNew;
+    if (createBranch) {
+      // Create the ref without force before checkout, so Git's checkout rollback cannot erase our proof of creation.
+      await run(w.repo, ['branch', '--no-track', '--', w.branch, w.baseCommit]);
+      w.createdBranch = true;
+    }
+    await run(w.repo, ['worktree', 'add', '--', w.path, w.branch]);
   } catch (e) {
     w.timedOut = e instanceof GitTimeout;
     try { await discardRunWorktree(w, run); } catch { /* retain the original Git failure */ }
-    if (w.timedOut && isNew) throw new GitTimeout(`git worktree add timed out after 60 s. Branch ${shown(w.branch)} may remain in ${shown(w.repo)}; check \`git branch --list ${shown(w.branch)}\` and \`git worktree list\`, then delete it or pick another name.`);
+    if (createBranch) {
+      const check = `check \`git branch --list ${shown(w.branch)}\` and \`git worktree list\`, then delete it if you no longer need it or pick another name.`;
+      if (w.timedOut) {
+        const command = w.createdBranch ? 'git worktree add' : 'git branch';
+        throw new GitTimeout(`${command} timed out after 60 s. Branch ${shown(w.branch)} may remain in ${shown(w.repo)}; ${check}`, { cause: e });
+      }
+      const tip = await branchTip(w.repo, w.branch, run).catch(() => null);
+      if (tip && !w.createdBranch) throw new WorktreeBranchExists(w.branch);
+      if (tip || tip === null) {
+        const state = tip ? 'remains' : 'may remain';
+        throw new Error(`${e instanceof Error ? e.message : e} Branch ${shown(w.branch)} ${state} in ${shown(w.repo)}; ${check}`, { cause: e });
+      }
+    }
     throw e;
   }
 }
@@ -117,10 +140,10 @@ export async function createRunWorktree(leadCwd: string, branch: string, locatio
   try { checked = value(await run(leadCwd, ['check-ref-format', '--branch', branch])); }
   catch (e) { if ((e as { code?: unknown }).code === 128) throw invalid(); throw e; }
   if (checked !== branch) throw invalid(); // Git otherwise expands @{-1} to a different branch.
-  if (await branchTip(repo, branch, run)) throw new Error(`Branch ${shown(branch)} already exists; choose a new branch name. member_resume continues a run of this team on its own branch.`);
+  if (await branchTip(repo, branch, run)) throw new WorktreeBranchExists(branch);
   const baseCommit = value(await run(leadCwd, ['rev-parse', '--verify', 'HEAD^{commit}']));
-  const w = { repo, branch, baseCommit, path: reserve(repo, branch), added: false, timedOut: false };
-  await add(w, ['-b', branch, w.path, baseCommit], run, true);
+  const w = { repo, branch, baseCommit, path: reserve(repo, branch), createdBranch: false, timedOut: false };
+  await add(w, run, true);
   return w;
 }
 export function memberCwd(w: Pick<Worktree, 'path'>, sub: string) {
@@ -162,7 +185,7 @@ export async function recreateRunWorktree(w: Worktree, runId: string) {
   const other = (await registered(w.repo)).find(row => row.branch === w.branch);
   if (other) throw new Error(`Branch ${shown(w.branch)} is checked out at ${shown(other.path)}; remove that worktree first, or start a new run with a new branch name.`);
   const path = reserve(w.repo, w.branch, w.path);
-  await add({ ...w, path, added: false, timedOut: false }, [path, w.branch], git, false);
+  await add({ ...w, path, createdBranch: false, timedOut: false }, git);
   moveRecord(w, path);
   return { ...w, path };
 }
@@ -208,6 +231,7 @@ async function changes(path: string) {
 }
 const describe = (row: Entry) => `${shown(row.branch)}: ${shown(row.path)}`;
 const absent = (row: Entry) => !present(row.path);
+const unregisteredFolder = 'folder left (not a registered worktree)';
 async function matching(row: Entry, active?: { branch?: string }) {
   if (active?.branch !== row.branch) return false;
   if (absent(row)) return true;
@@ -226,8 +250,10 @@ export async function listRunWorktrees(cwd: string) {
       if (active && !await matching(row, active)) {
         lines.push(`${describe(row)} · skipped: worktree no longer matches record · ${shown(owner)}`);
       } else if (absent(row) || !active) {
-        if (await branchTip(repo, row.branch)) lines.push(`${describe(row)} · missing (worktree gone, branch kept) · ${shown(owner)}`);
-        else locked(recordLock, () => {
+        const tip = await branchTip(repo, row.branch);
+        if (!active && !absent(row)) lines.push(`${describe(row)} · ${unregisteredFolder}; branch ${tip ? 'kept' : 'gone'} · ${shown(owner)}`);
+        else if (tip) lines.push(`${describe(row)} · missing (worktree gone, branch kept) · ${shown(owner)}`);
+        if (!tip) locked(recordLock, () => {
           const rows = entries();
           writeEntries(rows.filter(e => e.runId !== row.runId || e.path !== row.path || e.removing !== row.removing || removing(e)));
         });
@@ -239,6 +265,22 @@ export async function listRunWorktrees(cwd: string) {
     }
     return lines;
   });
+}
+const COMMIT_PREVIEW_LIMIT = 20;
+async function previewCommits(repo: string, range: string) {
+  const log = (format: string) => git(repo, ['log', '--no-show-signature', '--no-notes', '--no-decorate', '--no-patch', `--max-count=${COMMIT_PREVIEW_LIMIT}`, `--format=${format}`, range]);
+  const [preview, count] = await Promise.all([
+    log('%h %<(120,trunc)%s').catch(e => {
+      // Subject truncation uses display width, which does not bound byte size for combining characters.
+      if (errorCode(e) !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw e;
+      return log('%h');
+    }),
+    git(repo, ['rev-list', '--count', range]),
+  ]);
+  const lines = value(preview).split('\n').filter(Boolean).map(line => shown(line.trimEnd()));
+  const remaining = Number(value(count)) - lines.length;
+  if (remaining > 0) lines.push(`+${remaining} more`);
+  return lines.join('\n');
 }
 type ConfirmIgnored = (branch: string, ignored: string) => Promise<boolean>;
 type ConfirmUnmerged = (branch: string, commits: string) => Promise<boolean>;
@@ -265,6 +307,8 @@ export async function cleanupRunWorktree(branch: string, cwd: string, confirmIgn
       if (withHostLock(() => liveRunUsing(w.path))) return result('skipped: in use');
       if (worktreeContains(w.path, cwd)) return result('skipped: this worktree is the current checkout');
       const checkout = await active();
+      const folderLeft = !checkout && !absent(w);
+      const afterRemoval = (normal: string, branchState: string) => result(folderLeft ? `${unregisteredFolder}; ${branchState}` : normal);
       if (checkout) {
         if (!await matching(w, checkout)) return result('skipped: worktree no longer matches record');
         if (!absent(w)) {
@@ -284,22 +328,22 @@ export async function cleanupRunWorktree(branch: string, cwd: string, confirmIgn
         await git(repo, ['worktree', 'remove', w.path]);
       }
       const tip = await branchTip(repo, w.branch);
-      if (!tip) { forget = true; return result(checkout ? 'removed' : 'already gone'); }
+      if (!tip) { forget = true; return afterRemoval(checkout ? 'removed' : 'already gone', 'branch already gone'); }
       const head = value(await git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']));
       let merged: boolean;
       try { await git(repo, ['merge-base', '--is-ancestor', tip, head]); merged = true; }
       catch (e) { if ((e as { code?: unknown }).code !== 1) throw e; merged = false; }
       if (!merged) {
-        const commits = confirmUnmerged && value(await git(repo, ['log', '--format=%h %s', `${head}..${tip}`]));
-        if (!commits || !await confirmUnmerged!(shown(w.branch), commits.split('\n').map(shown).join('\n'))) return result('worktree gone, branch kept (not merged)');
+        const commits = confirmUnmerged && await previewCommits(repo, `${head}..${tip}`);
+        if (!commits || !await confirmUnmerged!(shown(w.branch), commits)) return afterRemoval('worktree gone, branch kept (not merged)', 'branch kept (not merged)');
       }
-      if (!ownsRemoval(w, began)) return result('worktree gone, branch kept (cleanup expired; try again)');
+      if (!ownsRemoval(w, began)) return afterRemoval('worktree gone, branch kept (cleanup expired; try again)', 'branch kept (cleanup expired; try again)');
       if (value(await git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}'])) !== head || await branchTip(repo, w.branch) !== tip) {
-        return result('worktree gone, branch kept (branch or HEAD changed; try again)');
+        return afterRemoval('worktree gone, branch kept (branch or HEAD changed; try again)', 'branch kept (branch or HEAD changed; try again)');
       }
       await git(merged ? cwd : repo, ['branch', merged ? '-d' : '-D', '--', w.branch]);
       forget = true;
-      return result('removed (branch deleted)');
+      return afterRemoval('removed (branch deleted)', 'branch deleted');
     } finally {
       locked(recordLock, () => {
         const rows = entries(), current = rows.find(e => e.runId === w.runId && e.removing === began);

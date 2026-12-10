@@ -299,7 +299,7 @@ export async function worktreesCommand(args: string, ctx: ExtensionContext) {
     async (branch, commits) => {
       if (!ctx.hasUI) return false;
       const removeBranch = 'Delete branch permanently';
-      return await ctx.ui.select(`Permanently delete unmerged branch ${branch}?\nCommits this branch has that the current HEAD does not:\n${commits}`,
+      return await ctx.ui.select(`Permanently delete unmerged branch ${branch}?\nMost recent commits on this branch but not in the current HEAD (up to 20):\n${commits}`,
         ['Keep branch', removeBranch]) === removeBranch;
     });
 }

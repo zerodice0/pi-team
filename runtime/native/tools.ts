@@ -14,7 +14,7 @@ import { endRun, killTiming } from './terminate.ts';
 import { insideFolder, quotaPercent } from '../runs-view.ts';
 import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
 import { currentStatus, findRun, isLiveState, listRuns, runFile, sessionsDir, type RunRecord, type RunSpec } from './store.ts';
-import { createRunWorktree, discardRunWorktree, inRepository, locateWorktree, memberCwd, missingLeadItems, rebaseDefinition, recordRunWorktree, recordedWorktree, recreateRunWorktree, verifyRunWorktree, worktreeBeingRemoved, worktreeLabel, worktreeRemovalError } from './worktree.ts';
+import { createRunWorktree, discardRunWorktree, inRepository, locateWorktree, memberCwd, missingLeadItems, rebaseDefinition, recordRunWorktree, recordedWorktree, recreateRunWorktree, verifyRunWorktree, WorktreeBranchExists, worktreeBeingRemoved, worktreeLabel, worktreeRemovalError } from './worktree.ts';
 
 export interface MemberToolDeps {
   worktrees?: boolean;
@@ -139,7 +139,16 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       const location = await locateWorktree(request.cwd);
       const { spec, missing } = await inRepository(location.mainCheckout, async () => {
         signal?.throwIfAborted();
-        const attempt = await createRunWorktree(request.cwd, branchName, location);
+        const attempt = await createRunWorktree(request.cwd, branchName, location).catch(e => {
+          if (!(e instanceof WorktreeBranchExists)) throw e;
+          const previous = listRuns(request.team).reverse().find(r => {
+            const w = r.spec.worktree, session = r.status.sessionFile ?? r.spec.sessionFile;
+            return w?.repo === location.mainCheckout && w.branch === branchName && !isLiveState(r.status.state)
+              && session && insideFolder(session, sessionsDir(r.team));
+          });
+          if (previous) throw new Error(`${worktreeLabel(previous.spec.worktree!)} Use member_resume with run ${previous.runId} to continue it, or choose a new branch name.`, { cause: e });
+          throw e;
+        });
         const { repo, path, branch, baseCommit } = attempt;
         let spec: RunSpec;
         let missing: string | undefined;
