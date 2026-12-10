@@ -170,7 +170,7 @@ function fakeContext(steps: Step[], hasUI = true) {
   return { ctx, seen, notices, left: () => queue.length };
 }
 const presetNames = () => ['alpha', 'beta'];
-function setup(initial: object | string | undefined, steps: Step[], extra: { decisionSetup?: (ctx: ExtensionContext) => Promise<void> } = {}) {
+function setup(initial: object | string | undefined, steps: Step[], extra: Partial<Pick<import('./main-setup.ts').SetupOptions, 'decisionSetup' | 'agyReason' | 'agyNeeded'>> = {}) {
   const path = join(folder(), 'main.json');
   if (initial !== undefined) writeFileSync(path, typeof initial === 'string' ? initial : JSON.stringify(initial, null, 2) + '\n');
   const fake = fakeContext(steps);
@@ -213,6 +213,23 @@ test('default preset: pick one, return to the list, clear it, or go back', async
   assert.match(s.fake.notices[0].text, /alpha.*\/team start와 team_start에는 바로 적용.*메인 모드는 새로 시작하는 세션부터/);
   assert.match(s.fake.notices[1].text, /지웠습니다.*바로 적용.*메인 모드는 새로 시작하는 세션부터/);
   assert.equal(s.fake.left(), 0);
+});
+
+test('saving a default that needs ACP warns about the bridge without blocking the save', async () => {
+  let probes = 0;
+  const s = setup({ keep: 1 }, [
+    ['select', '기본 preset'], ['select', 'alpha'],
+    ['select', '기본 preset'], ['select', 'beta'],
+    ['select', '닫기'],
+  ], {
+    agyNeeded: preset => preset === 'beta' ? ['task'] : [],
+    agyReason: () => { probes++; return 'pi-acp-bridge did not answer hello'; },
+  });
+  await s.run();
+  assert.deepEqual(s.config(), { preset: 'beta', keep: 1 });
+  assert.equal(probes, 1);
+  assert.deepEqual(s.fake.notices.map(n => n.kind), ['info', 'info', 'warning']);
+  assert.match(s.fake.notices[2].text, /Default saved.*Preset beta.*task.*did not answer hello/);
 });
 
 test('cache retention sets main and member values separately and can unset them', async () => {

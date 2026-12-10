@@ -126,9 +126,9 @@ export PI_CACHE_RETENTION=long
 
 `base`는 `agy` 역할을 정의하지 않습니다. 기본 preset 중 별도의 `agy` 역할을 제공하는 것은 `mix-agy`뿐입니다. 브리지를 사용할 수 없으면 `mix-agy`에서 `agy`만 프롬프트에서 빠지고, 나머지 역할은 그대로 쓸 수 있습니다. `agy`를 직접 시작·재개하거나 `/team preset show mix-agy`로 확인하면 이유를 볼 수 있습니다.
 
-호스트나 저장소 preset 파일에서 기존 `base.roles.agy`의 일부 속성만 덮어썼다면, 그 설정은 이제 새 역할을 추가하는 것으로 처리됩니다. `description`이 없으면 해당 역할만 제외되고 `/team preset show`에 이유가 표시됩니다. 선택 역할을 계속 쓰려면 `mix-agy`를 고르고, 호스트에서 역할 설정을 바꾸려면 `presets.mix-agy.roles.agy`를 수정하세요. 저장소 preset은 여전히 `runtime`, `agyModel`, `effort`를 지정할 수 없습니다.
+호스트나 저장소 preset 파일에서 `presets.base.roles.agy`를 덮어쓰면, `base`를 상속하는 모든 preset에 `agy` 역할을 다시 추가합니다. `description`이 없으면 그 역할만 제외되고 `/team preset show`에 이유가 표시됩니다. `description`만 있고 실행 방식과 모델 후보가 없으면, `mix-agy`를 제외한 기본 preset 8개가 `Invalid role`로 판정되어 목록에서 빠집니다. `base`의 설정을 제거하고 `mix-agy`를 선택하세요. 역할 설정을 바꾸려면 `presets.mix-agy.roles.agy`를 수정하세요. 저장소 preset에서는 `runtime`, `agyModel`, `effort`를 지정할 수 없습니다.
 
-두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. ACP 역할에는 예비 모델 후보가 없습니다. 브리지를 사용할 수 없으면 Gemini preset으로 새 팀을 시작하거나 메인 모드를 전환할 수 없습니다. `/team main <preset> --default`로 호스트 기본값을 저장할 때는 경고만 표시하고 현재 메인 모드는 바꾸지 않습니다. 새 세션에서 호스트 기본 preset을 적용할 때는 브리지를 확인하지 않습니다. 첫 프롬프트에서 Gemini 역할을 숨기고 그 이유를 사용자에게 알립니다. Carbon 모델 ID `gemini-4-carbon`은 Pro 계정이 없어 실제 CLI에서 확인하지 못했습니다.
+두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. ACP 역할에는 예비 모델 후보가 없습니다. 브리지를 사용할 수 없으면 Gemini preset으로 새 팀을 시작하거나 메인 모드를 전환할 수 없습니다. `/team main <preset> --default`, `/team setup` 또는 preset 편집기로 호스트 기본값을 저장할 때는 브리지 사유를 경고로 표시하고 현재 메인 모드는 바꾸지 않습니다. 새 세션에서 호스트 기본 preset을 적용할 때는 브리지를 확인하지 않습니다. 첫 프롬프트에서 Gemini 역할을 숨기고 그 이유를 사용자에게 알립니다. Carbon 모델 ID `gemini-4-carbon`은 Pro 계정이 없어 실제 CLI에서 확인하지 못했습니다.
 
 호스트 파일에서 이 두 preset을 고칠 때는 주의할 점이 있습니다. 같은 이름의 preset은 역할 단위로 기본값과 얕게 합쳐지므로, agy 역할에 `models`만 적으면 기본값의 `runtime: "acp:agy"`가 남아 검증에 실패하고 preset이 목록에서 빠집니다. 그 역할을 pi 모델로 돌리려면 preset에 `replace: true`를 적고 preset 전체를 다시 씁니다. 또 호스트 파일에서 `mix`의 `task`나 개발 역할 네 개에 `mcp`를 더하면, 그 역할을 agy로 바꾸는 Gemini preset이 `mcp`까지 상속받아 검증에 실패합니다(agy 역할은 `mcp`를 가질 수 없습니다).
 

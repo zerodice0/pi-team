@@ -675,7 +675,8 @@ test('restored Gemini hides unavailable ACP roles and switching to mix removes i
   assert.doesNotMatch(routes, /^agy\s|Unsupported pi version/m);
   await command('main mix-agy');
   await command('routes --text');
-  assert.match(s.notices.at(-1)![0], /^agy\s+acp:agy$/m);
+  assert.match(s.notices.at(-1)![0], /^agy\s+acp:agy \(unavailable\)$/m);
+  assert.match(s.notices.at(-1)![0], /^Antigravity CLI: .*Unsupported pi version 1.9.0/m);
   assert.equal((await sections())['pi-team-agy'], undefined);
   assert.match(await s.run('agy') ?? '', /Unsupported pi version 1.9.0/);
   await command('preset show mix-agy --text');

@@ -122,15 +122,16 @@ export function routeRows(t: RouteTarget, registry: ExtensionContext['modelRegis
   });
 }
 
-export async function routeCommand(pi: ExtensionAPI, ctx: ExtensionContext, verb: 'effort' | 'model' | 'routes' | 'preset', args: string, target: (team?: string) => RouteTarget, leadLevel?: () => ThinkingLevel | undefined) {
+export async function routeCommand(pi: ExtensionAPI, ctx: ExtensionContext, verb: 'effort' | 'model' | 'routes' | 'preset', args: string, target: (team?: string) => RouteTarget, leadLevel?: () => ThinkingLevel | undefined, agyReason?: () => string | undefined) {
   const words = args.split(/\s+/).filter(Boolean);
   const at = words.indexOf('--team');
   const teamArg = at >= 0 ? words[at + 1] : undefined;
   if (at >= 0) { if (!teamArg) throw new Error('--team needs a team ID.'); words.splice(at, 2); }
   const t = target(teamArg);
-  const table = () => [`Routes for ${t.label}:`, routeTable(t.roles, ctx.modelRegistry, readOverrides(t.scope),
-    t.current ? { role: 'orchestrator', ...t.current } : undefined)].join('\n');
-  if (verb === 'routes') return table();
+  const table = (reason?: string) => [`Routes for ${t.label}:`, routeTable(t.roles, ctx.modelRegistry, readOverrides(t.scope),
+    t.current ? { role: 'orchestrator', ...t.current } : undefined, reason),
+    ...(reason ? [`Antigravity CLI: ${reason}`] : [])].join('\n');
+  if (verb === 'routes') return table(Object.values(t.roles).some(role => role.runtime === 'acp:agy') ? agyReason?.() : undefined);
   if (verb === 'preset') {
     const [action, name] = words;
     if (!(action === 'use' && name && words.length === 2) && !(action === 'reset' && words.length === 1)) throw new Error('Usage: /team preset use <preset> | reset [--team <id>]');

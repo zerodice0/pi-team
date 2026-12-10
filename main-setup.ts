@@ -3,6 +3,7 @@ import { checkpointLimits } from './checkpoint.ts';
 import { decisionConfig, external } from './decision-store.ts';
 import { mainConfigPath, readJson, updateMainConfig, type MainConfigObject } from './registry.ts';
 import { validateRetroHosts } from './retro-hosts.ts';
+import { agyDefaultWarning } from './presets.ts';
 import { MEMBER_CACHE_ENV } from './runtime/index.ts';
 
 export const setupCommand = '/team setup';
@@ -12,6 +13,8 @@ export interface SetupOptions {
   /** The settings file; tests point it at a temporary directory. */
   path?: string;
   presetNames(): string[];
+  agyNeeded?(preset: string): string[];
+  agyReason?(): string | undefined;
   /** Runs the decision page access setup. Left out when this session cannot run it. */
   decisionSetup?(ctx: ExtensionContext): Promise<void>;
 }
@@ -128,8 +131,12 @@ export async function runSetup(ctx: ExtensionContext, options: SetupOptions) {
       return;
     }
     if (!names.includes(choice)) return;
-    save(c => { c.preset = choice; }, c => { if (c.preset !== undefined && (typeof c.preset !== 'string' || !names.includes(c.preset))) throw new Error('알 수 없는 preset입니다.'); },
+    const saved = save(c => { c.preset = choice; }, c => { if (c.preset !== undefined && (typeof c.preset !== 'string' || !names.includes(c.preset))) throw new Error('알 수 없는 preset입니다.'); },
       `기본 preset을 ${choice}(으)로 저장했습니다. preset 없이 시작하는 /team start와 team_start에는 바로 적용되고, 메인 모드는 새로 시작하는 세션부터 적용됩니다.`);
+    if (!saved) return;
+    const needed = options.agyNeeded?.(choice) ?? [];
+    const reason = needed.length ? options.agyReason?.() : undefined;
+    if (reason) notify(agyDefaultWarning(choice, needed, reason), 'warning');
   }
 
   async function editCache() {

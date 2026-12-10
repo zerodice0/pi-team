@@ -62,10 +62,11 @@ export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, target
           const t = list.length ? target() : undefined;
           const body: Line[] = [];
           if (t) body.push({ left: [['  '], ['Scope: ', 'dim'], ...(list.length > 1 ? [[`${Math.min(ti + 1, list.length)}/${list.length} `, 'dim'] as Segment] : []), [t.label, 'name']] });
+          const why = t && rows.some(r => r.acp) ? agy?.reason() : undefined;
           if (!t) body.push({ left: [['  '], ['Nothing to route: turn on /team main <preset> or start a team.', 'label']] });
           else {
             const wRole = Math.max(4, ...rows.map(r => r.role.length));
-            const nowText = (r: RouteRow) => { if (r.acp) return r.acp; const s = r.steps.find(x => x.chosen); return s ? `${short(s.key)}·${r.level}` : 'no signed-in model'; };
+            const nowText = (r: RouteRow) => { if (r.acp) return why ? 'acp:agy (unavailable)' : r.acp; const s = r.steps.find(x => x.chosen); return s ? `${short(s.key)}·${r.level}` : 'no signed-in model'; };
             const wNow = Math.min(26, Math.max(3, ...rows.map(r => visibleWidth(nowText(r)))));
             const runText = (r: RouteRow) => r.running.length ? r.running.map(m => r.acp ? m : `${short(m.replace(/:[a-z]+$/, ''))}·${levelOf(m)}`).join(', ') : '';
             const wRun = Math.min(28, Math.max(7, ...rows.map(r => visibleWidth(runText(r)))));
@@ -87,13 +88,14 @@ export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, target
             if (rows.length > room) body.push({ left: [['  '], [`${offset + 1}–${Math.min(rows.length, offset + room)} of ${rows.length} roles`, 'dim']] });
           }
           const keys = (k: string, what: string) => `${fg('name', k)} ${fg('label', what)}`;
+          const selectedReason = rows[selected]?.acp ? why : undefined;
           const footer = ` ${[keys('↑↓', 'role'), keys('←→', 'effort'), keys('m', 'model'), keys('r/R', 'reset/all'), keys('s', 'scope'), keys('tab', 'tab'), keys('esc', 'close')].join(fg('dim', '  '))} `;
           const lines = [
             top,
             row(blank, width),
             ...body.map(l => row(l, width, 0.3)),
             ...Array.from({ length: Math.max(0, height - 4 - body.length - 2) }, () => row(blank, width)),
-            row(note ? { left: [['  '], [note, noteTone]] } : blank, width, 0),
+            row(selectedReason || note ? { left: [['  '], [selectedReason ?? note, selectedReason ? 'warn' : noteTone]] } : blank, width, 0),
             row(blank, width),
             edge(width, ['╰', '╯'], footer),
           ];
