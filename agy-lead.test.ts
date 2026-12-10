@@ -207,7 +207,7 @@ test('off never sends hello; live gates can change without changing the session 
   updateMainConfig(c => { c.agy = 'false'; }); // Only the literal boolean turns the role off.
   assert.deepEqual(agy.host(), { command: host.hostCommand });
   assert.equal(agy.prompt({ task: role, agy: role }), undefined);
-  assert.match(agy.notice({ task: role, agy: role }) ?? '', /Roles task.*turned off/);
+  assert.match(agy.notice({ task: role, agy: role }) ?? '', /Roles task.*turned on.*\/reload/);
   assert.equal(s.hellos(), 1);
   await s.emit('session_start', { reason: 'new' });
   assert.equal(s.hellos(), 1);

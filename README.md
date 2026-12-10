@@ -65,7 +65,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 기본 preset은 `mix`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
 
-`mix-gemini`는 `mix`의 `task`만 Gemini 4 Neon으로 바꿉니다. `gemini`는 여기에 Sol을 팀장 첫 후보로 두고, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. 두 preset에는 Antigravity CLI와 Google AI Pro가 필요합니다. 이 호스트에서 agy를 껐거나 브리지를 사용할 수 없으면 두 preset으로 시작할 수 없습니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
+`mix-gemini`는 `mix`의 `task`만 Gemini 4 Neon으로 바꿉니다. `gemini`는 여기에 Sol을 팀장 첫 후보로 두고, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. 두 preset의 Gemini 구성원은 Antigravity CLI와 Google AI Pro가 필요합니다. agy를 껐거나 브리지를 사용할 수 없으면 두 preset으로 새 팀을 시작하거나 메인 모드를 전환할 수 없습니다. 다만 두 preset 중 하나를 호스트 기본값으로 지정했고 agy가 켜져 있다면, 브리지를 사용할 수 없어도 새 세션은 그 preset으로 메인 모드를 시작합니다. 첫 프롬프트를 보낼 때 Gemini 역할을 사용할 수 없다고 안내합니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
 
 | 분야 | 역할 |
 |---|---|

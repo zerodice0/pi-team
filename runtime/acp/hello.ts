@@ -22,6 +22,13 @@ function hello(events: ExtensionAPI['events']): Availability {
 }
 
 type Roles = Record<string, { runtime?: 'acp:agy'; description?: string }>;
+type PromptSection = { text?: string; reason?: string; needed?: string[] };
+
+function unavailableNotice(needed: string[] | undefined, reason: string | undefined) {
+  return reason && needed?.length
+    ? `Roles ${needed.join(', ')} of this preset run through Antigravity CLI: ${reason}. Do not delegate to them.`
+    : undefined;
+}
 
 export const agyTag = (reason: string) => reason === AGY_OFF ? 'off' : 'unavailable';
 
@@ -40,7 +47,7 @@ export function agySupport(pi: ExtensionAPI): AgySupport {
 function createSupport(pi: ExtensionAPI) {
   let availability: Availability | undefined;
   let verdict: { reason?: string } | undefined;
-  const sections = new Map<string, { text?: string; notice?: string }>();
+  const sections = new Map<string, PromptSection>();
   pi.on('session_start', () => { availability = verdict = undefined; sections.clear(); });
 
   function reason(ask: boolean | 'setting' = true): string | undefined {
@@ -49,7 +56,7 @@ function createSupport(pi: ExtensionAPI) {
     if (ask) availability ??= hello(pi.events);
     return availability && 'reason' in availability ? `agy is unavailable: ${availability.reason}` : undefined;
   }
-  function section(roles: Roles) {
+  function section(roles: Roles): PromptSection {
     const acp = Object.entries(roles).filter(([, role]) => role.runtime === 'acp:agy');
     if (!acp.length) return {};
     const key = JSON.stringify(acp.map(([name]) => name).sort());
@@ -57,12 +64,9 @@ function createSupport(pi: ExtensionAPI) {
     if (cached) return cached;
     const { reason: why } = verdict ??= { reason: reason() };
     const needed = acp.map(([name]) => name).filter(name => name !== 'agy');
-    const notice = why && needed.length
-      ? `Roles ${needed.join(', ')} of this preset run through Antigravity CLI: ${why}. Do not delegate to them.`
-      : undefined;
-    const text = why ? (why === AGY_OFF ? undefined : notice)
+    const text = why ? (why === AGY_OFF ? undefined : unavailableNotice(needed, why))
       : `Additional member_run roles (Antigravity CLI):\n${acp.map(([name, role]) => `- ${name}${role.description ? `: ${role.description}` : ''}`).join('\n')}`;
-    const result = { text, notice };
+    const result = { text, reason: why, needed };
     sections.set(key, result);
     return result;
   }
@@ -74,6 +78,12 @@ function createSupport(pi: ExtensionAPI) {
       return (availability as { host: AgyHost }).host;
     },
     prompt: (roles: Roles = {}) => section(roles).text,
-    notice: (roles: Roles = {}) => section(roles).notice,
+    promptHidesRoles: (roles: Roles) => !!section(roles).reason,
+    notice(roles: Roles = {}) {
+      const { reason: why, needed } = section(roles);
+      if (!needed?.length) return;
+      return unavailableNotice(needed, why === AGY_OFF && agyEnabled()
+        ? 'agy has been turned on; run /reload to update the role guidance for this session' : why);
+    },
   };
 }

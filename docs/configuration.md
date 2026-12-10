@@ -125,7 +125,7 @@ export PI_CACHE_RETENTION=long
 | `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), luna 정찰 | Codex 계정만 쓸 때 |
 | `codex-advanced` | astra:xhigh → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
 
-두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. agy 역할에는 예비 모델 후보가 없습니다. agy를 껐거나 브리지를 사용할 수 없으면 Gemini preset으로 새 팀을 시작하거나 메인 모드 preset을 Gemini로 바꿀 수 없습니다. 기본 preset으로 저장할 때는 경고만 표시합니다. Carbon 모델 ID `gemini-4-carbon`은 Pro 계정이 없어 실제 CLI에서 확인하지 못했습니다.
+두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. agy 역할에는 예비 모델 후보가 없습니다. agy를 껐거나 브리지를 사용할 수 없으면 Gemini preset으로 새 팀을 시작하거나 메인 모드 preset을 Gemini로 바꿀 수 없습니다. 기본 preset으로 저장할 때는 경고만 표시합니다. 새 세션에서 호스트 기본 preset을 적용할 때는 agy 설정만 확인합니다. 따라서 agy가 켜져 있다면 브리지가 요청을 거부하더라도 해당 preset으로 메인 모드를 시작하고, 첫 프롬프트를 보낼 때 Gemini 역할을 사용할 수 없다고 안내합니다. Carbon 모델 ID `gemini-4-carbon`은 Pro 계정이 없어 실제 CLI에서 확인하지 못했습니다.
 
 호스트 파일에서 이 두 preset을 고칠 때는 주의할 점이 있습니다. 같은 이름의 preset은 역할 단위로 기본값과 얕게 합쳐지므로, agy 역할에 `models`만 적으면 기본값의 `runtime: "acp:agy"`가 남아 검증에 실패하고 preset이 목록에서 빠집니다. 그 역할을 pi 모델로 돌리려면 preset에 `replace: true`를 적고 preset 전체를 다시 씁니다. 또 호스트 파일에서 `mix`의 `task`나 개발 역할 네 개에 `mcp`를 더하면, 그 역할을 agy로 바꾸는 Gemini preset이 `mcp`까지 상속받아 검증에 실패합니다(agy 역할은 `mcp`를 가질 수 없습니다).
 

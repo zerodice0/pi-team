@@ -193,7 +193,7 @@ const routes: [role: string, line: string][] = [
 // prefix: the agent name before the role; main mode's agents are pi-team.<role>.
 export function routingGuide(presets: Presets, preset: string, prefix = '') {
   const roles = presets[preset] ?? {};
-  const lines = routes.filter(([role]) => Object.hasOwn(roles, role) && roles[role].runtime !== 'acp:agy').map(([, line]) => `- ${prefix}${line}`);
+  const lines = routes.filter(([role]) => Object.hasOwn(roles, role)).map(([, line]) => `- ${prefix}${line}`);
   return lines.length ? `When to use the common roles:\n${lines.join('\n')}` : '';
 }
 // Where and how a team is closed; a lead pane cannot do it, so leads must not tell the user to type it there.
