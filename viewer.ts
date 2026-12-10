@@ -29,14 +29,20 @@ export interface ViewerOptions {
 }
 export function memberViewer(pi: ExtensionAPI, options: ViewerOptions) {
   let open = false;
+  let screen: typeof import('./viewer-screen.ts') | undefined;
+  const isOpen = () => open || screen?.viewerOpened();
   let context: ExtensionContext | undefined;
   const taps = new LeftTwice();
   const show = async (ctx: ExtensionContext) => {
-    if (open || !ctx.hasUI) return;
-    const team = options.team();
-    if (!team) { ctx.ui.notify('pi-team: this session has no team members to show.', 'info'); return; }
+    if (isOpen() || !ctx.hasUI) return;
     open = true;
-    try { await (await import('./viewer-screen.ts')).showViewer(ctx, team, () => context ?? ctx); }
+    try {
+      screen ??= await import('./viewer-screen.ts');
+      if (screen.viewerOpened()) return;
+      const team = options.team();
+      if (!team) { ctx.ui.notify('pi-team: this session has no team members to show.', 'info'); return; }
+      await screen.showViewer(ctx, team, () => context ?? ctx);
+    }
     catch (e) { ctx.ui.notify(`pi-team: cannot open the member viewer: ${e instanceof Error ? e.message : String(e)}`, 'warning'); }
     finally { open = false; }
   };
@@ -57,7 +63,7 @@ export function memberViewer(pi: ExtensionAPI, options: ViewerOptions) {
     off = ctx.ui.onTerminalInput(data => {
       // A terminal with the kitty keyboard protocol also reports the release and the repeat of a key; only the press counts.
       if (isKeyRelease(data) || isKeyRepeat(data)) return undefined;
-      if (open || !matchesKey(data, 'left')) return undefined;
+      if (isOpen() || !matchesKey(data, 'left')) return undefined;
       if (ctx.ui.getEditorText() !== '' || !options.team() || !promptFocused()) { taps.reset(); return undefined; }
       if (!taps.tap(Date.now())) return undefined;
       void show(ctx);
