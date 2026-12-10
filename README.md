@@ -75,7 +75,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 | 구현 | `task`, `agy`(`mix-agy`에서만), `frontend-dev`, `mobile-dev`, `game-dev`, `cloud-dev` |
 | 조사·계획·검토(읽기 전용) | `scout`, `planner`, `reviewer`, `vision`, `art-reviewer`, `ux-reviewer`, `security-reviewer`(`scout`, `planner`, `reviewer`, `ux-reviewer`, `security-reviewer`는 bash 없이 쓰는 읽기 전용 `repo_*` 검토 도구를 받습니다) |
 | 디자인·모션 | `ui-designer`, `flutter-designer`, `motion-designer` |
-| 이미지·3D·영상 | `image`, `modeler`, `animator`, `video-editor` |
+| 이미지·3D·영상 | `image`, `agy`(`mix-agy`에서만, Antigravity 내장 이미지 도구), `modeler`, `animator`, `video-editor` |
 | 검증·문서·분석 | `qa-tester`, `tech-writer`, `reverse-engineer` |
 
 역할을 고르는 기준과 역할 전용 스킬은 [역할과 스킬](docs/roles-and-skills.md)에 있습니다. `agy`는 [Antigravity CLI를 쓰는 선택 역할](docs/roles-and-skills.md#agy-antigravity-cli)입니다. 비용 기준 장기 실행 알림(`checkpoint`)은 `agy`에 적용되지 않습니다.

@@ -87,9 +87,12 @@ test('only mix-agy adds the optional role, and ACP roles register no virtual mod
   assert.deepEqual(Object.keys(catalog.problems), []);
   const { mix, 'mix-agy': mixAgy } = catalog.presets;
   assert.deepEqual(mixAgy, { ...mix, agy: {
-    description: 'Implementation and edits with agy (Antigravity CLI); do not delegate read-only work',
+    description: 'Implementation and edits with agy (Antigravity CLI), and image generation or editing with Antigravity\'s built-in image tool; do not delegate read-only work',
+    prompt: mixAgy.agy.prompt,
     runtime: 'acp:agy', models: [], extensions: undefined,
   } });
+  assert.match(mixAgy.agy.prompt ?? '', /copy each image you keep into artifacts\//);
+  assert.match(mixAgy.agy.prompt ?? '', /image model only if the tool reports it/);
   const virtual: string[] = [];
   registerModels({ registerVirtualModel: ({ id }: { id: string }) => virtual.push(id) } as unknown as ExtensionAPI, catalog.presets);
   for (const [preset, roles] of Object.entries(catalog.presets)) {

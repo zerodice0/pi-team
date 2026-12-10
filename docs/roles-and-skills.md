@@ -64,7 +64,7 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 
 ## agy (Antigravity CLI)
 
-`agy`는 구현과 수정을 맡는 쓰기 가능 역할입니다. 읽기 전용 조사나 검토에는 쓰지 않습니다. 기본 preset 중에서는 `mix-agy`를 고를 때만 이 역할이 추가됩니다. `pi-acp-bridge`가 이 호스트의 `agy` 실행을 지원한다고 응답해야 `member_run`으로 시작할 수 있습니다. 브리지를 사용할 수 없으면 프롬프트에서 `agy`를 숨기고 일반 pi 역할은 그대로 둡니다. `agy`를 직접 시작·재개하거나 `/team preset show mix-agy`를 실행하면 이유를 볼 수 있습니다. 브리지를 설치하거나 설정을 바꾼 뒤에는 `/reload`로 다시 확인합니다.
+`agy`는 구현과 수정을 맡는 쓰기 가능 역할이며, Antigravity 내장 이미지 도구로 이미지를 생성하거나 편집하는 일도 맡습니다. 읽기 전용 조사나 검토에는 쓰지 않습니다. 내장 이미지 도구는 결과를 작업 폴더 밖(`~/.gemini/antigravity-cli/brain/`)에 저장하므로, `agy`는 채택한 이미지를 `artifacts/`로 복사합니다. 그리고 원본 경로, 파일에서 직접 읽은 형식·크기·알파 채널 유무를 보고합니다. 어떤 이미지 모델을 쓰는지는 Antigravity 요금제에 따라 다를 수 있습니다. 그래서 도구가 모델 이름을 알려 주지 않으면 미확인으로 보고합니다. 기본 preset 중에서는 `mix-agy`를 고를 때만 이 역할이 추가됩니다. `pi-acp-bridge`가 이 호스트의 `agy` 실행을 지원한다고 응답해야 `member_run`으로 시작할 수 있습니다. 브리지를 사용할 수 없으면 프롬프트에서 `agy`를 숨기고 일반 pi 역할은 그대로 둡니다. `agy`를 직접 시작·재개하거나 `/team preset show mix-agy`를 실행하면 이유를 볼 수 있습니다. 브리지를 설치하거나 설정을 바꾼 뒤에는 `/reload`로 다시 확인합니다.
 
 `agy`는 `team/<preset>.agy` 모델로 등록되지 않습니다. `/team routes`에서는 `acp:agy`로 구분하며, pi 모델 전환이나 fallback 대상에 넣지 않습니다. `mix-agy`는 이 역할의 모델과 effort를 지정하지 않습니다. 호스트 preset에서만 [agy 모델과 effort](configuration.md#역할-설정)를 지정할 수 있습니다. 상태에는 비용 대신 입출력 토큰 합계와, 브리지가 알려 준 경우 최근 잔여 할당량을 표시합니다.
 
