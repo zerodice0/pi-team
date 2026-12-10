@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { FocusView, submitText } from './viewer-focus.ts';
-import { FINISHED_SHOWN, hubLine, hubOrder, HubView } from './viewer-hub.ts';
+import { FINISHED_SHOWN, hubLine, hubOrder, HubView, viewerSessionFile } from './viewer-hub.ts';
 import { piKit, plainKit, Transcript, type Kit, type PiParts, type Piece } from './viewer-render.ts';
-import { isKeyRelease, isKeyRepeat } from '@earendil-works/pi-tui';
+import { isKeyRelease, isKeyRepeat, visibleWidth } from '@earendil-works/pi-tui';
+import { showViewer, viewerOpened } from './viewer-screen.ts';
 import { LeftTwice, memberViewer, TAP_MAX_MS, TAP_MIN_MS } from './viewer.ts';
+import { gitFixture } from './tests/git-fixture.ts';
 import { teamDir, writeJson } from './registry.ts';
 import { openRuns, teamRun, teamRunsReader, type MemberActions, type RunView } from './runtime/index.ts';
 
@@ -320,4 +323,149 @@ test('text from run files is cleaned of control characters before it is drawn', 
   const line = hubLine(run({ role: 'sc\x1b[2Jout', state: 'run\x07ning', step: 'a\x1b]0;x\x07b' }), undefined, false, 5000);
   const text = [...line.left, ...(line.right ?? [])].map(([t]) => t).join('');
   assert.equal(/[\x00-\x08\x0b-\x1f\x7f]/.test(text.replace(/\x1b\[[0-9;]*m/g, '')), false, JSON.stringify(text));
+});
+
+test('a read-only hub cannot stop and a read-only focus cannot interrupt, steer or resume', async () => {
+  let controls = 0, opened = 0, backed = 0;
+  const control = () => { controls++; return actions; };
+  const hub = new HubView({ runs: () => [run()], actions: control, readOnly: true,
+    open: () => opened++, close: () => {}, render: () => {}, title: 'team' });
+  hub.handleInput('x'); hub.handleInput('x'); hub.handleInput('\r');
+  assert.equal(opened, 1);
+  const list = strip(hub.render(72, 20).join('\n'));
+  assert.match(list, /↑↓ select · enter open · esc close · read-only/);
+  assert.doesNotMatch(list, /x stop|Press x again/);
+  for (const live of [true, false]) {
+    const view = new FocusView({ tui: { requestRender() {}, terminal: { rows: 20 } }, kit: plainKit,
+      run: () => run({ live, state: live ? 'running' : 'done' }), runDir: () => '/nonexistent',
+      readOnly: true, actions: control, context: () => { controls++; return ctx; }, isExpandKey: d => d === '\x0f',
+      back: () => backed++, follow: () => assert.fail('must not follow a resumed run') });
+    try {
+      for (const key of ['\r', 'x', 'continue', '\r', '\x0f', '\x1b[A', '\x1b']) view.handleInput(key);
+      const lines = strip(view.render(72).join('\n'));
+      assert.match(lines, /read-only · ctrl\+o expand · ↑↓ scroll · esc back/);
+      assert.doesNotMatch(lines, /›|continue|enter send|enter resume/);
+    } finally { view.dispose(); }
+  }
+  assert.equal(backed, 2);
+  assert.equal(controls, 0, 'the injected control API and context were never requested');
+});
+
+function recordedRun(team: string, runId: string, spec: Record<string, unknown>, status: Record<string, unknown>) {
+  const dir = join(teamDir(team), 'runs', runId);
+  writeJson(join(dir, 'spec.json'), spec);
+  writeJson(join(dir, 'status.json'), status);
+}
+
+test('showViewer opens the selected team and run directly; the shortcut cannot stack another overlay', async t => {
+  const team = 'viewer-other-team', first = 'r-one-000001', second = 'r-two-000002';
+  recordedRun(team, first, { role: 'planner', label: 'first', createdAt: 1 }, { state: 'starting', at: Date.now() });
+  const { repo } = gitFixture(t);
+  const foreign = gitFixture(t).repo;
+  writeJson(join(teamDir(team), 'team.json'), { id: team, repo });
+  recordedRun(team, second, { role: 'reviewer', label: 'second', createdAt: 2, worktree: { branch: 'main', path: foreign, repo: foreign } }, { state: 'done' });
+  const bin = join(dirname(repo), 'bin');
+  const called = join(bin, 'git.called');
+  if (process.platform !== 'win32') {
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf called > "$0.called"\nexit 1\n', { mode: 0o700 });
+    const original = process.env.PATH;
+    process.env.PATH = `${bin}:${original ?? ''}`;
+    t.after(() => { if (original === undefined) delete process.env.PATH; else process.env.PATH = original; });
+  }
+  let overlay!: { handleInput(data: string): void; render(width: number): string[]; dispose(): void };
+  let shortcut!: (ctx: ExtensionContext) => void;
+  let opens = 0;
+  let ready: () => void;
+  const opening = () => new Promise<void>(resolve => { ready = resolve; });
+  const visibility: boolean[] = [];
+  const tui = { requestRender() {}, terminal: { rows: 20 } };
+  const ui = { setWorkingVisible(visible: boolean) { visibility.push(visible); }, notify() { assert.fail('duplicate open notified'); },
+    custom(factory: any) {
+      opens++;
+      return new Promise<void>(resolve => {
+        overlay = factory(tui, {}, { matches: () => false }, () => { overlay.dispose(); resolve(); });
+        ready();
+      });
+    } };
+  const context = { cwd: '/', hasUI: true, ui } as unknown as ExtensionContext;
+  memberViewer({ on() {}, registerShortcut(_name: unknown, s: { handler: typeof shortcut }) { shortcut = s.handler; } } as any, { team: () => 'other-own-team' });
+  const firstOpened = opening();
+  const a = showViewer(context, team, () => assert.fail('read-only view asked for context'), { runId: second, readOnly: true });
+  t.after(() => overlay?.dispose());
+  assert.equal(viewerOpened(), true, 'the lock is held before the overlay loads');
+  await showViewer(context, team, () => context);
+  await firstOpened;
+  assert.equal(opens, 1);
+  const focusText = () => strip(overlay.render(72).join('\n'));
+  assert.match(focusText(), /reviewer second/);
+  assert.match(focusText(), /run · r-two-000002/);
+  assert.match(focusText(), /worktree could not be verified/);
+  assert.doesNotMatch(focusText(), /planner/);
+  shortcut(context);
+  await settle();
+  assert.equal(opens, 1);
+  overlay.handleInput('\x1b');
+  assert.match(focusText(), /Members viewer-other-team/);
+  assert.match(focusText(), /planner/);
+  overlay.handleInput('\x1b');
+  await a;
+  assert.deepEqual(visibility, [false, true]);
+  assert.equal(viewerOpened(), false);
+  assert.equal(existsSync(called), false, 'a foreign repository from spec.json did not launch Git');
+  const reopened = opening();
+  const b = showViewer(context, team, () => context);
+  await reopened;
+  assert.equal(opens, 2, 'the guard clears after the first overlay closes');
+  overlay.handleInput('\x1b');
+  await b;
+});
+
+test('session reads use only normalized regular files inside the selected team, including after replacement', t => {
+  const team = 'viewer-session-paths', runId = 'r-paths-000001';
+  const sessions = join(teamDir(team), 'sessions');
+  const outside = join(teamDir(team), 'elsewhere');
+  mkdirSync(outside, { recursive: true });
+  mkdirSync(sessions, { recursive: true });
+  const file = join(sessions, 'session.jsonl');
+  const hidden = join(outside, 'session.jsonl');
+  const sessionText = (text: string) => JSON.stringify(rec({ role: 'assistant', timestamp: 5, content: [{ type: 'text', text }] })) + '\n';
+  writeFileSync(file, sessionText('inside transcript'));
+  writeFileSync(hidden, sessionText('outside transcript'));
+  const spec = { role: 'scout', label: 'paths' };
+  recordedRun(team, runId, spec, { state: 'done', sessionFile: hidden });
+  assert.equal(teamRun(team, runId)?.sessionFile, undefined);
+  assert.equal(viewerSessionFile(team, sessions), undefined, 'a directory is not a session file');
+  recordedRun(team, runId, spec, { state: 'done', sessionFile: file });
+  const view = new FocusView({ tui: { requestRender() {}, terminal: { rows: 20 } }, kit: plainKit,
+    run: () => teamRun(team, runId), runDir: () => join(teamDir(team), 'runs', runId),
+    sessionFile: path => viewerSessionFile(team, path), readOnly: true, actions: () => undefined, context: () => undefined,
+    isExpandKey: () => false, back: () => {}, follow: () => {} });
+  t.after(() => view.dispose());
+  const rendered = () => strip(view.render(72).join('\n'));
+  assert.match(rendered(), /inside transcript/);
+  rmSync(file);
+  symlinkSync(hidden, file);
+  view.poll();
+  assert.doesNotMatch(rendered(), /(?:inside|outside) transcript/, 'the old tail was dropped');
+  rmSync(file);
+  rmSync(sessions, { recursive: true });
+  symlinkSync(outside, sessions, 'dir');
+  assert.equal(viewerSessionFile(team, file), undefined, 'a symlinked sessions directory is not a trust root');
+  view.poll();
+  assert.doesNotMatch(rendered(), /outside transcript/);
+});
+
+test('the branch remains visible with long run labels at 72, 100 and 160 columns', () => {
+  const row = run({ label: '긴 작업 설명 '.repeat(16), worktree: { path: '/unused', branch: 'feat/界界界界界界界界界界' } });
+  const hub = new HubView({ runs: () => [row], actions: () => undefined, open() {}, close() {}, render() {}, title: 'long-team-name-long-team-name-xyz' });
+  const detail = focus(() => row).view;
+  try {
+    for (const width of [72, 100, 160]) {
+      for (const lines of [hub.render(width, 20), detail.render(width)]) {
+        assert.match(strip(lines.join('\n')), /⎇ feat\/界+/);
+        for (const line of lines) assert.ok(visibleWidth(line) <= width, `oversize line (${width} columns): ${line}`);
+      }
+    }
+  } finally { detail.dispose(); }
 });
