@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { memberToolGuard } from './child.ts';
 import { reviewerBashEntry } from './presets.ts';
+import defaults from './presets.default.json' with { type: 'json' };
 import reviewerBash, { linuxHomeBinds, reviewerBashOperations, reviewerSandboxArgs } from './reviewer-bash.ts';
 
 const playwrightBin = realpathSync(new URL('./node_modules/.bin', import.meta.url));
@@ -20,7 +21,7 @@ function guard() {
   let hook: (e: unknown, ctx: unknown) => { block: true; reason: string } | undefined;
   let source = 'builtin:bash';
   memberToolGuard(api as unknown as ExtensionAPI, { mix: {
-    scout: { models: [], readOnly: true }, reviewer: { models: [], readOnly: true },
+    scout: { models: [], readOnly: true }, reviewer: { models: [], readOnly: true }, planner: defaults.presets.base.roles.planner,
     'security-reviewer': { models: [], readOnly: true, tools: ['bash'] }, task: { models: [] },
   } });
   return (toolName: string, path?: string, role = 'scout', cwd = process.cwd(), from = 'builtin:bash') => {
@@ -46,6 +47,9 @@ test('read-only writes permit only regular files inside the report directory, wi
     assert.equal(call('write', path, 'scout', base)?.block, true, path);
   }
   assert.equal(call('edit', join(base, 'notes.md'))?.block, true);
+  assert.equal(call('edit', 'notes.md', 'planner')?.block, true);
+  assert.equal(call('write', 'plan.md', 'planner')?.block, true);
+  assert.equal(call('write', join(base, 'plan.md'), 'planner'), undefined);
   for (const path of [base, `${base}/../other.md`, `${base}-other/escape.md`, join(home, 'outside.md')]) {
     assert.equal(call('write', path)?.block, true, path);
   }
@@ -60,10 +64,12 @@ test('read-only writes permit only regular files inside the report directory, wi
   assert.equal(call('write', outside, 'task'), undefined);
 });
 
-test('reviewer only accepts bash from its sandbox extension, without changing security-reviewer bash', () => {
+test('planner and reviewer require the sandbox extension, without changing security-reviewer bash', () => {
   const call = guard();
-  assert.match(call('bash', undefined, 'reviewer')?.reason ?? '', /refusing to run unsandboxed/);
-  assert.equal(call('bash', undefined, 'reviewer', process.cwd(), reviewerBashEntry), undefined);
+  for (const role of ['planner', 'reviewer']) {
+    assert.match(call('bash', undefined, role)?.reason ?? '', /refusing to run unsandboxed/);
+    assert.equal(call('bash', undefined, role, process.cwd(), reviewerBashEntry), undefined);
+  }
   assert.equal(call('bash', undefined, 'security-reviewer'), undefined);
   let toolName: string | undefined;
   reviewerBash({ registerTool(tool: { name: string }) { toolName = tool.name; } } as unknown as ExtensionAPI);

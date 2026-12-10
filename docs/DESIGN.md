@@ -75,7 +75,7 @@ flowchart TB
 - **예전 형식:** `version`이 없는 파일의 preset은 같은 이름의 아래 층 preset을 통째로 대체합니다.
 - **오류 격리:** preset마다 따로 해석·검증합니다. 실패한 preset은 목록에서 빠지고 이유가 `/team preset show`와 `Unknown preset` 오류에 나옵니다. 파일 자체를 읽지 못하면(JSON 오류, 잘못된 `models`) 전체가 실패합니다.
 - **팀 캐프처:** 팀을 만들 때 해석된(평면) preset 전체를 `teams/<id>/preset.json`에 저장합니다. 팀장과 구성원은 이 파일을 읽으므로, 실행 중 preset을 바꿔도 팀은 영향을 받지 않습니다.
-- **기본 preset:** [설정 문서의 목록](configuration.md#preset-구조)을 참고하세요. `base`에서 orchestrator는 `@lead`, task·frontend-dev·mobile-dev·game-dev·cloud-dev·qa-tester는 `@build`, scout는 `@scout`, vision은 `@vision`, tech-writer는 `@write`, image는 `@image`, 나머지 설계·검토 역할은 `@deep`을 씁니다. `claude` 계열은 Codex OAuth가 필요한 `image` 역할을 뺍니다. `mix`는 `task`를 `@task` 슬롯으로 옮깁니다. `mix-gemini`와 `gemini`는 `mix`를 상속하고, Gemini를 쓰는 역할의 후보 목록을 비운 뒤 `acp:agy`로 실행합니다.
+- **기본 preset:** [설정 문서의 목록](configuration.md#preset-구조)을 참고하세요. `base`에서 orchestrator는 `@lead`, task·frontend-dev·mobile-dev·game-dev·cloud-dev·qa-tester는 `@build`, scout는 `@scout`, planner는 `@deep`, vision은 `@vision`, tech-writer는 `@write`, image는 `@image`, 나머지 설계·검토 역할은 `@deep`을 씁니다. `claude` 계열은 Codex OAuth가 필요한 `image` 역할을 뺍니다. `mix`는 `task`를 `@task` 슬롯으로 옮깁니다. `mix-gemini`와 `gemini`는 `mix`를 상속하고, Gemini를 쓰는 역할의 후보 목록을 비운 뒤 `acp:agy`로 실행합니다.
 - **로그인 확인:** 팀 시작과 메인 모드는 첫 후보에 로그인되어 있지 않은 역할을 알립니다(`authGaps`).
 
   | 역할 | `mix` 후보 체인 | 속성 |
@@ -83,7 +83,8 @@ flowchart TB
   | orchestrator | `anthropic/claude-opus-5-5:high` → `openai-codex/gpt-6.2-sol:xhigh` | 팀장 세션 자체 모델 |
   | task | `openai-codex/gpt-6.2-sol:medium` → `anthropic/claude-opus-5-5:high` | max 3 |
   | scout | `openai-codex/gpt-6-luna:high` → `openai-codex/gpt-6.2-sol:medium` | readOnly |
-  | reviewer | `openai-codex/gpt-6.2-sol:high` → `anthropic/claude-opus-5-5:high` | readOnly |
+  | planner | `anthropic/claude-opus-5-5:high` → `openai-codex/gpt-6.2-sol:high` | readOnly, 구현 계획 보고서 |
+  | reviewer | `anthropic/claude-opus-5-5:high` → `openai-codex/gpt-6.2-sol:high` | readOnly |
   | vision | `openai-codex/gpt-6.2-sol:high` → `anthropic/claude-opus-5-5:high` | readOnly, 이미지 경로를 `read` |
   | image | `openai-codex/gpt-6.2-sol:medium` | `codex_generate_image` 도구, 결과는 `<worktree>/artifacts/` |
 
@@ -91,13 +92,13 @@ flowchart TB
   - `description`은 역할 정의의 description과 팀장 프롬프트의 역할 목록에 들어갑니다. 팀장은 이 설명을 보고 팀원을 고릅니다.
   - `skills`는 구성원 실행 인수 `--skill <폴더>`로 들어가 그 팀원에게만 해당 스킬을 줍니다(`native-lead.ts` `launchDefinition`). 스킬 검색은 pi의 프로젝트·사용자 `settings.json`에 적은 경로도 각각의 설정 파일이 있는 디렉터리를 기준으로 해석합니다. 같은 이름은 프로젝트, pi-team 역할 스킬, 호스트 순서로 고릅니다.
   - 기본 역할 설명에서 `flutter-designer`는 화면 디자인과 시안을 제안하고, 승인된 디자인의 구현과 기기 실행은 `mobile-dev`에게 넘깁니다. 상위 설정에서 역할 설명을 따로 적으면 기본 문구를 덮어씁니다.
-  - `mcp`는 팀원 전용 MCP 서버입니다(`blender`, `rea`)와 저장소 검토 도구 묶음(`review`)입니다. `review`는 MCP 서버가 아니라 역할 전용 확장 `repo-tools/extension.ts`가 `repo_search`, `repo_show`, `repo_diff`, `repo_log`, `repo_scan`, `repo_audit`을 일반 도구로 등록하는 것으로, 기본 preset의 `scout`, `reviewer`, `ux-reviewer`, `security-reviewer`가 씁니다. 이 도구들은 아래 `tools/` crate의 `pi-team-tools`를 호출합니다. 아래는 `blender`와 `rea`에 대한 설명입니다. 처음에는 pi-subagents가 `mcp:` 선택을 부모 세션이 이미 연결한 서버에서만 찾아서 이렇게 만들었고, 지금도 pi 내장 MCP 대신 팀원 전용 확장(`blender-mcp/extension.ts`, `roleAgent`의 `memberExtensions`로 구성원 실행 인수 `-e`에 들어감)이 MCP 클라이언트가 되어 서버 도구를 일반 도구(`mcp__blender__<tool>`)로 등록합니다. 확장은 `blender-mcp/launch.py`를 실행하고, 런처는 빈 포트에 헤드리스 Blender(`harness.py`)와 같은 판의 mcp-for-blender 서버를 띄웁니다. 포그라운드와 백그라운드 팀원 모두에서 동작합니다.
+  - `mcp`는 팀원 전용 MCP 서버입니다(`blender`, `rea`)와 저장소 검토 도구 묶음(`review`)입니다. `review`는 MCP 서버가 아니라 역할 전용 확장 `repo-tools/extension.ts`가 `repo_search`, `repo_show`, `repo_diff`, `repo_log`, `repo_scan`, `repo_audit`을 일반 도구로 등록하는 것으로, 기본 preset의 `scout`, `planner`, `reviewer`, `ux-reviewer`, `security-reviewer`가 씁니다. 이 도구들은 아래 `tools/` crate의 `pi-team-tools`를 호출합니다. 아래는 `blender`와 `rea`에 대한 설명입니다. 처음에는 pi-subagents가 `mcp:` 선택을 부모 세션이 이미 연결한 서버에서만 찾아서 이렇게 만들었고, 지금도 pi 내장 MCP 대신 팀원 전용 확장(`blender-mcp/extension.ts`, `roleAgent`의 `memberExtensions`로 구성원 실행 인수 `-e`에 들어감)이 MCP 클라이언트가 되어 서버 도구를 일반 도구(`mcp__blender__<tool>`)로 등록합니다. 확장은 `blender-mcp/launch.py`를 실행하고, 런처는 빈 포트에 헤드리스 Blender(`harness.py`)와 같은 판의 mcp-for-blender 서버를 띄웁니다. 포그라운드와 백그라운드 팀원 모두에서 동작합니다.
   - 서버는 공용 클라이언트 `mcp/client.ts`(`LazyMcp`)가 관리합니다. 첫 도구 호출 때 서버를 별도 프로세스 그룹(`detached`)으로 시작하고, 팀원 세션이 끝나면 그룹 전체에 SIGTERM을 보내고 5초 뒤 SIGKILL을 보냅니다. `idleMs`를 주면 그 시간 동안 호출이 없을 때 서버를 끄고 다음 호출 때 다시 띄우며, 재시작 사실을 도구 결과에 알립니다. 도구 정의는 `~/.cache/pi-team/mcp/<이름>-tools.json`에 캐시해, 서버를 띄우기 전에도 도구를 등록합니다.
   - Blender는 지연 시작만 하고 유휴 종료는 하지 않습니다. 저장하지 않은 장면이 사라지기 때문입니다.
   - `rea`(`rea-mcp/extension.ts`)는 REA 도구 260여 개를 하나씩 등록하지 않고 중계 도구 `rea_tools`(검색), `rea_tool_schema`, `rea_call`만 등록합니다. 10분(`PI_TEAM_REA_IDLE_MINUTES`) 동안 호출이 없으면 종료하고, 호출 제한 시간은 1시간입니다. Ghidra 경로(`GHIDRA_INSTALL_DIR`)와 JDK 25 이상(`JAVA_HOME`)을 자동으로 찾아 넘깁니다. Ghidra JVM은 별도 프로세스 그룹이지만, REA가 SIGTERM을 받거나 stdin이 닫히면 함께 종료합니다.
 - **역할 정의:** `presets.ts` `roleAgent`가 역할마다 모델(`team/<preset>.<role>`), 도구 허용 목록, 제외 도구(`readOnly` 역할은 `edit`), 스킬, 구성원 확장, 시스템 프롬프트를 만들고, `member_run`이 이를 구성원 실행 인수로 옮깁니다. orchestrator는 정의를 만들지 않습니다. agent 파일은 더 이상 만들지 않으며, 예전에 pi-subagents용으로 만든 `~/.pi/agent/agents/pi-team/<preset>/<role>.md`는 메인 세션이 로드될 때 지웁니다(`removeGeneratedAgents`). 사용자가 넣은 파일은 남깁니다.
 - **읽기 전용 구성원:** `child.ts`의 도구 호출 훅은 `write`를 `~/.cache/pi-team/reports/` 아래 일반 파일로 한정합니다. 상위 경로와 대상 파일에서 심볼릭 링크를 거부하고 대상 파일의 하드 링크도 거부합니다. 메인 모드 구성원도 같은 훅을 씁니다. 변경 파일 목록을 요구하는 기준은 이 보고서 전용 쓰기 때문에 달라지지 않습니다.
-- **reviewer 실행:** [reviewer 샌드박스](#reviewer-샌드박스)를 참고하세요.
+- **planner와 reviewer의 bash 실행:** [reviewer 샌드박스](#reviewer-샌드박스)를 참고하세요.
 - **virtual model 라우팅:**
   - `reason` 값이 `continuation`이나 `direct`(압축 등)이고 직전 응답 모델이 후보에 있으면 그 모델을 유지합니다. 같은 턴 안에서 모델을 바꾸면 prompt cache를 잃기 때문입니다.
   - 그 밖의 `user`와 `continuation`은 인증이 있고 cooldown 중이 아닌 첫 후보를 고릅니다.
@@ -117,7 +118,7 @@ flowchart TB
 
 ### reviewer 샌드박스
 
-`reviewer-bash.ts`가 같은 이름의 Pi `bash`를 등록하고, 바깥 셸 없이 샌드박스 실행 파일을 직접 시작합니다. 호출마다 새 임시 폴더를 `HOME`과 `TMPDIR`로 쓰고, 알려진 소켓 주소 환경 변수를 제거합니다. 훅은 reviewer가 샌드박스 확장 없이 일반 bash를 호출하는 것을 거부하며, 저장소 preset은 bash를 추가할 수 없습니다.
+`reviewer-bash.ts`가 같은 이름의 Pi `bash`를 등록하고, 바깥 셸 없이 샌드박스 실행 파일을 직접 시작합니다. 호출마다 새 임시 폴더를 `HOME`과 `TMPDIR`로 쓰고, 알려진 소켓 주소 환경 변수를 제거합니다. 훅은 `planner`와 `reviewer`가 샌드박스 확장 없이 일반 bash를 호출하면 거부하며, 저장소 preset은 bash를 추가할 수 없습니다.
 
 - **Linux:** bwrap은 루트를 읽기 전용으로 다시 연결하고 PID와 SysV IPC를 분리합니다. `--unshare-ipc`로 유닉스 소켓은 분리되지 않으므로 `/tmp`, `/var/tmp`, `/run/user`와 실제 홈을 가립니다. 검토에 필요한 현재 체크아웃(연결된 Git worktree의 공용 `.git` 포함), `~/.agents/skills`, Playwright 캐시와 CLI 등만 읽기 전용으로 다시 연결합니다. 다시 연 경로에서 발견한 소켓과 권한이 없어 확인하지 못한 디렉터리는 가립니다. 개인 Git 설정은 다시 열지 않습니다. 실제 홈 자체, 홈 전체를 관리하는 Git 저장소, 공용 임시 폴더처럼 가린 위치의 작업 트리에서는 경로를 오류로 알리고 시작하지 않습니다.
 - **macOS:** sandbox-exec는 기존 파일 쓰기, 실제 홈과 시스템 임시 경로(`/private/tmp`, `/private/var/folders` 및 별칭) 아래 유닉스 소켓 연결, 호출용 임시 폴더에 놓인 파일의 직접 실행을 차단합니다. 실제 홈의 파일은 읽을 수 있고, 호출용 임시 폴더의 소켓에는 연결할 수 있습니다. Apple Events 전송, Mach 서비스 조회·등록, `launchctl`, `osascript`, `open`의 실행도 제한합니다.

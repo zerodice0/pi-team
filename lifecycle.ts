@@ -178,6 +178,7 @@ export const briefForm = [
 // is; this says when the lead should use it, which the 11-26 preset rework had dropped.
 const routes: [role: string, line: string][] = [
   ['scout', 'scout: first, whenever facts spread over the code, docs or logs decide a question (where something is defined or called, what a config does, which files a change touches). Ask a concrete question and work from its path:line findings instead of reading through many files yourself. It cannot run commands, so builds, tests and git history go to task or qa-tester.'],
+  ['planner', 'planner: for features spanning multiple files or steps, get a plan, then have reviewer check it against the goal and done criteria before delegating implementation. Skip this sequence for small fixes.'],
   ['task', 'task: implementation, debugging and fixes, unless a specialist role\'s description fits the work better.'],
   ['reviewer', 'reviewer: after a member changes code and before you report it to the user as done. Give it the goal, the done criteria and the changed files.'],
   ['qa-tester', 'qa-tester: to run and check a web UI in a browser.'],

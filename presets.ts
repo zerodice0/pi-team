@@ -337,6 +337,7 @@ export const childEntry = fileURLToPath(new URL('./child.ts', import.meta.url));
 // parent's extensions, so without it team/<preset>.<role> is unknown there) and reports the run.
 export const modelsEntry = fileURLToPath(new URL('./models.ts', import.meta.url));
 export const reviewerBashEntry = fileURLToPath(new URL('./reviewer-bash.ts', import.meta.url));
+export const requiresSandboxedBash = (role: string) => role === 'reviewer' || role === 'planner';
 function memberTools(role: string, item: Role) {
   const defaults = role === 'image' ? ['read', 'codex_generate_image'] : item.readOnly ? ['read', 'grep', 'find', 'ls'] : ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'];
   const excludeTools = item.readOnly ? ['edit'] : [];
@@ -365,7 +366,7 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
   // A tool can save artifacts without being able to write a text report (for example image generation).
   const agy = item.runtime === 'acp:agy';
   const canWriteReport = agy || base.some(tool => tool === 'write' || tool === 'edit' || tool === 'bash');
-  const sandboxed = role === 'reviewer' && base.includes('bash');
+  const sandboxed = requiresSandboxedBash(role) && base.includes('bash');
   // Roles that only read and search are never held back by the skill choice, so they do not need its tool.
   const tools = base.some(gatedTool) ? [...base, skillSkipTool] : base;
   const gated = !agy && tools.includes(skillSkipTool);
@@ -399,7 +400,7 @@ export function roleAgent(preset: string, role: string, item: Role, mode: 'team'
     'Keep your context small; it is re-read on every turn. Read large files with line ranges or rg instead of printing whole files, except a skill you follow: read its SKILL.md whole, since the later sections carry the procedure and the documents to read next. Do not reread a file or image you already have unless it changed. When you are resumed for a follow-up, build on what you already read.',
     role === 'vision' ? 'Use `read` on the supplied image path and describe the actual visual content.' : '',
     role === 'image' ? 'Use codex_generate_image with save="custom", saveDir="artifacts", outputFormat="png". Report the saved PNG path or the exact tool error; do not substitute another image generator.' : '',
-    sandboxed ? 'For browser checks, call the pinned pi-team `playwright-cli` from PATH; do not use `npx` or `playwright_cli.sh`. The sandbox gives each bash call a fresh HOME and TMPDIR. Run browser commands from TMPDIR and open with `--browser chromium` in headless mode (no `--headed`). '
+    role === 'reviewer' && sandboxed ? 'For browser checks, call the pinned pi-team `playwright-cli` from PATH; do not use `npx` or `playwright_cli.sh`. The sandbox gives each bash call a fresh HOME and TMPDIR. Run browser commands from TMPDIR and open with `--browser chromium` in headless mode (no `--headed`). '
       + (process.platform === 'darwin' ? 'On macOS, the sandbox Mach limits stop the default Chromium. Use a temporary Playwright --config: set browser.launchOptions.executablePath to the absolute path of the installed chrome-headless-shell and include --single-process, --disable-gpu, and --disable-crash-reporter in browser.launchOptions.args; visit only trusted local pages in this mode. ' : '')
       + 'Keep navigation, snapshots, screenshots, and cleanup in the same bash call; temporary files are deleted when the call ends. Close the browser and stop the servers you started, even after a failed check.' : '',
     role === 'qa-tester' && base.includes('bash') ? qaPlaywrightInstruction() : '',

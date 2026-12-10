@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { lstatSync, realpathSync } from 'node:fs';
 import { registerMailbox, type MemberMailDelivery } from './mailbox.ts';
 import { participant } from './participant.ts';
-import { imageDisabled, readPresets, registerModels, reportFilesRequired, reviewerBashEntry, type Presets } from './presets.ts';
+import { imageDisabled, readPresets, registerModels, reportFilesRequired, requiresSandboxedBash, reviewerBashEntry, type Presets } from './presets.ts';
 import { getTeam, readJson, root, writeJson, type Team } from './registry.ts';
 import { board, widget } from './board.ts';
 import { trackRun } from './stats.ts';
@@ -81,10 +81,10 @@ export function memberToolGuard(pi: ExtensionAPI, presets: Presets, roleFor = mo
     const roles = preset && Object.hasOwn(presets, preset) ? presets[preset] : undefined;
     const item = roles && role && Object.hasOwn(roles, role) ? roles[role] : undefined;
     if (!item) return { block: true, reason: 'Could not verify the member tool permissions.' };
-    // If Pi could not load the override it may still expose the built-in bash. Never run that for reviewer.
-    if (e.toolName === 'bash' && role === 'reviewer' &&
+    // If Pi could not load the override it may still expose the built-in bash. Do not fall back to it.
+    if (e.toolName === 'bash' && requiresSandboxedBash(role) &&
         pi.getAllTools().find(tool => tool.name === 'bash')?.sourceInfo?.path !== reviewerBashEntry) {
-      return { block: true, reason: 'Reviewer bash sandbox extension did not load; refusing to run unsandboxed.' };
+      return { block: true, reason: 'Bash sandbox extension did not load; refusing to run unsandboxed.' };
     }
     if (!item.readOnly || e.toolName === 'bash') return;
     if (e.toolName === 'edit') return { block: true, reason: 'Read-only roles cannot use edit.' };

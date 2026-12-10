@@ -3,7 +3,7 @@ import { Type } from 'typebox';
 import { ensureTools, runCli } from './build.ts';
 import { reviewToolNames } from './names.ts';
 
-// Loaded only into members whose role lists mcp: ["review"] (scout, reviewer, security-reviewer, ux-reviewer).
+// Loaded only into members whose role lists mcp: ["review"] (scout, planner, reviewer, security-reviewer, ux-reviewer).
 // Each tool runs one read-only command of the Rust CLI in tools/ against the member's checkout. The CLI never
 // writes to the repository, so these tools do not make a read-only role writable. Likely secret values in their
 // output are masked on a best-effort basis. That keeps secrets out of transcripts by accident and is not a

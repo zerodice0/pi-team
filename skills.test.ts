@@ -124,14 +124,18 @@ test('lead and main mode route character and machine work to modeler when the ro
 test('member report instructions follow their actual tool capabilities', () => {
   const base = defaults.presets.base.roles;
   for (const mode of ['team', 'main'] as const) {
-    for (const role of ['scout', 'reviewer', 'vision', 'ux-reviewer', 'security-reviewer', 'art-reviewer'] as const) {
+    for (const role of ['scout', 'planner', 'reviewer', 'vision', 'ux-reviewer', 'security-reviewer', 'art-reviewer'] as const) {
       const item = { ...base[role], models: [] };
       assert.equal(reportFilesRequired(role, item), false);
       const def = roleAgent('mix', role, item, mode);
       const prompt = def.systemPrompt;
       assert.ok(def.tools.includes('write'));
       assert.ok(!def.tools.includes('edit') && def.excludeTools.includes('edit'));
-      assert.equal(def.memberExtensions.includes(reviewerBashEntry), role === 'reviewer');
+      assert.equal(def.memberExtensions.includes(reviewerBashEntry), role === 'reviewer' || role === 'planner');
+      if (role === 'planner') {
+        assert.match(prompt, /goal, ordered implementation steps, files to change with path:line locations, risks, and test and verification commands/);
+        assert.doesNotMatch(prompt, /playwright|browser checks|Chromium/i);
+      }
       if (role === 'reviewer') {
         assert.ok(def.tools.includes('bash'));
         assert.ok(!def.skills.includes('playwright'));
@@ -174,6 +178,28 @@ test('member report instructions follow their actual tool capabilities', () => {
   assert.equal(reportFilesRequired('custom', { models: [], tools: ['read', 'bash'] }), true);
 });
 
+test('all default presets keep planner on the pi deep slot with reviewer tools', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'pi-team-planner-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const { presets } = presetCatalog(cwd);
+  const base = defaults.presets.base.roles.planner;
+  assert.deepEqual(base.models, ['@deep']);
+  for (const name of Object.keys(defaults.presets).filter(name => name !== 'base')) {
+    assert.ok(presets[name]?.planner, name);
+    const { planner, reviewer } = presets[name];
+    assert.equal(planner.readOnly, true, name);
+    assert.equal(planner.runtime, undefined, name);
+    assert.deepEqual(planner.models, reviewer.models, name);
+    for (const mode of ['team', 'main'] as const) {
+      const agent = roleAgent(name, 'planner', planner, mode);
+      const review = roleAgent(name, 'reviewer', reviewer, mode);
+      assert.equal(agent.model, `team/${name}.planner`);
+      assert.deepEqual(agent.tools, review.tools, name);
+      assert.deepEqual(agent.memberExtensions, review.memberExtensions, name);
+    }
+  }
+});
+
 test('default writing and review prompts limit prose changes to their role', () => {
   const base = defaults.presets.base.roles;
   for (const mode of ['team', 'main'] as const) {
@@ -181,6 +207,7 @@ test('default writing and review prompts limit prose changes to their role', () 
       roleAgent('mix', role, { ...base[role], models: [] }, mode).systemPrompt;
     assert.match(prompt('tech-writer'), /mark the passages that need work and note why\. Revise only those passages; if none need work, leave the text alone\./);
     assert.match(prompt('reviewer'), /Lead with the verdict and the evidence for it[^\n]+static read with no tests run\./);
+    assert.match(prompt('reviewer'), /For a plan review, read the supplied plan and check it against the goal and done criteria;/);
     for (const role of ['ui-designer', 'flutter-designer'] as const) {
       assert.match(prompt(role), /review only the strings you add or change\. Then check that they still describe the screen's actual state, available actions, and conditions\. Do not change approved copy, accessible names, or string keys\./);
     }

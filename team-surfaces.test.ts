@@ -524,6 +524,31 @@ test('main mode hides host skills from the active preset only in the prompt', as
   assert.equal((await turn(runtime)).skills, original);
 });
 
+test('lead and main prompts list planner and route features through plan review before implementation', async t => {
+  const preset = 'mix';
+  const cwd = checkout('planner-prompt');
+  const catalog = presetCatalog(cwd);
+  const s = session(cwd, 'planner-prompt-owner', true, () => catalog, preset);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  const team = { ...fixture('planner-prompt-lead', cwd), preset };
+  const lead = leadPrompt(team, catalog.presets);
+  const main = await mainPrompt(s.emit);
+  assert.ok(s.agents.has('planner'));
+  const description = catalog.presets[preset].planner.description;
+  assert.ok(lead.split('\n').includes(`- planner (read-only): ${description}`));
+  assert.ok(main.split('\n').includes(`- planner: ${description}`));
+  const route = /^- planner: for features spanning multiple files or steps, get a plan, then have reviewer check it against the goal and done criteria before delegating implementation\. Skip this sequence for small fixes\.$/m;
+  for (const prompt of [lead, main]) assert.match(prompt.split('When to use the common roles:\n')[1] ?? '', route);
+  delete catalog.presets[preset].planner;
+  const leadBefore = leadPrompt(team, catalog.presets);
+  const mainBefore = await mainPrompt(s.emit);
+  assert.doesNotMatch(leadBefore, /^- planner\b/m);
+  assert.doesNotMatch(mainBefore, /^- planner\b/m);
+  assert.equal(lead.replace(/^- planner\b.*\n/gm, ''), leadBefore);
+  assert.equal(main.replace(`- planner: ${description}\n\n`, '').replace(/^- planner\b.*\n/gm, ''), mainBefore);
+});
+
 test('game roles run without experience-engine and only ux-reviewer lists it when model-invocable', async t => {
   const cwd = checkout('experience-engine');
   const load = () => presetCatalog(cwd);
