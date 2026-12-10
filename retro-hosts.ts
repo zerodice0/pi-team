@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mainConfigPath, readJson } from './registry.ts';
 import { retroSchemaVersion, type RetroExport } from './retro-export.ts';
-import { validateRetroReport } from './retro-schema.ts';
+import { checkRetroReport } from './retro-schema.ts';
 import { MEMBER_ENV } from './runtime/index.ts';
 
 const maxHosts = 16;
@@ -50,6 +50,7 @@ export function remoteRetroWindow(env = process.env) {
   return { since: new Date(since), now: new Date(until) };
 }
 const frame = `\nPI_TEAM_RETRO_JSON_V${retroSchemaVersion}\n`;
+const framePattern = /\nPI_TEAM_RETRO_JSON_V(\d+)(?=\n)/g;
 function remoteCommand(since: Date, now: Date, all: boolean) {
   const start = since.getTime(), end = now.getTime();
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) throw new Error('Invalid retrospective window.');
@@ -62,7 +63,9 @@ function remoteCommand(since: Date, now: Date, all: boolean) {
   return `exec /bin/sh -c '${script}'`;
 }
 
-type RemoteResult = { destination: string; report: RetroExport } | { destination: string; error: string };
+type FailureKind = Extract<ReturnType<typeof checkRetroReport>, { kind: string }>['kind'] |
+  'ssh-failed' | 'timeout' | 'too-large' | 'no-frame';
+type RemoteResult = { destination: string; report: RetroExport } | { destination: string; kind: FailureKind; error: string };
 const timeoutEnv = 'PI_TEAM_RETRO_SSH_TIMEOUT_MS';
 export function retroSshTimeout(env: NodeJS.ProcessEnv) {
   const value = env[timeoutEnv];
@@ -79,17 +82,27 @@ export function fetchRetroHost(host: string, since: Date, now: Date, all: boolea
   const command = remoteCommand(since, now, all);
   return new Promise(resolve => {
     execFile('ssh', ['-T', '-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ClearAllForwardings=yes',
-      '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '--', host, command], { encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: maxOutput, env },
+      '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '--', host, command], { encoding: 'buffer', timeout, killSignal: 'SIGKILL', maxBuffer: maxOutput, env },
     (error, stdout) => {
+      const fail = (kind: FailureKind, detail: string) => resolve({ destination: host, kind, error: detail });
       if (error) {
-        const detail = error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output exceeded the size limit'
-          : error.killed ? `timed out after ${timeout} ms (raise ${timeoutEnv} or use a shorter window)` : `ssh or remote pi failed (exit ${error.code ?? error.signal ?? 'unknown'})`;
-        resolve({ destination: host, error: detail });
-        return;
+        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return fail('too-large', 'output exceeded the size limit');
+        if (error.killed) return fail('timeout', `timed out after ${timeout} ms (raise ${timeoutEnv} or use a shorter window)`);
+        return fail('ssh-failed', `ssh or remote pi failed (exit ${error.code ?? error.signal ?? 'unknown'})`);
       }
-      const marker = stdout.lastIndexOf(frame);
-      const report = marker < 0 ? undefined : validateRetroReport(stdout.slice(marker + frame.length), since, now);
-      resolve(report ? { destination: host, report } : { destination: host, error: 'invalid retrospective report (JSON, schema, size, or time window)' });
+      // Scan ASCII markers with one code unit per byte so the payload length stays exact,
+      // even if the remote stopped mid-UTF-8 character. Ignore banners before the last marker.
+      let marker: RegExpExecArray | undefined;
+      for (const match of stdout.toString('latin1').matchAll(framePattern)) marker = match;
+      if (!marker) return fail('no-frame', 'missing retrospective JSON frame');
+      if (marker[1] !== String(retroSchemaVersion)) {
+        return fail('schema-version', `retrospective schema version mismatch in frame (expected ${retroSchemaVersion})`);
+      }
+      const payload = stdout.subarray(marker.index + marker[0].length + 1);
+      const result = checkRetroReport(payload.toString('utf8'), since, now);
+      if ('report' in result) return resolve({ destination: host, report: result.report });
+      return fail(result.kind, result.kind === 'truncated-json'
+        ? `${result.detail} (${payload.length} bytes received; update pi-team on this host)` : result.detail);
     });
   });
 }

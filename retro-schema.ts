@@ -1,5 +1,5 @@
 import { Type, type TSchema } from 'typebox';
-import { Check, Clean } from 'typebox/value';
+import { Check, Clean, Errors } from 'typebox/value';
 import { retroLimits, retroSchemaVersion, type RetroExport } from './retro-export.ts';
 import { skillSearchMethods } from './skill-hits.ts';
 import { briefHeadings, reportHeadings } from './brief-report.ts';
@@ -80,11 +80,42 @@ function consistentTables(value: unknown): boolean {
   return Object.values(value).every(consistentTables);
 }
 
-export function validateRetroReport(text: string, since: Date, until: Date): RetroExport | undefined {
+type ReportFailure = { kind: 'truncated-json' | 'invalid-json' | 'schema-version' | 'schema' | 'window'; detail: string };
+
+function endedEarly(error: unknown, length: number) {
+  if (!(error instanceof SyntaxError)) return false;
+  // Node's JSON parser also reports an end position for incomplete strings, escapes and containers.
+  // Use its position, not the input's last character: syntax errors inside an open object aren't truncation.
+  const at = / in JSON at position (\d+) \(line \d+ column \d+\)$/.exec(error.message);
+  return error.message === 'Unexpected end of JSON input' || (at !== null && Number(at[1]) === length);
+}
+
+export function checkRetroReport(text: string, since: Date, until: Date): { report: RetroExport } | ReportFailure {
+  let data: unknown;
+  try { data = JSON.parse(text); }
+  catch (error) {
+    return endedEarly(error, text.length) ? { kind: 'truncated-json', detail: 'truncated retrospective JSON' }
+      : { kind: 'invalid-json', detail: 'invalid retrospective JSON' };
+  }
   try {
-    const data: unknown = JSON.parse(text);
-    if (!Check(schema, data) || data.window.since !== since.toISOString() || data.window.until !== until.toISOString()) return;
+    const version = data !== null && typeof data === 'object' && 'schemaVersion' in data ? data.schemaVersion : undefined;
+    if (typeof version === 'number' && version !== retroSchemaVersion) {
+      return { kind: 'schema-version', detail: `retrospective schema version mismatch (expected ${retroSchemaVersion})` };
+    }
+    if (!Check(schema, data)) {
+      const path = Errors(schema, data)[0]?.instancePath;
+      return { kind: 'schema', detail: `retrospective schema mismatch${path ? ` at ${path}` : ''}` };
+    }
     const report = Clean(schema, data);
-    if (consistentTables(report)) return report as RetroExport;
-  } catch { /* An invalid report fails only this host. */ }
+    if (!consistentTables(report)) return { kind: 'schema', detail: 'retrospective schema mismatch (inconsistent table totals)' };
+    if (data.window.since !== since.toISOString() || data.window.until !== until.toISOString()) {
+      return { kind: 'window', detail: 'retrospective time window mismatch' };
+    }
+    return { report: report as RetroExport };
+  } catch { return { kind: 'schema', detail: 'retrospective schema mismatch' }; }
+}
+
+export function validateRetroReport(text: string, since: Date, until: Date): RetroExport | undefined {
+  const result = checkRetroReport(text, since, until);
+  if ('report' in result) return result.report;
 }

@@ -2,8 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import type { AutocompleteItem } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
 import { join } from 'node:path';
-import { createWriteStream, existsSync, realpathSync } from 'node:fs';
-import { finished } from 'node:stream/promises';
+import { existsSync, realpathSync } from 'node:fs';
+import { writeFd } from './print-output.ts';
 import { aliasHints, defaultTarget, delegate, readTargets, resolveTarget, showAliases, startNamed, type TeamTargets } from './aliases.ts';
 import { board, status, widget } from './board.ts';
 import { cacheRetention, closeGuide, closeTeam, findSummary, goalProbe, memberCacheRetention, parseStart, refreshLeadPrompt, relaunchAsLead, report, resumeLead, retitle, setGoal, splitGoal, syncHerdrLabel } from './lifecycle.ts';
@@ -323,14 +323,15 @@ function presetShowArgs(input: string) {
   return { preset: names[0], text: args.includes('--text') };
 }
 const configRoot = (cwd: string) => { try { return git(cwd, ['rev-parse', '--show-toplevel']); } catch { return cwd; } };
+function failPrintCommand(error: unknown): never {
+  process.exitCode = 1;
+  throw error;
+}
 async function printCommandOutput(ctx: Pick<ExtensionContext, 'hasUI' | 'ui'>, text: string) {
   if (ctx.hasUI) { ctx.ui.notify(text, 'info'); return; }
   // Pi redirects ordinary extension stdout to stderr in print mode. This is command output,
   // not an extension diagnostic; write it to the original descriptor and wait for it to flush.
-  const out = createWriteStream('', { fd: 1, autoClose: false });
-  const flushed = finished(out, { cleanup: true });
-  out.end(`${text}\n`);
-  await flushed;
+  await writeFd(1, `${text}\n`).catch(failPrintCommand);
 }
 async function runRetroCommand(args: string, ctx: Pick<ExtensionContext, 'hasUI' | 'ui'>) {
   const now = new Date();
@@ -360,7 +361,8 @@ export default async function piTeam(pi: ExtensionAPI) {
     pi.registerCommand('team', { description: 'Read recorded team activity', handler(input, ctx) {
       const match = /^retro(?:\s+([\s\S]*))?$/.exec(input.trim());
       if (!match) throw new Error(`Usage: ${retroUsage}`);
-      return runRetroCommand(match[1] ?? '', ctx);
+      // Pi logs extension command errors but does not make print mode exit nonzero.
+      return runRetroCommand(match[1] ?? '', ctx).catch(failPrintCommand);
     } });
     return;
   }

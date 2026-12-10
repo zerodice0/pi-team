@@ -235,8 +235,9 @@ esac
     { timeout: 4000, env: { ...process.env, HOME: root, PI_SUBAGENT_CHILD: '1', PATH: `${root}:${process.env.PATH}`,
       RETRO_TEST_REMOTE: remote, RETRO_TEST_WRONG: wrong, RETRO_TEST_SHELL: shell } });
   assert.deepEqual(merged.hosts.map(h => 'report' in h ? h.report.host : h.error),
-    ['test-host', 'remote-host', 'ssh or remote pi failed (exit 12)', 'invalid retrospective report (JSON, schema, size, or time window)',
+    ['test-host', 'remote-host', 'ssh or remote pi failed (exit 12)', 'retrospective schema mismatch at /sessionTotals/lead',
       'timed out after 4000 ms (raise PI_TEAM_RETRO_SSH_TIMEOUT_MS or use a shorter window)']);
+  assert.deepEqual(merged.hosts.flatMap(h => 'kind' in h ? [h.kind] : []), ['ssh-failed', 'schema', 'timeout']);
   assert.doesNotMatch(JSON.stringify(merged), /rawTranscript|unrecognized|private/);
   const path = saveRetroJson(merged);
   t.after(() => rmSync(join(path, '..'), { recursive: true, force: true }));
