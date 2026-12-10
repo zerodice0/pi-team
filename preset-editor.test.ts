@@ -155,6 +155,7 @@ function terminal(cwd: string) {
   let opened = 0;
   const answers: (string | boolean | undefined)[] = [];
   const confirmations: string[] = [];
+  const selections: string[][] = [];
   const ctx = { cwd, hasUI: true,
     modelRegistry: {
       find(provider: string, id: string) { return { provider, id }; }, hasConfiguredAuth() { return true; },
@@ -168,6 +169,7 @@ function terminal(cwd: string) {
         });
       },
       async select(_title: string, options: string[]) {
+        selections.push(options);
         const answer = answers.shift();
         return options.find(option => option === answer || `${option.split('  ')[0]}  (...)` === answer);
       },
@@ -185,7 +187,7 @@ function terminal(cwd: string) {
     for (let i = 0; i < 20 && opened === was; i++) await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(opened, was + 1);
   };
-  return { ctx, pi, render, key, reopen, confirmations, respond: (...reply: (string | boolean | undefined)[]) => answers.push(...reply) };
+  return { ctx, pi, render, key, reopen, confirmations, selections, respond: (...reply: (string | boolean | undefined)[]) => answers.push(...reply) };
 }
 const down = '\x1b[B', left = '\x1b[D', shiftUp = '\x1b[1;2A', esc = '\x1b', enter = '\r', tab = '\t';
 
@@ -262,7 +264,31 @@ test('legacy migration is shown in the review before the host file is converted'
   assert.deepEqual(readHostPresetFile(), { version: 2, presets: { studio: { replace: true, roles: { orchestrator: { models: ['mock/lead:minimal'] } } } } });
 });
 
-test('blank agy model uses the CLI default even when the route inherits a model ID', async t => {
+test('changing only agy effort keeps the current model and only explicit input changes it', async t => {
+  const cwd = fixture(t);
+  const ui = terminal(cwd);
+  const baseline = editHostPresets(empty, { preset: 'mix', role: 'task', route: { runtime: 'acp:agy', agyModel: 'sample', effort: 'low' } });
+  writeJson(hostPresetsPath, baseline);
+  const closed = routesView(ui.pi, ui.ctx, () => [], { cwd, tab: 'device', preset: 'mix' });
+  const leadingSlots = Object.keys(hostPresetLayout(baseline, 'mix').layout!.slots).length;
+  ui.key(...Array<string>(leadingSlots + 1).fill(down), enter);
+  assert.match(ui.render(), /acp:agy.*sample.*low/);
+  await ui.reopen('a', 'Keep current model (sample)', 'high');
+  assert.deepEqual(ui.selections.at(-2), ['Keep current model (sample)', 'Use CLI default model', 'Enter a model ID']);
+  assert.match(ui.render(), /acp:agy.*sample.*high/);
+  ui.key('s', enter);
+  assert.deepEqual(readHostPresetFile(), editHostPresets(baseline, { preset: 'mix', role: 'task', route: { runtime: 'acp:agy', agyModel: 'sample', effort: 'high' } }));
+  await ui.reopen('a', 'Enter a model ID', '  ', 'medium');
+  assert.match(ui.render(), /acp:agy.*sample.*medium/);
+  await ui.reopen('a', 'Enter a model ID', undefined);
+  assert.match(ui.render(), /acp:agy.*sample.*medium/);
+  await ui.reopen('a', 'Enter a model ID', 'other-model', 'Keep current or use the default');
+  assert.match(ui.render(), /acp:agy.*other-model.*medium/);
+  ui.key('s', enter, esc, esc);
+  await closed;
+});
+
+test('explicitly choosing the CLI default clears the inherited agy model ID', async t => {
   const cwd = fixture(t);
   const ui = terminal(cwd);
   const parent = editHostPresets(empty, { preset: 'mix', role: 'task', route: { runtime: 'acp:agy', agyModel: 'sample', effort: 'low' } });
@@ -274,7 +300,7 @@ test('blank agy model uses the CLI default even when the route inherits a model 
   assert.match(ui.render(), /acp:agy.*sample.*low/);
   await ui.reopen('a', undefined);
   assert.match(ui.render(), /acp:agy.*sample.*low/);
-  await ui.reopen('a', '', 'Keep current or use the default');
+  await ui.reopen('a', 'Use CLI default model', 'Keep current or use the default');
   assert.match(ui.render(), /acp:agy.*\(default model\).*low/);
   assert.match(ui.render(), /role task.*\[device\].*\[inherited device: mix\]/);
   ui.key('s', enter);

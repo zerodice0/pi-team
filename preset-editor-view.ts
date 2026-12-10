@@ -130,13 +130,23 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
     if (item!.name === 'orchestrator' || role.readOnly || role.mcp !== undefined) {
       throw new Error('acp:agy requires a writable member role without mcp.');
     }
-    const model = await ctx.ui.input(`agy model ID (current: ${oneLine(role.agyModel ?? 'CLI default')}; blank uses CLI default)`);
-    if (model === undefined) return;
+    const current = role.agyModel ?? null;
+    const keepModel = `Keep current model (${oneLine(current ?? 'CLI default')})`;
+    const useDefault = 'Use CLI default model';
+    const enterModel = 'Enter a model ID';
+    const choice = await ctx.ui.select('agy model', [keepModel, useDefault, enterModel]);
+    if (!choice) return;
+    let model = choice === useDefault ? null : current;
+    if (choice === enterModel) {
+      const input = await ctx.ui.input('agy model ID (blank keeps the current model)');
+      if (input === undefined) return;
+      model = input.trim() || current;
+    }
     const keep = 'Keep current or use the default';
     const effort = await ctx.ui.select('agy effort', [keep, ...agyEfforts]);
     if (!effort) return;
     draft = editHostPresets(draft, { preset, role: item!.name, route: { runtime: 'acp:agy',
-      agyModel: model.trim() || null, effort: effort === keep ? role.effort : effort as Role['effort'] } });
+      agyModel: model, effort: effort === keep ? role.effort : effort as Role['effort'] } });
     say('');
   });
   const pickPreset = dialog(async () => {
