@@ -327,8 +327,34 @@ test('gone teams still need explicit approval while a lead is live', () => {
   assert.match(closeTeam(team.id, true, false), /Closed gone-live-lead/);
 });
 
+test('intact Herdr worktrees use Herdr removal after lead confirmation', async t => {
+  for (const mode of ['present', 'workspace-missing']) await t.test(mode, t => {
+    const team = worktreeTeam(`intact-${mode}`);
+    const id = `w-${mode}`;
+    writeTeam({ ...team, workspace: id, pane: `${id}:p1` });
+    writeJson(join(teamDir(team.id), 'lead.json'), { key: 'lead', state: 'working', pid: process.pid });
+    const bin = join(temp, `bin-intact-${mode}`);
+    mkdirSync(bin);
+    const calls = join(bin, 'calls');
+    const remove = mode === 'present'
+      ? `${realGit} worktree remove '${team.worktree}' && echo '{"result":{}}'`
+      : `echo '{"error":{"code":"workspace_not_found"}}' >&2; exit 1`;
+    script(join(bin, 'herdr'), `echo "$*" >> '${calls}'
+[ "$*" = 'worktree remove --workspace ${id}' ] || exit 1
+${remove}`);
+    withPath(t, bin);
+    assert.match(closePlan(team.id), /Lead: live/);
+    assert.throws(() => closeTeam(team.id, false, false), /lead is still live or starting/);
+    assert.ok(!existsSync(calls));
+    assert.match(closeTeam(team.id, true, false), /Closed intact-/);
+    assert.equal(readFileSync(calls, 'utf8').trim(), `worktree remove --workspace ${id}`);
+    assert.ok(!existsSync(team.worktree));
+    assert.ok(existsSync(join(archiveFor(team.id), 'team.json')));
+  });
+});
+
 test('Herdr closes only the verified gone-team workspace, including with keep-worktree', async t => {
-  for (const mode of ['idle', 'keep', 'missing', 'vanished', 'other-path', 'label', 'own', 'busy', 'shell-and-command', 'other-cwd', 'extra-pane']) {
+  for (const mode of ['idle', 'deleted', 'literal-deleted', 'keep', 'missing', 'vanished', 'other-path', 'label', 'own', 'busy', 'shell-and-command', 'other-cwd', 'extra-pane']) {
     await t.test(mode, t => {
       const team = worktreeTeam(`herdr-${mode}`);
       git(team.repo, 'worktree', 'remove', team.worktree);
@@ -341,10 +367,12 @@ test('Herdr closes only the verified gone-team workspace, including with keep-wo
       const workspace = { workspace_id: id, label: 'other workspace', worktree, tab_count: 1, pane_count: mode === 'extra-pane' ? 2 : 1 };
       const output = (result: unknown) => `printf '%s\\n' '${JSON.stringify({ result })}'`;
       const notFound = `echo '{"error":{"code":"workspace_not_found"}}' >&2; exit 1`;
+      const cwd = mode === 'other-cwd' ? team.repo : ['deleted', 'literal-deleted'].includes(mode) ? `${team.worktree} (deleted)` : team.worktree;
+      if (mode === 'literal-deleted') mkdirSync(cwd);
       script(join(bin, 'herdr'), `echo "$*" >> '${calls}'
 case "$1 $2" in
   'workspace get') ${mode === 'missing' ? notFound : output({ workspace })};;
-  'pane list') ${output({ panes: [{ pane_id: pane, cwd: mode === 'other-cwd' ? team.repo : team.worktree }] })};;
+  'pane list') ${output({ panes: [{ pane_id: pane, cwd, foreground_cwd: cwd }] })};;
   'pane process-info') ${output({ process_info: { shell_pid: 100, foreground_process_group_id: mode === 'busy' ? 101 : 100, foreground_processes: ['busy', 'shell-and-command'].includes(mode) ? [{ pid: 101, name: 'other-pi' }] : [{ pid: 100, name: 'shell' }] } })};;
   'workspace close') ${mode === 'vanished' ? notFound : output({})};;
   *) exit 1;;
@@ -352,9 +380,10 @@ esac`);
       withPath(t, bin, { HERDR_WORKSPACE_ID: mode === 'own' ? id : undefined });
       const note = closeTeam(team.id, false, false, mode === 'keep');
       const commands = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
-      const closes = ['idle', 'keep', 'vanished'].includes(mode);
+      const closes = ['idle', 'deleted', 'keep', 'vanished'].includes(mode);
       assert.equal(commands.includes(`workspace close ${id}`), closes, note);
-      const detail = { idle: /Closed Herdr workspace/, keep: /Skipped Git cleanup[^]*Closed Herdr workspace/,
+      const detail = { idle: /Closed Herdr workspace/, deleted: /Closed Herdr workspace/, 'literal-deleted': /different directory/,
+        keep: /Skipped Git cleanup[^]*Closed Herdr workspace/,
         missing: /already closed/, vanished: /already closed/, 'other-path': /different checkout/, label: /identity could not be verified/,
         own: /this session’s workspace/, busy: /running other-pi/, 'shell-and-command': /running other-pi/, 'other-cwd': /different directory/, 'extra-pane': /2 panes/ }[mode]!;
       assert.match(note, detail);

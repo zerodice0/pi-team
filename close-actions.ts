@@ -90,6 +90,8 @@ export function mainCloseTool(pi: ExtensionAPI, refresh: () => void) {
   return { bulk, mode(enabled: boolean) { mode = enabled; sync(); }, load() { loader = true; sync(); } };
 }
 
+const mayChangeCheckout = (command: unknown) => typeof command === 'string' && /\b(?:git|herdr)\b/.test(command);
+
 export function registerCloseNotices(pi: ExtensionAPI, canClose: () => boolean) {
   let snapshot: string | undefined;
   let states = new Map<string, string>();
@@ -126,10 +128,10 @@ export function registerCloseNotices(pi: ExtensionAPI, canClose: () => boolean) 
     if (canClose()) sample(ctx.cwd, false);
   });
   pi.on('tool_call', (event, ctx) => {
-    if (event.toolName === 'bash' && canClose() && !snapshot) sample(ctx.cwd, false);
+    if (event.toolName === 'bash' && mayChangeCheckout(event.input.command) && canClose() && !snapshot) sample(ctx.cwd, false);
   });
   pi.on('tool_result', (event, ctx) => {
-    if (event.toolName !== 'bash' || !canClose()) return;
+    if (event.toolName !== 'bash' || !mayChangeCheckout(event.input.command) || !canClose()) return;
     // The Git operation can succeed even if a later command in the same bash call fails.
     const notices = sample(ctx.cwd, !!snapshot);
     if (notices.length) return { content: [...event.content, { type: 'text' as const, text: `\n[pi-team] ${notices.join('\n')}` }] };

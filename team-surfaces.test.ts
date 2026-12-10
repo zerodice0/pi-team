@@ -415,7 +415,7 @@ test('gone teams appear in status and at startup, not as stale or repeated on re
   }
 });
 
-test('bash results report each newly merged tip and gone state once, regardless of command text', async t => {
+test('Git and Herdr bash results report each newly merged tip and gone state once', async t => {
   const cwd = checkout('close-notices');
   emptyCommit(cwd);
   const team = closureFixture(cwd, 'notice-team');
@@ -424,24 +424,27 @@ test('bash results report each newly merged tip and gone state once, regardless 
   await installSession(s);
   t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
   await s.emit('session_start', { reason: 'startup' });
-  const result = async (isError = false) => {
-    const event = { toolName: 'bash', input: { command: './script' }, isError, content: [{ type: 'text', text: 'script result' }] };
+  const result = async (command: string, isError = false) => {
+    const event = { toolName: 'bash', input: { command }, isError, content: [{ type: 'text', text: 'script result' }] };
     await s.emit('tool_result', event);
     return event.content.map(block => block.text).join('');
   };
-  assert.equal(await result(), 'script result');
+  const gitStatus = '/usr/bin/git -C . status';
+  assert.equal(await result(gitStatus), 'script result');
   for (let n = 0; n < 2; n++) {
     emptyCommit(team.worktree);
     runGit(cwd, 'merge', '--ff-only', team.branch);
-    assert.match(await result(n > 0), /now merged into refs\/heads\/main[^]*ask the user whether to close/);
-    assert.equal(await result(), 'script result');
+    assert.equal(await result('./script'), 'script result', 'unrelated bash results do not sample the merge');
+    assert.match(await result(gitStatus, n > 0), /now merged into refs\/heads\/main[^]*ask the user whether to close/);
+    assert.equal(await result(gitStatus), 'script result');
     assert.equal(status(team).closing, undefined, 'merging does not signal that the active team is finished');
     assert.ok(getTeam(team.id));
   }
   runGit(cwd, 'worktree', 'remove', '--force', team.worktree);
   runGit(cwd, 'branch', '-d', team.branch);
-  assert.match(await result(), /worktree was removed outside pi-team[^]*gone: true/);
-  assert.equal(await result(), 'script result');
+  assert.equal(await result('echo target'), 'script result');
+  assert.match(await result('herdr worktree list'), /worktree was removed outside pi-team[^]*gone: true/);
+  assert.equal(await result(gitStatus), 'script result');
   assert.ok(getTeam(team.id));
 });
 

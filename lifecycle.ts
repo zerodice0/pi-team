@@ -541,9 +541,9 @@ export function setGoal(id: string, goal: string) {
 // What closing a team would do, for a confirmation before anything changes.
 const workspaceNotFound = (error: unknown) => errorCode(error) === 'workspace_not_found' || /"code"\s*:\s*"workspace_not_found"/.test(String(error));
 const workspaceCwd = (team: Team) => exists(team.repo) ? team.repo : dirname(root);
-function teamWorkspace(team: Team, facts: CloseFacts, confirmLead: boolean, lead = getLead(team.id)): { safe: boolean; absent?: boolean; note: string } {
+function goneTeamWorkspace(team: Team, facts: CloseFacts, confirmLead: boolean, lead = getLead(team.id)): { safe: boolean; note: string } {
   const id = team.workspace;
-  if (!id) return { safe: false, absent: true, note: '' };
+  if (!id) return { safe: false, note: '' };
   const keep = (reason: string) => ({ safe: false, note: `Keep Herdr workspace ${id}: ${reason}.` });
   if (id === process.env.HERDR_WORKSPACE_ID || process.env.HERDR_PANE_ID?.startsWith(`${id}:`)) return keep('it is this session’s workspace');
   if (teams().some(t => t.id !== team.id && (t.workspace === id || t.hostWorkspace === id))) return keep('another team references it');
@@ -560,7 +560,11 @@ function teamWorkspace(team: Team, facts: CloseFacts, confirmLead: boolean, lead
     if (panes?.length !== 1 || !team.pane || panes[0].pane_id !== team.pane) return keep('its original pane could not be verified');
     const pane = panes[0];
     const paths = [pane.cwd, pane.foreground_cwd].filter((path): path is string => !!path);
-    if (paths.some(path => !sameCheckoutPath(path, team.worktree))) return keep(`pane ${pane.pane_id} is using a different directory`);
+    // Linux reports a removed cwd with this suffix. A real directory with that name is not the team's checkout.
+    const deleted = ' (deleted)';
+    const matches = (path: string) => sameCheckoutPath(path, team.worktree) ||
+      (path.endsWith(deleted) && !exists(path) && sameCheckoutPath(path.slice(0, -deleted.length), team.worktree));
+    if (paths.some(path => !matches(path))) return keep(`pane ${pane.pane_id} is using a different directory`);
     if (!paths.length && !w.worktree) return keep('its checkout could not be verified');
     const { process_info: info } = herdr<{ process_info: { shell_pid?: number; foreground_process_group_id?: number;
       foreground_processes?: { pid: number; name?: string }[] } }>(cwd, 'pane', 'process-info', '--pane', pane.pane_id);
@@ -574,7 +578,7 @@ function teamWorkspace(team: Team, facts: CloseFacts, confirmLead: boolean, lead
     }
     return { safe: true, note: `Close Herdr workspace ${id} (pane ${pane.pane_id}${knownLead ? ', live team lead' : ', idle shell'}).` };
   } catch (error) {
-    if (workspaceNotFound(error)) return { safe: false, absent: true, note: `Herdr workspace ${id} is already closed.` };
+    if (workspaceNotFound(error)) return { safe: false, note: `Herdr workspace ${id} is already closed.` };
     return keep(`could not verify it: ${String(error)}`);
   }
 }
@@ -604,7 +608,7 @@ export function closePlan(id: string, keepWorktree = false, confirmLead = false)
       (facts.repo === 'missing' ? 'Repository is missing; skips Git cleanup.' : 'Cannot close: Git state could not be verified.');
     return [...header, `Worktree ${team.worktree}: already removed outside pi-team`, branchState(team, facts),
       `${facts.gone || facts.repo === 'missing' ? `${archive} ` : ''}${action}`,
-      (facts.gone || facts.repo === 'missing') && teamWorkspace(team, facts, confirmLead).note].filter(Boolean).join('\n');
+      (facts.gone || facts.repo === 'missing') && goneTeamWorkspace(team, facts, confirmLead).note].filter(Boolean).join('\n');
   }
   if (facts.worktree !== 'present') return [...header, branchState(team, facts), facts.worktree === 'unregistered'
     ? `Worktree ${team.worktree} is not registered with Git. With --keep-worktree only: ${archive} Leaves the directory, branch and workspace alone.`
@@ -614,8 +618,7 @@ export function closePlan(id: string, keepWorktree = false, confirmLead = false)
   return [...header, `${branchState(team, facts)}; uncommitted changes besides artifacts/: ${dirty}`,
     keepWorktree
       ? `${archive} Keeps the worktree ${team.worktree} and branch ${team.branch}.`
-      : `${archive} Removes the worktree ${team.worktree}${facts.merged ? ` and deletes the merged branch ${team.branch}` : ''}. This cannot be undone.`,
-    !keepWorktree && teamWorkspace(team, facts, confirmLead).note].filter(Boolean).join('\n');
+      : `${archive} Removes the worktree ${team.worktree}${facts.merged ? ` and deletes the merged branch ${team.branch}` : ''}. This cannot be undone.`].join('\n');
 }
 function needsLeadConfirmation(team: Team, lead = getLead(team.id)) {
   return isLive(lead) || (!lead && !!team.workspace && Date.now() - team.createdAt < 10_000);
@@ -697,18 +700,14 @@ export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boo
   });
   const resultNotes: string[] = [];
   if (!missing && !keepWorktree) try {
-    const workspace = teamWorkspace(team, facts, confirmLead, lead);
-    if (team.workspace && workspace.safe) {
+    if (team.workspace) {
       try { herdr(team.repo, 'worktree', 'remove', '--workspace', team.workspace); }
       catch (e) {
         if (!workspaceNotFound(e)) throw e;
         // A user can close the workspace before removing the checkout.
         git(team.repo, ['worktree', 'remove', team.worktree]);
       }
-    } else {
-      if (workspace.note) resultNotes.push(workspace.note);
-      git(team.repo, ['worktree', 'remove', team.worktree]);
-    }
+    } else git(team.repo, ['worktree', 'remove', team.worktree]);
   } catch (e) {
     // Put the record back under the same locks that archiving used, so a concurrent start or resume sees
     // either the whole team or none of it.
@@ -748,7 +747,7 @@ export function closeTeam(id: string, confirmLead: boolean, confirmUnmerged: boo
     } else resultNotes.push('Skipped Git worktree removal (not registered).');
     if (team.workspace) {
       const current = closeFacts(team);
-      const workspace = current.gone || (current.repo === 'missing' && current.worktree === 'missing') ? teamWorkspace(team, current, confirmLead, lead) :
+      const workspace = current.gone || (current.repo === 'missing' && current.worktree === 'missing') ? goneTeamWorkspace(team, current, confirmLead, lead) :
         { safe: false, note: `Keep Herdr workspace ${team.workspace}: the checkout state changed.` };
       if (workspace.safe) {
         try { herdr(workspaceCwd(team), 'workspace', 'close', team.workspace); resultNotes.push(`Closed Herdr workspace ${team.workspace}.`); }
