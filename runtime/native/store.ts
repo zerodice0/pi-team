@@ -26,6 +26,14 @@ export interface RunSpec {
   sessionFile?: string;
   runtime?: 'acp:agy';
   acp?: { model?: string; effort?: AcpEffort; exposeTools: string[] };
+  /** The git worktree pi-team made for this run, or for the run it resumes. cwd is inside it. */
+  worktree?: {
+    path: string;       // realpath of the worktree root
+    branch: string;     // the branch checked out there
+    repo: string;       // the main checkout, found through the git common dir
+    baseCommit: string; // full commit id the branch started from
+    createdBy: string;  // run id that first created it; a resume copies the original value
+  };
   createdAt: number;
   /** The process the launcher started, and its start time. Signals go to this, not to the pid in status.json, which the member rewrites. */
   pid?: number; identity?: string;

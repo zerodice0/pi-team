@@ -2,8 +2,6 @@
 // together stay under 2,500 characters (the pi-subagents tools they replace take about 4,900), and every
 // result is a few short lines: what the model reads here is paid on every later turn.
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { realpathSync } from 'node:fs';
-import { isAbsolute, relative, sep } from 'node:path';
 import { Type } from 'typebox';
 import { clip } from '../../fence.ts';
 import { memberActions, setMemberActions, type MemberActions } from '../actions.ts';
@@ -11,7 +9,7 @@ import { readText } from '../../registry.ts';
 import { sendControl } from './control.ts';
 import { resultMessage, type RunDelivery } from './delivery.ts';
 import { endRun, killTiming } from './terminate.ts';
-import { quotaPercent } from '../runs-view.ts';
+import { insideFolder, quotaPercent } from '../runs-view.ts';
 import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
 import { currentStatus, findRun, isLiveState, listRuns, runFile, sessionsDir, type RunRecord, type RunSpec } from './store.ts';
 
@@ -26,10 +24,6 @@ export interface MemberToolDeps {
 const text = (value: string) => ({ content: [{ type: 'text' as const, text: value }], details: {} });
 const minutes = (value?: number) => value && value > 0 ? Math.round(value * 60_000) : undefined;
 const ago = (at: number, now = Date.now()) => { const s = Math.max(0, Math.round((now - at) / 1000)); return s < 120 ? `${s}s` : s < 7200 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`; };
-// status.json is rewritable by the member, so a session file it names counts only inside the team's own sessions folder.
-const inFolder = (file: string, folder: string) => {
-  try { const rel = relative(realpathSync(folder), realpathSync(file)); return !!rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); } catch { return false; }
-};
 export function statusLine(r: RunRecord, now = Date.now()) {
   const s = r.status;
   const since = isLiveState(s.state) ? s.startedAt ?? r.spec.createdAt : s.endedAt ?? s.at;
@@ -83,7 +77,7 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     const old = own(run);
     if (isLiveState(old.status.state)) throw new Error(`Run ${old.runId} is still ${old.status.state}; use member_steer.`);
     const sessionFile = old.status.sessionFile ?? old.spec.sessionFile;
-    if (!sessionFile || !inFolder(sessionFile, sessionsDir(old.team))) throw new Error(`Run ${old.runId} has no session of this team to resume.`);
+    if (!sessionFile || !insideFolder(sessionFile, sessionsDir(old.team))) throw new Error(`Run ${old.runId} has no session of this team to resume.`);
     const prepared = deps.prepare(old.spec.role, ctx, old.spec.skills);
     if (!!prepared.definition.acp !== (old.spec.runtime === 'acp:agy')) throw new Error(`Run ${run} uses a different runtime from the current role; start a new run instead.`);
     const { skipped } = prepared.definition;

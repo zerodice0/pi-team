@@ -3,7 +3,7 @@
 // that use it (a lead, main mode, a member); every other session loads only config.ts and runs-view.ts.
 // See runtime/README.md.
 export * from './config.ts';
-export { openRuns, quotaPercent, teamRun, teamRunsReader, type RunView } from './runs-view.ts';
+export { openRuns, quotaPercent, runWorktree, teamRun, teamRunsReader, type RunView } from './runs-view.ts';
 export { memberActions, type MemberActions } from './actions.ts';
 export { readLive, runFolder, SessionTail, summarize, type LiveSnapshot, type SessionRecord, type Summary } from './viewer-data.ts';
 // Types only: erased at run time, so importing them loads nothing.

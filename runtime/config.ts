@@ -28,6 +28,12 @@ export const LEGACY_MEMBER_CACHE_ENV = 'PI_SUBAGENT_CACHE_RETENTION';
 /** Tools a lead or main session delegates with. */
 export const MEMBER_TOOLS = ['member_run', 'member_resume', 'member_steer', 'member_stop', 'member_status', 'member_wait'] as const;
 
+/** Member worktrees live under this subfolder, separate from worktrees made by /team start. */
+export const MEMBER_WORKTREE_DIR = 'members';
+// These variables can make git launched from a hook act on the hook's repository instead of its cwd.
+// GIT_CONFIG_* are not cleared, even if a user's config sets core.worktree.
+export const gitLocation = /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|PREFIX)$/;
+
 /** A run folder under a team, and a member's result file in it. */
 export const RUN_FOLDER = /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,40}\/runs(?:\/|$)/;
 export const memberResultPath = (path: string) => /(?:^|\/)\.pi\/agent\/teams\/[a-z0-9-]{1,40}\/runs\/r-[0-9a-z]+-[0-9a-f]{6}\/result\.md$/.test(path);

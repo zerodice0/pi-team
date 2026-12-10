@@ -8,7 +8,7 @@ import type { AgyHost } from '../acp/hello.ts';
 import { clip, plainText } from '../../fence.ts';
 import { processIdentity, writeAtomic } from '../../registry.ts';
 import { maskSecrets } from '../../step.ts';
-import { maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
+import { gitLocation, maxMembersPerHost, MEMBER_ENV, NATIVE_MEMBER_ENV, RUN_DIR_ENV } from '../config.ts';
 import { agyHostFailure, createRunDir, currentStatus, isLiveState, liveRunsOnHost, newRunId, readSpec, readStatus, runDir, runFile, runIds, sessionsDir, writeStatus, withHostLock, type RunSpec } from './store.ts';
 
 /** Everything the child needs, prepared by the caller from the team's preset. */
@@ -69,9 +69,6 @@ export function childArgs(spec: RunSpec, request: LaunchRequest) {
     ...(request.resume ? ['--session', request.resume.sessionFile] : ['--session-dir', sessionsDir(spec.team), '--session-id', spec.runId]),
   ];
 }
-// Variables that point git at another repository; a parent started from a git hook has them, and a member's git
-// would then work on the parent's repository instead of its worktree. GIT_CONFIG_* stay, even a user's core.worktree in them.
-const gitLocation = /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|PREFIX)$/;
 export function childEnv(spec: RunSpec, request: LaunchRequest, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {

@@ -10,7 +10,7 @@ import { loadPiParts, piKit, plainKit, type Kit, type PiParts } from './viewer-r
 const HUB_REFRESH_MS = 1000;
 const EXPAND_KEY = 'app.tools.expand';
 
-export async function showViewer(ctx: ExtensionContext, team: string, current: () => ExtensionContext) {
+export async function showViewer(ctx: ExtensionContext, team: string, current: () => ExtensionContext, options?: { runId?: string; readOnly?: boolean }) {
   let parts: PiParts | undefined;
   try { parts = await loadPiParts(); } catch { parts = undefined; }
   // A screen that covers the conversation has no use for the working indicator drawn behind it.
