@@ -1,18 +1,19 @@
+import { statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { hostPresetLayout, hostPresetsPath, presetCatalog, presetObject, routeFields, validatePresetCandidate, type Role } from './presets.ts';
-import { locked, namePattern, readJson, writeAtomic } from './registry.ts';
+import { errorCode, locked, namePattern, readJson, realConfigPath, writeAtomic } from './registry.ts';
 
 type Document = Record<string, unknown>;
-type Route = { models: string[] } | { runtime: 'acp:agy'; agyModel?: string; effort?: Role['effort'] };
-export type PresetEdit = { create: string; base: string } | { preset: string; slot: string; models: string[] } |
+type Route = { models: string[] } | { runtime: 'acp:agy'; agyModel?: string | null; effort?: Role['effort'] };
+export type PresetEdit = { create: string; base: string } | { preset: string; slot: string; models: string[] | null } |
   { preset: string; role: string; route: Route | null };
 const own = (obj: Document, key: string) => Object.hasOwn(obj, key) ? obj[key] : undefined;
 const asObject = (value: unknown, label: string): Document => {
   if (!presetObject(value)) throw new Error(`${label} must be an object.`);
   return value;
 };
-export function readHostPresetFile(): Document {
-  const data = readJson<unknown>(hostPresetsPath);
+export function readHostPresetFile(path = hostPresetsPath): Document {
+  const data = readJson<unknown>(path);
   return data === undefined ? {} : asObject(data, 'Device presets');
 }
 function versionTwo(source: Document): Document {
@@ -53,11 +54,14 @@ export function editHostPresets(source: Document, edit: PresetEdit): Document {
   const def = child(presets, preset);
   if ('slot' in edit) {
     if (!Object.hasOwn(layout.slots, edit.slot)) throw new Error(`Unknown slot: ${edit.slot}.`);
-    if (isDeepStrictEqual(layout.slots[edit.slot], edit.models)) return source;
+    if (edit.models !== null && isDeepStrictEqual(layout.slots[edit.slot], edit.models)) return source;
     const slots = child(def, 'slots');
+    if (edit.models === null && !Object.hasOwn(slots, edit.slot)) return source;
     delete slots[edit.slot];
     const inherited = hostPresetLayout(draft, preset).layout!.slots[edit.slot];
-    if (!isDeepStrictEqual(inherited, edit.models)) {
+    if (edit.models === null) {
+      if (inherited === undefined) throw new Error(`${edit.slot} has no inherited slot to restore.`);
+    } else if (!isDeepStrictEqual(inherited, edit.models)) {
       Object.defineProperty(slots, edit.slot, { value: [...edit.models], writable: true, enumerable: true, configurable: true });
     }
     removeEmpty(def, 'slots', slots);
@@ -80,7 +84,8 @@ export function editHostPresets(source: Document, edit: PresetEdit): Document {
     } else {
       if (inherited?.runtime !== 'acp:agy') role.runtime = 'acp:agy';
       if (inherited?.models?.length) role.models = [];
-      if (edit.route.agyModel !== undefined && edit.route.agyModel !== inherited?.agyModel) role.agyModel = edit.route.agyModel;
+      const model = edit.route.agyModel;
+      if (model !== undefined && (model ?? undefined) !== (inherited?.agyModel ?? undefined)) role.agyModel = model;
       if (edit.route.effort !== undefined && edit.route.effort !== inherited?.effort) role.effort = edit.route.effort;
     }
     if (Object.keys(role).length) Object.defineProperty(roles, edit.role, { value: role, writable: true, enumerable: true, configurable: true });
@@ -132,10 +137,17 @@ export function validateHostPresetEdit(before: Document, after: Document, cwd?: 
 export function saveHostPresetFile(before: Document, draft: Document, cwd: string) {
   if (!presetChanges(before, draft).length) return false;
   return locked(`${hostPresetsPath}.lock`, () => {
-    const current = readHostPresetFile();
+    const target = realConfigPath(hostPresetsPath);
+    let mode: number | undefined;
+    try {
+      const stat = statSync(target);
+      if (!stat.isFile()) throw new Error(`Device presets target is not a regular file: ${target}`);
+      mode = stat.mode & 0o7777;
+    } catch (e) { if (errorCode(e) !== 'ENOENT') throw e; }
+    const current = readHostPresetFile(target);
     if (!isDeepStrictEqual(current, before)) throw new Error('Device presets changed on disk. Reopen settings before saving.');
     validateHostPresetEdit(current, draft, cwd);
-    writeAtomic(hostPresetsPath, `${JSON.stringify(versionTwo(draft), null, 2)}\n`);
+    writeAtomic(target, `${JSON.stringify(versionTwo(draft), null, 2)}\n`, true, mode);
     return true;
   });
 }

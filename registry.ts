@@ -1,4 +1,4 @@
-import { appendFileSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { visibleWidth } from '@earendil-works/pi-tui';
@@ -162,11 +162,14 @@ export function exists(path: string) {
   try { lstatSync(path); return true; }
   catch (e) { if (errorCode(e) === 'ENOENT') return false; throw e; }
 }
-export function writeAtomic(path: string, value: string, createParent = true) {
+export function writeAtomic(path: string, value: string, createParent = true, mode?: number) {
   if (createParent) mkdir(dirname(path));
   const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  try { writeFileSync(tmp, value, { mode: 0o600, flag: 'wx' }); renameSync(tmp, path); }
-  finally { remove(tmp); }
+  try {
+    writeFileSync(tmp, value, { mode: 0o600, flag: 'wx' });
+    if (mode !== undefined) chmodSync(tmp, mode);
+    renameSync(tmp, path);
+  } finally { remove(tmp); }
 }
 export function remove(path: string) {
   try { unlinkSync(path); } catch (e) { if (errorCode(e) !== 'ENOENT') throw e; }
@@ -180,7 +183,7 @@ export const hostPreset = () => readJson<MainConfig>(mainConfigPath)?.preset || 
 export type MainConfigObject = Record<string, unknown>;
 const notObject = () => new Error('Invalid Pi teams/main.json configuration.');
 // The file a path stands for. A symlink is followed, also a dangling one, so an edit never replaces the link itself.
-function realConfigPath(path: string) {
+export function realConfigPath(path: string) {
   if (!exists(path)) return path;
   try { return realpathSync(path); }
   catch (e) {

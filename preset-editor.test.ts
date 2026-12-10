@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { editHostPresets, presetChanges, readHostPresetFile, saveHostPresetFile, validateHostPresetEdit } from './preset-editor.ts';
 import { hostPresetLayout, hostPresetsPath, presetCatalog, readPresets } from './presets.ts';
-import { hostPreset, mainConfigPath, readJson, remove, teamDir, writeJson } from './registry.ts';
+import { hostPreset, mainConfigPath, mkdir, readJson, remove, teamDir, writeJson } from './registry.ts';
 import { readOverrides } from './overrides.ts';
 import { routesView } from './routes-view.ts';
 import type { RouteTarget } from './routing.ts';
@@ -98,12 +98,47 @@ test('saving validates before writing, keeps the repository layer and running te
   assert.ok(!existsSync(hostPresetsPath));
   assert.equal(saveHostPresetFile({}, draft, cwd), true);
   assert.deepEqual(readHostPresetFile(), draft);
+  assert.equal(statSync(hostPresetsPath).mode & 0o777, 0o600);
   assert.deepEqual(readPresets(cwd, 'captured').mix, original);
   assert.match(readPresets(cwd).mix.orchestrator.models[0], /:high$/);
   assert.match(presetCatalog().presets.mix.orchestrator.models[0], /:low$/);
   assert.equal(readFileSync(repoPath, 'utf8'), repoContents);
   assert.throws(() => saveHostPresetFile({}, editHostPresets({}, slot(['sol:medium'])), cwd), /changed on disk/);
   assert.deepEqual(readHostPresetFile(), draft);
+});
+
+test('saving through a relative symlink replaces its target and preserves the mode', t => {
+  const cwd = fixture(t);
+  const target = join(cwd, 'shared-presets.json');
+  const link = relative(dirname(hostPresetsPath), target);
+  writeJson(target, empty);
+  chmodSync(target, 0o664);
+  mkdir(dirname(hostPresetsPath));
+  symlinkSync(link, hostPresetsPath);
+  const inode = statSync(target).ino;
+  const draft = editHostPresets(empty, slot(['opus:low']));
+  assert.equal(saveHostPresetFile(empty, draft, cwd), true);
+  assert.ok(lstatSync(hostPresetsPath).isSymbolicLink());
+  assert.equal(readlinkSync(hostPresetsPath), link);
+  assert.notEqual(statSync(target).ino, inode);
+  assert.equal(statSync(target).mode & 0o777, 0o664);
+  assert.deepEqual(readJson(target), draft);
+});
+
+test('saving to a regular file preserves the mode and a dangling symlink gets a private target', t => {
+  const cwd = fixture(t);
+  writeJson(hostPresetsPath, empty);
+  chmodSync(hostPresetsPath, 0o640);
+  const draft = editHostPresets(empty, slot(['opus:low']));
+  assert.equal(saveHostPresetFile(empty, draft, cwd), true);
+  assert.equal(statSync(hostPresetsPath).mode & 0o777, 0o640);
+  remove(hostPresetsPath);
+  const target = join(cwd, 'missing.json');
+  symlinkSync(target, hostPresetsPath);
+  assert.equal(saveHostPresetFile({}, draft, cwd), true);
+  assert.ok(lstatSync(hostPresetsPath).isSymbolicLink());
+  assert.equal(statSync(target).mode & 0o777, 0o600);
+  assert.deepEqual(readJson(target), draft);
 });
 
 test('legacy flat host presets keep their replacement behavior after a version 2 edit', () => {
@@ -153,6 +188,107 @@ function terminal(cwd: string) {
   return { ctx, pi, render, key, reopen, confirmations, respond: (...reply: (string | boolean | undefined)[]) => answers.push(...reply) };
 }
 const down = '\x1b[B', left = '\x1b[D', shiftUp = '\x1b[1;2A', esc = '\x1b', enter = '\r', tab = '\t';
+
+test('the session tab shows scope text when only the main or lead scope is available', async t => {
+  const cwd = fixture(t);
+  for (const [scope, label] of [[{ main: 'single-session' }, 'main mode mix'], [{ team: 'single-team' }, 'example team']] as const) {
+    const ui = terminal(cwd);
+    const target: RouteTarget = { cwd, scope, label, roles: { task: { models: ['mock/next:medium'] } } };
+    const closed = routesView(ui.pi, ui.ctx, () => [target], { cwd });
+    assert.ok(ui.render().includes(`Scope: ${label}`));
+    ui.key(esc);
+    await closed;
+  }
+});
+
+test('the device list indicates hidden entries at the top and bottom', async t => {
+  const cwd = fixture(t);
+  const ui = terminal(cwd);
+  const closed = routesView(ui.pi, ui.ctx, () => [], { cwd, tab: 'device', preset: 'mix' });
+  assert.match(ui.render(), /1–\d+ of \d+\s+↓ more below/);
+  assert.doesNotMatch(ui.render(), /↑ more above/);
+  ui.key(...Array<string>(24).fill(down));
+  assert.match(ui.render(), /↑ more above\s+↓ more below/);
+  ui.key(...Array<string>(100).fill(down));
+  assert.match(ui.render(), /↑ more above/);
+  assert.doesNotMatch(ui.render(), /↓ more below/);
+  ui.key(esc);
+  await closed;
+});
+
+test('device routes distinguish local resets, inherited overrides, and device slots used by roles', async t => {
+  const cwd = fixture(t);
+  const ui = terminal(cwd);
+  const parent = editHostPresets(editHostPresets(empty, slot(['opus:low'])), { preset: 'mix', role: 'task', route: { models: ['opus:medium'] } });
+  const baseline = editHostPresets(parent, { create: 'studio', base: 'mix' });
+  writeJson(hostPresetsPath, baseline);
+  const closed = routesView(ui.pi, ui.ctx, () => [], { cwd, tab: 'device', preset: 'studio' });
+  const leadingSlots = Object.keys(hostPresetLayout(baseline, 'studio').layout!.slots).length;
+  assert.match(ui.render(), /slot lead.*\[inherited device: mix\]/);
+  assert.match(ui.render(), /role orchestrator.*\[via @lead: device mix\]/);
+  assert.match(ui.render(), /role task.*\[inherited device: mix\]/);
+  ui.key(...Array<string>(leadingSlots + 1).fill(down), enter);
+  assert.doesNotMatch(ui.render(), /r: inherit/);
+  await ui.reopen('+', 'opus  (...)', 'high');
+  assert.match(ui.render(), /role task.*\[device\]/);
+  assert.match(ui.render(), /r: inherit/);
+  ui.key('r');
+  assert.match(ui.render(), /role task.*\[inherited device: mix\]/);
+  assert.doesNotMatch(ui.render(), /unsaved changes/);
+  ui.key(esc);
+  await ui.reopen('p', 'mix');
+  assert.match(ui.render(), /slot lead.*\[device\]/);
+  ui.key(enter, 'r');
+  assert.match(ui.render(), /slot lead.*\[shipped\]/);
+  ui.key('s', enter, esc, esc);
+  await closed;
+  const updated = readHostPresetFile();
+  assert.equal(hostPresetLayout(updated, 'mix').layout!.slotSources.has('lead'), false);
+  assert.match(JSON.stringify(updated), /opus:medium/);
+});
+
+test('legacy migration is shown in the review before the host file is converted', async t => {
+  const cwd = fixture(t);
+  const ui = terminal(cwd);
+  const legacy = { studio: { orchestrator: { models: ['mock/lead:low'] } } };
+  writeJson(hostPresetsPath, legacy);
+  const closed = routesView(ui.pi, ui.ctx, () => [], { cwd, tab: 'device', preset: 'studio' });
+  assert.match(ui.render(), /role orchestrator.*\[device definition\]/);
+  ui.key(enter, left, 's');
+  assert.match(ui.render(), /legacy flat → version 2.*replace: true/);
+  assert.deepEqual(readHostPresetFile(), legacy);
+  ui.key(enter, esc, esc);
+  await closed;
+  assert.deepEqual(readHostPresetFile(), { version: 2, presets: { studio: { replace: true, roles: { orchestrator: { models: ['mock/lead:minimal'] } } } } });
+});
+
+test('blank agy model uses the CLI default even when the route inherits a model ID', async t => {
+  const cwd = fixture(t);
+  const ui = terminal(cwd);
+  const parent = editHostPresets(empty, { preset: 'mix', role: 'task', route: { runtime: 'acp:agy', agyModel: 'sample', effort: 'low' } });
+  const baseline = editHostPresets(parent, { create: 'studio', base: 'mix' });
+  writeJson(hostPresetsPath, baseline);
+  const closed = routesView(ui.pi, ui.ctx, () => [], { cwd, tab: 'device', preset: 'studio' });
+  const leadingSlots = Object.keys(hostPresetLayout(baseline, 'studio').layout!.slots).length;
+  ui.key(...Array<string>(leadingSlots + 1).fill(down), enter);
+  assert.match(ui.render(), /acp:agy.*sample.*low/);
+  await ui.reopen('a', undefined);
+  assert.match(ui.render(), /acp:agy.*sample.*low/);
+  await ui.reopen('a', '', 'Keep current or use the default');
+  assert.match(ui.render(), /acp:agy.*\(default model\).*low/);
+  assert.match(ui.render(), /role task.*\[device\].*\[inherited device: mix\]/);
+  ui.key('s', enter);
+  const saved = readHostPresetFile();
+  assert.deepEqual(saved.presets, { ...parent.presets as object, studio: { extends: 'mix', roles: { task: { agyModel: null } } } });
+  assert.equal(presetCatalog(undefined, saved).presets.studio.task.agyModel, undefined);
+  assert.equal(presetCatalog(undefined, saved).presets.studio.task.effort, 'low');
+  ui.key('r');
+  assert.match(ui.render(), /acp:agy.*sample.*low/);
+  ui.key(esc);
+  ui.respond(true);
+  ui.key(esc);
+  await closed;
+});
 
 test('tabs keep temporary session adjustments separate from staged device edits', async t => {
   const cwd = fixture(t);

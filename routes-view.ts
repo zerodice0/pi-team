@@ -60,7 +60,7 @@ export async function routesView(pi: ExtensionAPI, ctx: ExtensionContext, target
           refresh();
           const t = list.length ? target() : undefined;
           const body: Line[] = [];
-          if (t) body.push({ left: [['  '], ['Scope: ', 'dim'], [list.length > 1 ? `${Math.min(ti + 1, list.length)}/${list.length} ` : '', 'dim'], [t.label, 'name']] });
+          if (t) body.push({ left: [['  '], ['Scope: ', 'dim'], ...(list.length > 1 ? [[`${Math.min(ti + 1, list.length)}/${list.length} `, 'dim'] as Segment] : []), [t.label, 'name']] });
           if (!t) body.push({ left: [['  '], ['Nothing to route: turn on /team main <preset> or start a team.', 'label']] });
           else {
             const wRole = Math.max(4, ...rows.map(r => r.role.length));

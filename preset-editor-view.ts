@@ -1,8 +1,9 @@
+import { existsSync } from 'node:fs';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { matchesKey } from '@earendil-works/pi-tui';
 import { oneLine, wrap, type Line, type Segment, type Tone } from './frame.ts';
 import { editHostPresets, presetChanges, readHostPresetFile, roleCandidates, saveHostPresetFile, validateHostPresetEdit } from './preset-editor.ts';
-import { hostPresetLayout, levels, presetCatalog, unknownPreset, type Role } from './presets.ts';
+import { hostPresetLayout, hostPresetsPath, levels, presetCatalog, unknownPreset, type Role } from './presets.ts';
 import { hostPreset, setHostPreset } from './registry.ts';
 
 export const presetSaveScope = [
@@ -17,7 +18,6 @@ const keyIs = (input: string, key: Parameters<typeof matchesKey>[1]) => matchesK
 const line = (text: string, tone: Tone = 'label'): Line => ({ left: [[oneLine(text), tone]] });
 const getEffort = (model: string) => model.slice(model.lastIndexOf(':') + 1);
 const getId = (model: string) => model.slice(0, model.lastIndexOf(':'));
-const hostOrDefault = (host: boolean) => host ? '[device]' : '[shipped]';
 
 type Item = { kind: 'slot' | 'role'; name: string };
 export type DeviceAction = () => Promise<'close' | void>;
@@ -27,6 +27,7 @@ export type DeviceAction = () => Promise<'close' | void>;
 export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?: string) {
   let baseline: ReturnType<typeof readHostPresetFile> = {};
   let draft = baseline;
+  let legacyFile = false;
   let preset = initial ?? '';
   let menuIndex = 0, candidateIndex = 0, reviewOffset = 0;
   let item: Item | undefined;
@@ -40,10 +41,42 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
   const dialog = (fn: DeviceAction): DeviceAction => async () => { try { return await fn(); } catch (e) { fail(e); } };
   const changes = () => presetChanges(baseline, draft);
   const names = () => hostPresetLayout(draft).names;
-  let cached: { draft: typeof draft; preset: string; layout: NonNullable<ReturnType<typeof hostPresetLayout>['layout']> } | undefined;
-  const layout = () => {
-    if (cached?.draft !== draft || cached.preset !== preset) cached = { draft, preset, layout: hostPresetLayout(draft, preset).layout! };
-    return cached.layout;
+  type Source = { text: string; local: boolean; resettable: boolean };
+  let cached: { draft: typeof draft; preset: string; layout: NonNullable<ReturnType<typeof hostPresetLayout>['layout']>; sources: Map<string, Source> } | undefined;
+  const viewData = () => {
+    if (cached?.draft !== draft || cached.preset !== preset) cached = { draft, preset, layout: hostPresetLayout(draft, preset).layout!, sources: new Map() };
+    return cached;
+  };
+  const layout = () => viewData().layout;
+  const reset = (entry: Item) => editHostPresets(draft, entry.kind === 'slot'
+    ? { preset, slot: entry.name, models: null } : { preset, role: entry.name, route: null });
+  const origin = (entry: Item): Source => {
+    const data = viewData();
+    const key = `${entry.kind}:${entry.name}`;
+    const prior = data.sources.get(key);
+    if (prior) return prior;
+    const { slotSources, roleSources, roles } = data.layout;
+    const slotAt = slotSources.get(entry.name);
+    const from = entry.kind === 'slot' ? new Set(slotAt ? [slotAt] : []) : new Set(roleSources.get(entry.name)?.values());
+    const local = from.delete(preset);
+    let resettable = false;
+    if (local) {
+      // Legacy replacements and host-only definitions can have no lower route to restore.
+      try { resettable = reset(entry) !== draft; } catch { /* show the definition without a reset hint */ }
+    }
+    const labels = local ? [resettable ? '[device]' : '[device definition]'] : [];
+    for (const at of from) labels.push(`[inherited device: ${at}]`);
+    const role = entry.kind === 'role' ? roles[entry.name] : undefined;
+    if (role && role.runtime !== 'acp:agy') {
+      const models = typeof role.models === 'string' ? [role.models] : Array.isArray(role.models) ? role.models : [];
+      for (const model of new Set(models)) {
+        const at = typeof model === 'string' && model.startsWith('@') ? slotSources.get(model.slice(1)) : undefined;
+        if (at) labels.push(`[via ${model}: device ${at}]`);
+      }
+    }
+    const source = { text: labels.join(' ') || '[shipped]', local, resettable };
+    data.sources.set(key, source);
+    return source;
   };
   const entries = () => [
     ...Object.keys(layout().slots).map(name => ({ kind: 'slot' as const, name })),
@@ -52,6 +85,7 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
   const choose = (name: string) => { preset = name; menuIndex = candidateIndex = 0; item = undefined; say(''); };
   try {
     baseline = draft = readHostPresetFile();
+    legacyFile = baseline.version === undefined && existsSync(hostPresetsPath);
     const choices = names();
     const fallback = hostPreset();
     choose(initial && choices.includes(initial) ? initial : fallback && choices.includes(fallback) ? fallback : choices[0]);
@@ -96,13 +130,13 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
     if (item!.name === 'orchestrator' || role.readOnly || role.mcp !== undefined) {
       throw new Error('acp:agy requires a writable member role without mcp.');
     }
-    const model = await ctx.ui.input('agy model ID (blank keeps the current setting or uses the default)', role.agyModel ?? '');
+    const model = await ctx.ui.input(`agy model ID (current: ${oneLine(role.agyModel ?? 'CLI default')}; blank uses CLI default)`);
     if (model === undefined) return;
     const keep = 'Keep current or use the default';
     const effort = await ctx.ui.select('agy effort', [keep, ...agyEfforts]);
     if (!effort) return;
     draft = editHostPresets(draft, { preset, role: item!.name, route: { runtime: 'acp:agy',
-      agyModel: model.trim() || role.agyModel, effort: effort === keep ? role.effort : effort as Role['effort'] } });
+      agyModel: model.trim() || null, effort: effort === keep ? role.effort : effort as Role['effort'] } });
     say('');
   });
   const pickPreset = dialog(async () => {
@@ -148,13 +182,14 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
   const save = () => {
     saveHostPresetFile(baseline, draft, cwd);
     baseline = draft;
+    legacyFile = false;
     reviewing = false;
     applied = presetSaveScope;
     say('Device presets saved.', 'good');
   };
-  const rowFor = (i: number, selected: number, label: string, value: string, source?: boolean): Line => ({
+  const rowFor = (i: number, selected: number, label: string, value: string, source?: Source): Line => ({
     left: [[i === selected ? '▌ ' : '  ', 'title'], [oneLine(label), i === selected ? 'name' : 'label', i === selected],
-      ...(source === undefined ? [] : [[`  ${hostOrDefault(source)}`, source ? 'warn' : 'dim'] as Segment]), ['  '], [oneLine(value), 'label']],
+      ...(source ? [[`  ${source.text}`, source.local ? 'warn' : 'dim'] as Segment] : []), ['  '], [oneLine(value), 'label']],
   });
   function render(width: number, height: number) {
     const fit = (text: string, tone: Tone = 'label') => wrap(oneLine(text), Math.max(1, width - 4)).map(s => line(s, tone));
@@ -163,15 +198,18 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
     const heading = line(`${preset}  ${hostPreset() === preset ? '(device default)' : ''}  ${changeList.length ? '· unsaved changes' : ''}`, 'title');
     const display = (list: Line[], selected: number, room: number) => {
       const start = Math.max(0, Math.min(selected - room + 1, list.length - room));
-      return list.slice(start, start + room);
+      const end = Math.min(start + room, list.length);
+      const indicators = [start > 0 ? '↑ more above' : '', end < list.length ? '↓ more below' : ''].filter(Boolean);
+      return [...list.slice(start, end), ...(indicators.length ? [line(`${start + 1}–${end} of ${list.length}  ${indicators.join('  ')}`, 'dim')] : [])];
     };
     if (reviewing) {
       const write = (value: unknown) => value === undefined ? '(inherited/absent)' : JSON.stringify(value);
       const summary = changeList.flatMap(({ path, before, after }) => [line(path.slice(1).join(' · '), 'name'),
         ...fit(`− ${write(before)}`, 'label'), ...fit(`+ ${write(after)}`, 'warn')]);
-      const room = Math.max(1, height - 3);
+      const migration = legacyFile ? fit('File format: legacy flat → version 2. Existing presets keep replace: true.', 'warn') : [];
+      const room = Math.max(1, height - 3 - migration.length);
       const at = reviewOffset = Math.min(reviewOffset, Math.max(0, summary.length - room));
-      return { body: [line('Review changes to device presets · Enter saves', 'title'), ...summary.slice(at, at + room),
+      return { body: [line('Review changes to device presets · Enter saves', 'title'), ...migration, ...summary.slice(at, at + room),
         line(`${at + 1}–${Math.min(at + room, summary.length)} / ${summary.length} lines`, 'dim'), ...fit(note, noteTone).slice(0, 1)],
         keys: ['↑↓: review', 'Enter: save', 'Esc: cancel', 'Tab: tab'] };
     }
@@ -180,13 +218,13 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
     if (item) {
       const role = selectedRole();
       const models = selectedModels();
-      const source = item.kind === 'role' ? layout().roleSources.has(item.name) : layout().slotSources.has(item.name);
+      const source = origin(item);
       const rows = models.map((model, i) => rowFor(i, candidateIndex, `${i + 1}. ${String(model)}`, ''));
       const detail = role?.runtime === 'acp:agy' ? `acp:agy  ${role.agyModel ?? '(default model)'}  ${role.effort ?? '(default effort)'}` : '';
-      return { body: [heading, line(`${item.kind} ${item.name}  ${hostOrDefault(source)}`, source ? 'warn' : 'dim'),
+      return { body: [heading, line(`${item.kind} ${item.name}  ${source.text}`, source.local ? 'warn' : 'dim'),
         ...(detail ? [line(detail, 'name')] : rows.length ? display(rows, candidateIndex, room) : [line('No candidates.', 'warn')]),
         ...notices], keys: ['↑↓: candidate', '+/-: add/remove', 'Shift-↑↓: move', '←→: effort',
-          ...(item.kind === 'role' ? ['a: agy', 'r: inherit'] : []), 's: review', 'Esc: back', 'Tab: tab'] };
+          ...(item.kind === 'role' ? ['a: agy'] : []), ...(source.resettable ? ['r: inherit'] : []), 's: review', 'Esc: back', 'Tab: tab'] };
     }
     let rows: Line[] = [];
     let problem = '';
@@ -195,11 +233,11 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
       rows = entries().map((entry, i) => {
         if (entry.kind === 'slot') {
           const value = data.slots[entry.name];
-          return rowFor(i, menuIndex, `slot ${entry.name}`, Array.isArray(value) ? value.join(' → ') : '(invalid candidate list)', data.slotSources.has(entry.name));
+          return rowFor(i, menuIndex, `slot ${entry.name}`, Array.isArray(value) ? value.join(' → ') : '(invalid candidate list)', origin(entry));
         }
         const role = data.roles[entry.name]!;
         const value = role.runtime === 'acp:agy' ? ['acp:agy', role.agyModel, role.effort].filter(Boolean).join(' / ') : roleCandidates(role, data.slots).join(' → ');
-        return rowFor(i, menuIndex, `role ${entry.name}`, value, data.roleSources.has(entry.name));
+        return rowFor(i, menuIndex, `role ${entry.name}`, value, origin(entry));
       });
     } catch (e) { problem = message(e); }
     return { body: [heading, line('Device layer only · repository presets can still override these settings.', 'dim'),
@@ -235,9 +273,9 @@ export function devicePresetEditor(ctx: ExtensionContext, cwd: string, initial?:
     safely(() => {
       const models = [...selectedModels()];
       const i = candidateIndex;
-      if (key === 'r' && item!.kind === 'role') {
-        const next = editHostPresets(draft, { preset, role: item!.name, route: null });
-        say(next === draft ? 'No local override for this role.' : 'Role route now inherits its defaults.');
+      if (key === 'r') {
+        const next = reset(item!);
+        say(next === draft ? `No local override for this ${item!.kind}.` : `${item!.name} now inherits its defaults.`);
         draft = next;
         candidateIndex = 0;
       } else if (keyIs(key, 'up')) candidateIndex = Math.max(0, i - 1);

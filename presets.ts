@@ -111,7 +111,7 @@ const patchedRole = Symbol('patchedRole');
 const repositoryFields = Symbol('repositorySkillFields');
 const skillFields = ['skills', 'optionalSkills', 'core'] as const;
 interface PatchOrigin { path: string; preset: string }
-type RawRole = Omit<Role, 'models' | 'runtime'> & { models?: string | string[]; runtime?: Role['runtime'] | 'pi'; [patchedRole]?: PatchOrigin; [repositoryFields]?: Set<string> };
+type RawRole = Omit<Role, 'models' | 'runtime' | 'agyModel'> & { models?: string | string[]; runtime?: Role['runtime'] | 'pi'; agyModel?: string | null; [patchedRole]?: PatchOrigin; [repositoryFields]?: Set<string> };
 interface PresetDef { extends?: string; abstract?: boolean; description?: string; slots?: Record<string, string[]>; roles?: Record<string, RawRole | null>; replace?: boolean }
 // `ignored` lists, per preset, what a repository layer asked for that it may not have (see readLayer).
 interface Layer { models: Record<string, string>; presets: Record<string, PresetDef>; patchPath?: string; ignored?: Record<string, string[]> }
@@ -251,17 +251,25 @@ export function hostPresetLayout(host: Record<string, unknown>, name?: string) {
   if (!name) return { names, allNames, models };
   const { chain, slots, roles } = resolveLayout(name, defs);
   const hostDefs = layers[1].presets;
-  const slotSources = new Set<string>(), roleSources = new Set<string>();
+  const slotSources = new Map<string, string>();
+  const roleSources = new Map<string, Map<typeof routeFields[number], string>>();
   for (const at of chain) {
     const hostDef = Object.hasOwn(hostDefs, at) ? hostDefs[at] : undefined;
     for (const key of Object.keys(defs[at].slots ?? {})) {
-      if (Object.hasOwn(hostDef?.slots ?? {}, key)) slotSources.add(key);
+      if (Object.hasOwn(hostDef?.slots ?? {}, key)) slotSources.set(key, at);
       else slotSources.delete(key);
     }
     for (const [key, value] of Object.entries(defs[at].roles ?? {})) {
+      if (value === null) { roleSources.delete(key); continue; }
+      if (!presetObject(value)) continue;
       const hostRole = hostDef?.roles?.[key];
-      if (presetObject(hostRole) && routeFields.some(field => Object.hasOwn(hostRole, field))) roleSources.add(key);
-      else if (value === null || (value && routeFields.some(field => Object.hasOwn(value, field)))) roleSources.delete(key);
+      const sources = roleSources.get(key) ?? new Map();
+      for (const field of routeFields) {
+        if (presetObject(hostRole) && Object.hasOwn(hostRole, field)) sources.set(field, at);
+        else if (Object.hasOwn(value, field) || (value.runtime === 'pi' && (field === 'agyModel' || field === 'effort'))) sources.delete(field);
+      }
+      if (sources.size) roleSources.set(key, sources);
+      else roleSources.delete(key);
     }
   }
   return { names, allNames, models, layout: { slots, roles, slotSources, roleSources } };
@@ -273,7 +281,7 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
   for (const [role, raw] of Object.entries(roles)) {
     if (raw === null) continue;
     if (!presetObject(raw)) throw new Error(`role ${role} must be an object or null`);
-    const { [patchedRole]: added, [repositoryFields]: fields, runtime, ...item } = raw;
+    const { [patchedRole]: added, [repositoryFields]: fields, runtime, agyModel, ...item } = raw;
     if (added && role !== 'orchestrator' && item.description === undefined) {
       const source = added.preset === name ? '' : ` (from ${added.preset})`;
       dropped[role] = `${added.path}: preset ${name} dropped role ${role}${source}; it needs a description because it is not defined by a lower layer or inherited preset. Add a one-line description or remove the role from that file.`;
@@ -286,7 +294,10 @@ function resolvePreset(name: string, defs: Record<string, PresetDef>, models: Re
       if (!Array.isArray(slot) || !slot.length) throw new Error(`role ${role} uses slot ${entry}, which this preset does not define`);
       return slot.map(physical);
     });
-    result[role] = { ...item, ...(runtime !== undefined && runtime !== 'pi' ? { runtime } : {}), models: [...new Set(expanded)] };
+    // A null ACP model masks an inherited model ID so the CLI can pick its default.
+    if (agyModel === null && runtime !== 'acp:agy') throw new Error(`role ${role}: null agyModel requires acp:agy`);
+    result[role] = { ...item, ...(runtime !== undefined && runtime !== 'pi' ? { runtime } : {}),
+      ...(agyModel == null ? {} : { agyModel }), models: [...new Set(expanded)] };
     const names = skillFields.flatMap(field => fields?.has(field) ? item[field] ?? [] : []);
     if (names.length) assignments[role] = names;
   }
