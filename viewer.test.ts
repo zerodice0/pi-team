@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { FocusView, submitText } from './viewer-focus.ts';
 import { FINISHED_SHOWN, hubLine, hubOrder, HubView, viewerSessionFile } from './viewer-hub.ts';
@@ -9,6 +9,7 @@ import { piKit, plainKit, Transcript, type Kit, type PiParts, type Piece } from 
 import { isKeyRelease, isKeyRepeat, visibleWidth } from '@earendil-works/pi-tui';
 import { showViewer, viewerOpened } from './viewer-screen.ts';
 import { LeftTwice, memberViewer, TAP_MAX_MS, TAP_MIN_MS } from './viewer.ts';
+import { gitFixture } from './tests/git-fixture.ts';
 import { teamDir, writeJson } from './registry.ts';
 import { openRuns, teamRun, teamRunsReader, type MemberActions, type RunView } from './runtime/index.ts';
 
@@ -359,7 +360,19 @@ function recordedRun(team: string, runId: string, spec: Record<string, unknown>,
 test('showViewer opens the selected team and run directly; the shortcut cannot stack another overlay', async t => {
   const team = 'viewer-other-team', first = 'r-one-000001', second = 'r-two-000002';
   recordedRun(team, first, { role: 'planner', label: 'first', createdAt: 1 }, { state: 'starting', at: Date.now() });
-  recordedRun(team, second, { role: 'reviewer', label: 'second', createdAt: 2 }, { state: 'done' });
+  const { repo } = gitFixture(t);
+  const foreign = gitFixture(t).repo;
+  writeJson(join(teamDir(team), 'team.json'), { id: team, repo });
+  recordedRun(team, second, { role: 'reviewer', label: 'second', createdAt: 2, worktree: { branch: 'main', path: foreign, repo: foreign } }, { state: 'done' });
+  const bin = join(dirname(repo), 'bin');
+  const called = join(bin, 'git.called');
+  if (process.platform !== 'win32') {
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf called > "$0.called"\nexit 1\n', { mode: 0o700 });
+    const original = process.env.PATH;
+    process.env.PATH = `${bin}:${original ?? ''}`;
+    t.after(() => { if (original === undefined) delete process.env.PATH; else process.env.PATH = original; });
+  }
   let overlay!: { handleInput(data: string): void; render(width: number): string[]; dispose(): void };
   let shortcut!: (ctx: ExtensionContext) => void;
   let opens = 0;
@@ -386,6 +399,8 @@ test('showViewer opens the selected team and run directly; the shortcut cannot s
   assert.equal(opens, 1);
   const focusText = () => strip(overlay.render(72).join('\n'));
   assert.match(focusText(), /reviewer second/);
+  assert.match(focusText(), /run · r-two-000002/);
+  assert.match(focusText(), /worktree could not be verified/);
   assert.doesNotMatch(focusText(), /planner/);
   shortcut(context);
   await settle();
@@ -397,6 +412,7 @@ test('showViewer opens the selected team and run directly; the shortcut cannot s
   await a;
   assert.deepEqual(visibility, [false, true]);
   assert.equal(viewerOpened(), false);
+  assert.equal(existsSync(called), false, 'a foreign repository from spec.json did not launch Git');
   const reopened = opening();
   const b = showViewer(context, team, () => context);
   await reopened;

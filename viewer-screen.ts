@@ -2,6 +2,7 @@
 // member and back does not redraw the main screen in between.
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { Component, Focusable, TUI } from '@earendil-works/pi-tui';
+import { getTeam } from './registry.ts';
 import { memberActions, runFolder, teamRun, teamRunsReader } from './runtime/index.ts';
 import { FocusView } from './viewer-focus.ts';
 import { HubView, viewerSessionFile } from './viewer-hub.ts';
@@ -10,6 +11,7 @@ import { loadPiParts, piKit, plainKit, type Kit, type PiParts } from './viewer-r
 
 const HUB_REFRESH_MS = 1000;
 const EXPAND_KEY = 'app.tools.expand';
+const teamRepo = (team: string) => { try { return getTeam(team)?.repo; } catch { return undefined; } };
 
 let opened = false;
 export const viewerOpened = () => opened;
@@ -37,7 +39,7 @@ export async function showViewer(ctx: ExtensionContext, team: string, current: (
           focus = new FocusView({
             tui, kit: kit(first?.cwd ?? ctx.cwd),
             run: () => teamRun(team, runId), runDir: run => runFolder(team, run.runId),
-            actions, context, sessionFile, readOnly, git: first?.worktree && new WorktreeGit(first.worktree),
+            actions, context, sessionFile, readOnly, git: first?.worktree && new WorktreeGit(first.worktree, teamRepo(team)),
             isExpandKey: data => keys.matches(data, EXPAND_KEY as never),
             back: () => { focus?.dispose(); focus = undefined; hub.refresh(); tui.requestRender(); },
             follow: openRun,

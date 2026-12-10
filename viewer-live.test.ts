@@ -1,21 +1,30 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from 'node:test';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { test, type TestContext } from 'node:test';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { FocusView } from './viewer-focus.ts';
 import { WorktreeGit } from './viewer-git.ts';
 import { HubView } from './viewer-hub.ts';
 import { plainKit, type Kit } from './viewer-render.ts';
 import { gitFixture } from './tests/git-fixture.ts';
-import type { RunView } from './runtime/index.ts';
+import { MEMBER_WORKTREE_DIR, type RunView } from './runtime/index.ts';
 import { LIVE_TEXT_MAX, LIVE_TOOL_MAX, liveSnapshot } from './runtime/native/live.ts';
 import { readLive, SessionTail, summarize } from './runtime/viewer-data.ts';
 
 const folder = () => mkdtempSync(join(tmpdir(), 'pi-team-live-'));
 const assistant = (text: string, extra: Record<string, unknown> = {}) => ({ role: 'assistant', timestamp: 1, content: [{ type: 'text', text }], ...extra });
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+function memberCheckout(t: TestContext, branch = 'feat/viewer') {
+  const fixture = gitFixture(t);
+  const { repo, git } = fixture;
+  const path = join(dirname(repo), 'worktrees', basename(repo), MEMBER_WORKTREE_DIR, 'member');
+  mkdirSync(dirname(path), { recursive: true });
+  git(repo, 'worktree', 'add', '-qb', branch, path);
+  return { ...fixture, path, branch };
+}
 
 test('the snapshot is written at most once per throttle window and carries the latest message', async () => {
   const dir = folder();
@@ -159,14 +168,11 @@ test('the live message is converted when the snapshot is written, from the lates
 });
 
 test('only the selected worktree is read: changes, three commits, detached HEAD and a missing checkout', async t => {
-  const { repo, git } = gitFixture(t);
-  const path = join(repo, '..', 'member');
-  const branch = 'feat/viewer';
-  git(repo, 'worktree', 'add', '-qb', branch, path);
+  const { repo, git, path, branch } = memberCheckout(t);
   git(path, 'commit', '-q', '--allow-empty', '-m', 'Prepare evidence');
   git(path, 'commit', '-q', '--allow-empty', '-m', 'Check controls\x1b[2J API_TOKEN=fixture-value');
   for (const file of ['a.ts', 'b\x07.ts', 'c.ts', 'token=fixture-file']) writeFileSync(join(path, file), 'change');
-  const watcher = new WorktreeGit({ branch, path });
+  const watcher = new WorktreeGit({ branch, path }, repo);
   t.after(() => watcher.dispose());
   const gitDir = process.env.GIT_DIR;
   process.env.GIT_DIR = join(repo, '.git');
@@ -198,34 +204,66 @@ test('only the selected worktree is read: changes, three commits, detached HEAD 
   await watcher.refresh();
   assert.deepEqual(watcher.snapshot, { note: 'worktree missing' });
   mkdirSync(path);
+  git(path, 'init', '-q', '-b', 'main');
+  git(path, 'commit', '-q', '--allow-empty', '-m', 'Replacement checkout');
   await watcher.refresh();
-  assert.deepEqual(watcher.snapshot, { note: 'not a git checkout' });
+  assert.deepEqual(watcher.snapshot, { note: 'worktree could not be verified' });
   rmSync(path, { recursive: true });
   symlinkSync(repo, path, 'dir');
   await watcher.refresh();
-  assert.deepEqual(watcher.snapshot, { note: 'not a git checkout' });
+  assert.deepEqual(watcher.snapshot, { note: 'worktree could not be verified' });
 });
 
-test('Git status does not discover a parent checkout or execute configured filters', async t => {
-  const { repo, git } = gitFixture(t);
-  const nested = join(repo, 'nested');
+test('Git rejects a nested checkout and disables configured clean filters in the member checkout', async t => {
+  const { repo, git, path, branch } = memberCheckout(t);
+  const nested = join(path, 'nested');
   mkdirSync(nested);
-  const child = new WorktreeGit({ path: nested, branch: 'main' });
+  const child = new WorktreeGit({ path: nested, branch }, repo);
   t.after(() => child.dispose());
   await child.refresh();
-  assert.deepEqual(child.snapshot, { note: 'not a git checkout' });
-  writeFileSync(join(repo, '.gitattributes'), 'tracked.txt filter=viewer-fixture\n');
-  writeFileSync(join(repo, 'tracked.txt'), 'old');
-  git(repo, 'add', '.gitattributes', 'tracked.txt');
-  git(repo, 'commit', '-qm', 'Add a tracked file');
+  assert.deepEqual(child.snapshot, { note: 'worktree could not be verified' });
+  writeFileSync(join(path, '.gitattributes'), 'tracked.txt filter=viewer-fixture\n');
+  writeFileSync(join(path, 'tracked.txt'), 'old');
+  git(path, 'add', '.gitattributes', 'tracked.txt');
+  git(path, 'commit', '-qm', 'Add a tracked file');
   git(repo, 'config', 'filter.viewer-fixture.clean', 'missing-viewer-fixture-executable');
   git(repo, 'config', 'filter.viewer-fixture.required', 'true');
-  writeFileSync(join(repo, 'tracked.txt'), 'new content');
-  const checkout = new WorktreeGit({ path: repo, branch: 'main' });
+  writeFileSync(join(path, 'tracked.txt'), 'new content');
+  const checkout = new WorktreeGit({ path, branch }, repo);
   t.after(() => checkout.dispose());
   await checkout.refresh();
   assert.ok('files' in checkout.snapshot, JSON.stringify(checkout.snapshot));
   assert.deepEqual(checkout.snapshot.files, [' M tracked.txt']);
+});
+
+test('Git ignores signature-verifier, fsmonitor, external diff and pager settings', { skip: process.platform === 'win32' }, async t => {
+  const { repo, git, path, branch } = memberCheckout(t);
+  const marker = (name: string) => {
+    const script = join(dirname(repo), name);
+    writeFileSync(script, '#!/bin/sh\nprintf called > "$0.called"\nexit 1\n', { mode: 0o700 });
+    return script;
+  };
+  // No signing key or actual verifier is needed: Git sees a signed header, and the test helper only writes a marker.
+  const object = join(dirname(repo), 'signed-commit');
+  const base = git(path, 'cat-file', '-p', 'HEAD');
+  writeFileSync(object, base.replace('\n\n', '\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n ZmFrZQ==\n -----END PGP SIGNATURE-----\n\n').replace(/base$/, 'Signed fixture') + '\n');
+  git(path, 'reset', '--hard', git(path, 'hash-object', '-w', '-t', 'commit', object));
+  const gpg = marker('gpg-marker');
+  const fsmonitor = marker('fsmonitor-marker');
+  const diff = marker('diff-marker');
+  const pager = marker('pager-marker');
+  for (const [key, value] of [['log.showSignature', 'true'], ['gpg.program', gpg], ['core.fsmonitor', fsmonitor],
+    ['diff.external', diff], ['core.pager', pager], ['pager.log', 'true']]) git(repo, 'config', key, value);
+  // Confirm that without the override this fixture really reaches the configured signature verifier.
+  git(path, 'log', '-1', '--oneline');
+  assert.ok(existsSync(`${gpg}.called`));
+  rmSync(`${gpg}.called`);
+  const checkout = new WorktreeGit({ path, branch }, repo);
+  t.after(() => checkout.dispose());
+  await checkout.refresh();
+  assert.ok('commits' in checkout.snapshot, JSON.stringify(checkout.snapshot));
+  assert.match(checkout.snapshot.commits[0], /Signed fixture/);
+  for (const script of [gpg, fsmonitor, diff, pager]) assert.equal(existsSync(`${script}.called`), false, basename(script));
 });
 
 test('focus sanitizes and caps recorded replies and live tool arguments before passing them to the renderers', t => {
@@ -259,10 +297,7 @@ test('focus sanitizes and caps recorded replies and live tool arguments before p
 });
 
 test('hub and focus at 72, 100 and 160 columns, with a cached git summary and a short terminal', async t => {
-  const { repo, git } = gitFixture(t);
-  const path = join(repo, '..', 'member');
-  const branch = 'feat/viewer';
-  git(repo, 'worktree', 'add', '-qb', branch, path);
+  const { repo, git, path, branch } = memberCheckout(t);
   git(path, 'commit', '-q', '--allow-empty', '-m', 'Add viewer checks');
   git(path, 'commit', '-q', '--allow-empty', '-m', 'Show worktree summary');
   for (const file of ['notes.md', 'viewer.ts', 'viewer.test.ts']) writeFileSync(join(path, file), 'change');
@@ -275,7 +310,7 @@ test('hub and focus at 72, 100 and 160 columns, with a cached git summary and a 
   writeFileSync(file, records.map(message => JSON.stringify({ type: 'message', message })).join('\n') + '\n');
   const row: RunView = { runId: 'r-demo-000001', role: 'reviewer', label: 'Review viewer', live: false, state: 'done', startedAt: 1000, endedAt: 5000,
     worktree: { branch, path }, sessionFile: file };
-  const worktree = new WorktreeGit(row.worktree!);
+  const worktree = new WorktreeGit(row.worktree!, repo);
   await worktree.refresh();
   const terminal = { rows: 32 };
   const hub = new HubView({ runs: () => [row], actions: () => undefined, open() {}, close() {}, render() {}, title: 'demo-team', readOnly: true });
@@ -289,7 +324,7 @@ test('hub and focus at 72, 100 and 160 columns, with a cached git summary and a 
     assert.equal(focusLines.length, 32);
     assert.match(text(hubLines), /⎇ feat\/viewer/);
     const detail = text(focusLines);
-    for (const part of ['feat/viewer · 3 changed files', 'notes.md', 'viewer.test.ts', '+1 more', 'Show worktree summary', 'Add viewer checks', 'base', 'The worktree summary is ready.', 'Read the viewer source.']) assert.ok(detail.includes(part), part);
+    for (const part of ['run · r-demo-000001', 'worktree · ', 'feat/viewer · 3 changed files', 'notes.md', 'viewer.test.ts', '+1 more', 'Show worktree summary', 'Add viewer checks', 'base', 'The worktree summary is ready.', 'Read the viewer source.']) assert.ok(detail.includes(part), part);
     if (process.env.PI_TEAM_VIEWER_SAMPLES === '1') console.log(`\n${width} columns · hub (8 rows)\n${text(hubLines)}\n${width} columns · detail (32 rows)\n${detail}`);
   }
   terminal.rows = 24;
@@ -300,11 +335,12 @@ test('hub and focus at 72, 100 and 160 columns, with a cached git summary and a 
 });
 
 test('Git reports a read error separately from a timed-out command', { skip: process.platform === 'win32' }, async t => {
-  const { repo, git } = gitFixture(t);
-  writeFileSync(join(repo, 'tracked.txt'), 'tracked');
-  git(repo, 'add', 'tracked.txt');
-  writeFileSync(join(repo, '.git', 'index'), 'damaged');
-  const checkout = new WorktreeGit({ path: repo, branch: 'main' });
+  const { repo, git, path, branch } = memberCheckout(t);
+  writeFileSync(join(path, 'tracked.txt'), 'tracked');
+  git(path, 'add', 'tracked.txt');
+  const gitDir = git(path, 'rev-parse', '--absolute-git-dir');
+  writeFileSync(join(gitDir, 'index'), 'damaged');
+  const checkout = new WorktreeGit({ path, branch }, repo);
   t.after(() => checkout.dispose());
   await checkout.refresh();
   assert.deepEqual(checkout.snapshot, { note: 'git read error' });
@@ -320,4 +356,20 @@ test('Git reports a read error separately from a timed-out command', { skip: pro
     if (original === undefined) delete process.env.PATH;
     else process.env.PATH = original;
   }
+});
+
+test('focus shows the run id and abbreviates a wide worktree path inside HOME', t => {
+  const path = join(homedir(), 'worktrees', '界'.repeat(90), 'members', 'viewer');
+  const row: RunView = { runId: 'r-wide-000001', role: 'reviewer', label: 'Inspect', live: false, state: 'done', worktree: { branch: 'main', path } };
+  const dir = folder();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const view = new FocusView({ tui: { requestRender() {}, terminal: { rows: 20 } }, kit: plainKit, run: () => row, runDir: () => dir, readOnly: true,
+    actions: () => undefined, context: () => undefined, isExpandKey: () => false, back() {}, follow() {} });
+  t.after(() => view.dispose());
+  const lines = view.render(72).map(stripTerminalSequences);
+  assert.ok(lines.includes('  run · r-wide-000001'));
+  const worktree = lines.find(line => line.startsWith('  worktree · '));
+  assert.ok(worktree);
+  assert.match(worktree, /^  worktree · ~[/\\]worktrees[/\\]界+…$/);
+  assert.ok(visibleWidth(worktree) <= 72);
 });

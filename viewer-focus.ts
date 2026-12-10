@@ -5,11 +5,14 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Input, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, type TUI } from '@earendil-works/pi-tui';
 import { watch, type FSWatcher } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, relative, sep } from 'node:path';
 import { ago } from './disk.ts';
 import { plainText } from './fence.ts';
 import { BG, BG_OFF, edge, elapsedText, fg, glyph, modelName, oneLine, paint, shortTokens, type Segment } from './frame.ts';
 import { readLive, RUN_ID_PATTERN, SessionTail, type LiveSnapshot, type MemberActions, type RunView, type SessionRecord } from './runtime/index.ts';
 import { money, runLabels } from './viewer-hub.ts';
+import { maskSecrets } from './step.ts';
 import { GIT_REFRESH_MS, type WorktreeGit } from './viewer-git.ts';
 import { Transcript, type Kit } from './viewer-render.ts';
 import { LeftTwice } from './viewer.ts';
@@ -257,12 +260,26 @@ export class FocusView {
     return [top, ...files, ...commits];
   }
   private chromeRows() { return CHROME - (this.input ? 0 : 1); }
-  private visibleGit(rows: number) { return this.gitLines(rows).slice(0, Math.max(0, rows - this.chromeRows() - 1)); }
-  private bodyRows(rows: number) { return Math.max(0, rows - this.chromeRows() - this.visibleGit(rows).length); }
+  private metadata(): Segment[] {
+    if (!this.run) return [];
+    const lines: Segment[] = [[`  run · ${this.run.runId}`, 'dim']];
+    const path = this.run.worktree?.path;
+    if (path) {
+      const home = homedir();
+      const child = isAbsolute(path) ? relative(home, path) : '..';
+      const underHome = child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+      const short = underHome ? child ? `~${sep}${child}` : '~' : path;
+      const label = maskSecrets(boundedText(short, 8192)).replace(/[\r\n\t]/g, ' ');
+      lines.push([`  worktree · ${label}`, 'dim']);
+    }
+    return lines;
+  }
+  private visibleSummary(rows: number) { return [...this.metadata(), ...this.gitLines(rows)].slice(0, Math.max(0, rows - this.chromeRows() - 1)); }
+  private bodyRows(rows: number) { return Math.max(0, rows - this.chromeRows() - this.visibleSummary(rows).length); }
   render(width: number): string[] {
     const rows = this.deps.tui.terminal.rows;
-    const git = this.visibleGit(rows);
-    const view = this.bodyRows(rows);
+    const summary = this.visibleSummary(rows);
+    const view = Math.max(0, rows - this.chromeRows() - summary.length);
     const run = this.run;
     const all = this.transcript.render(width);
     // A reader who scrolled up keeps the lines they are looking at while new ones arrive below.
@@ -286,7 +303,7 @@ export class FocusView {
     const inputLine = this.input?.render(width)[0] ?? '';
     return [
       edge(width, ['╭', '╮'], status.left, status.right),
-      ...git.map(line => paint([line], width).out),
+      ...summary.map(line => paint([line], width).out),
       ...body,
       edge(width, ['╰', '╯'], hidden),
       ...(this.input ? [inputLine + ' '.repeat(Math.max(0, width - visibleWidth(inputLine)))] : []),
