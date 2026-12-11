@@ -81,23 +81,23 @@ async function waitUntil(check: () => boolean) {
   while (!check()) { assert.ok(Date.now() < limit, 'mock host did not finish'); await setTimeout(20); }
 }
 
-test('only mix-agy adds the optional role, and ACP roles register no virtual model', t => {
+test('only mix-gemini adds the optional agy role, and ACP roles register no virtual model', t => {
   const team = fixture(t, 'agy-defaults');
   const catalog = presetCatalog(team.repo);
   assert.deepEqual(Object.keys(catalog.problems), []);
-  const { mix, 'mix-agy': mixAgy } = catalog.presets;
-  assert.deepEqual(mixAgy, { ...mix, agy: {
-    description: 'Implementation and edits with agy (Antigravity CLI), and image generation or editing with Antigravity\'s built-in image tool; do not delegate read-only work',
-    prompt: mixAgy.agy.prompt,
+  const { agy } = catalog.presets['mix-gemini'];
+  assert.deepEqual(agy, {
+    description: "Generate and edit images with Antigravity's built-in image tool (agy); delegate implementation to task and do not delegate read-only work to agy",
+    prompt: agy.prompt,
     runtime: 'acp:agy', models: [], extensions: undefined,
-  } });
-  assert.match(mixAgy.agy.prompt ?? '', /copy each image you keep into artifacts\//);
-  assert.match(mixAgy.agy.prompt ?? '', /image model only if the tool reports it/);
+  });
+  assert.match(agy.prompt ?? '', /copy each image you keep into artifacts\//);
+  assert.match(agy.prompt ?? '', /image model only if the tool reports it/);
   const virtual: string[] = [];
   registerModels({ registerVirtualModel: ({ id }: { id: string }) => virtual.push(id) } as unknown as ExtensionAPI, catalog.presets);
   for (const [preset, roles] of Object.entries(catalog.presets)) {
-    assert.equal(Object.hasOwn(roles, 'agy'), preset === 'mix-agy', preset);
-    if (!['mix-agy', 'mix-gemini', 'gemini'].includes(preset)) {
+    assert.equal(Object.hasOwn(roles, 'agy'), preset === 'mix-gemini', preset);
+    if (!['mix-gemini', 'gemini'].includes(preset)) {
       assert.ok(Object.values(roles).every(role => role.runtime !== 'acp:agy'), preset);
     }
     const piRoles = piRouteRoles(roles);
@@ -119,7 +119,7 @@ test('old descriptionless base.agy patches are dropped with an explanation', t =
     assert.deepEqual(catalog.problems, {});
     assert.equal(catalog.presets.mix.agy, undefined);
     assert.match(catalog.dropped.mix?.agy ?? '', /preset mix dropped role agy \(from base\); it needs a description/);
-    assert.equal(catalog.presets['mix-agy'].agy.runtime, 'acp:agy');
+    assert.equal(catalog.presets['mix-gemini'].agy.runtime, 'acp:agy');
   };
   assertDropped(presetCatalog(team.repo, patch));
   writeJson(join(team.repo, '.pi', 'teams', 'presets.json'), patch);
@@ -140,6 +140,7 @@ test('Gemini presets change only the intended mix roles and keep their inherited
     ...mix,
     orchestrator: { ...mix.orchestrator, models: [`${models.opus}:high`, `${models.sol}:xhigh`] },
     task,
+    agy: presets['mix-gemini'].agy,
   });
   assert.deepEqual(presets.gemini, {
     ...mix,

@@ -413,17 +413,6 @@
         }
       }
     },
-    "mix-agy": {
-      "extends": "mix",
-      "description": "mix with an optional Antigravity CLI role for implementation and image generation.",
-      "roles": {
-        "agy": {
-          "description": "Implementation and edits with agy (Antigravity CLI), and image generation or editing with Antigravity's built-in image tool; do not delegate read-only work",
-          "prompt": "For image work, generate or edit with Antigravity's built-in image tool. It saves results outside the working directory (under ~/.gemini/antigravity-cli/brain/), so copy each image you keep into artifacts/ and keep the original.\nFor each image you keep, report the copied path, the original path, the prompt and the reference images, and the file format, pixel size and whether it has an alpha channel as read from the file itself, not from its name.\nName the image model only if the tool reports it; otherwise say it is unconfirmed.",
-          "runtime": "acp:agy"
-        }
-      }
-    },
     "advanced": {
       "extends": "mix",
       "description": "mix with a Fable lead.",
@@ -436,13 +425,18 @@
     },
     "mix-gemini": {
       "extends": "mix",
-      "description": "mix with Gemini 4 Neon for task members through Antigravity CLI.",
+      "description": "mix with Gemini 4 Neon for task members and an optional agy role for image generation and editing, both through Antigravity CLI.",
       "roles": {
         "task": {
           "models": [],
           "runtime": "acp:agy",
           "agyModel": "gemini-4-neon",
           "effort": "high"
+        },
+        "agy": {
+          "description": "Generate and edit images with Antigravity's built-in image tool (agy); delegate implementation to task and do not delegate read-only work to agy",
+          "prompt": "For image work, generate or edit with Antigravity's built-in image tool. It saves results outside the working directory (under ~/.gemini/antigravity-cli/brain/), so copy each image you keep into artifacts/ and keep the original.\nFor each image you keep, report the copied path, the original path, the prompt and the reference images, and the file format, pixel size and whether it has an alpha channel as read from the file itself, not from its name.\nName the image model only if the tool reports it; otherwise say it is unconfirmed.",
+          "runtime": "acp:agy"
         }
       }
     },

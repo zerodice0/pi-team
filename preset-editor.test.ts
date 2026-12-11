@@ -209,14 +209,13 @@ test('the session tab shows scope text when only the main or lead scope is avail
 test('the session tab tags unavailable ACP routes and explains the selected ACP route', async t => {
   const cwd = fixture(t);
   const ui = terminal(cwd);
-  const target: RouteTarget = { cwd, scope: { main: 'agy-session' }, label: 'main mode mix-agy', roles: {
-    task: { models: ['mock/next:medium'] }, agy: { runtime: 'acp:agy', models: [] },
-  } };
+  const { orchestrator, task, agy } = presetCatalog(cwd).presets['mix-gemini'];
+  const target: RouteTarget = { cwd, scope: { main: 'agy-session' }, label: 'main mode mix-gemini', roles: { orchestrator, task, agy } };
   const closed = routesView(ui.pi, ui.ctx, () => [target], { cwd, agy: agySupport(ui.pi) });
   try {
     assert.match(ui.render(160), /agy\s+acp:agy \(unavailable\)/);
     assert.doesNotMatch(ui.render(160), /did not answer hello/);
-    ui.key(down);
+    ui.key(down, down);
     assert.match(ui.render(160), /agy is unavailable: pi-acp-bridge did not answer hello/);
   } finally { ui.key(esc); await closed; }
 });

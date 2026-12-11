@@ -58,16 +58,20 @@ test('Gemini start and new delegates refuse unavailable agy before creating a wo
   const params = { preset: 'gemini', name: 'agy-start', goal: 'Implement' };
   t.after(() => rmSync(aliasesPath, { force: true }));
   const bridge = () => 'agy is unavailable: bridge rejected hello';
-  assert.throws(() => start(repo, { ...params, agy: bridge }), /Preset gemini runs task.*bridge rejected hello/);
-  assert.throws(() => delegate(repo, targets, 'gemini', 'Implement', false, {}, undefined, bridge), /bridge rejected hello/);
+  for (const preset of ['gemini', 'mix-gemini']) {
+    const reason = new RegExp(`Preset ${preset} runs task(?:, | through ).*bridge rejected hello`);
+    assert.throws(() => start(repo, { ...params, preset, agy: bridge }), reason);
+    assert.throws(() => delegate(repo, targets, preset, 'Implement', false, {}, undefined, bridge), reason);
+  }
   assert.throws(() => delegate(repo, targets, 'studio', 'Implement', false, {}, undefined, bridge), /bridge rejected hello/);
   assert.deepEqual(worktrees(repo), [`worktree ${repo}`]);
   assert.equal(git(repo, 'branch', '--list', 'pi-team/*'), '');
   assert.match(start(repo, params), /Created agy-start/);
   assert.match(delegate(repo, targets, 'studio', 'Initial task'), /Created studio/);
   assert.match(delegate(repo, targets, 'studio', 'Follow-up task', false, {}, undefined, bridge), /Task sent to existing team studio/);
-  assert.match(start(repo, { ...params, preset: 'mix-agy', name: 'mix-with-agy', agy: bridge }), /Created mix-with-agy/);
-  closeTeam('mix-with-agy', false, true);
+  assert.match(start(repo, { ...params, preset: 'mix-gemini', name: 'mix-gemini-start', agy: () => undefined }), /Created mix-gemini-start/);
+  assert.equal(getTeam('mix-gemini-start')?.preset, 'mix-gemini');
+  closeTeam('mix-gemini-start', false, true);
   closeTeam('studio', false, true);
   closeTeam('agy-start', false, true);
 });

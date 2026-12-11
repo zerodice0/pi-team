@@ -63,19 +63,19 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 ## 역할
 
-기본 preset은 `mix`, `mix-agy`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
+기본 preset은 `mix`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
 
-`mix-agy`는 `mix`에 선택 역할 `agy`만 더합니다. `mix`, `claude`, `codex`와 각 `advanced` preset에는 `agy` 역할이 없으며 Antigravity 브리지에 연결하지 않습니다.
+`mix-gemini`는 `mix`의 `task`를 Gemini 4 Neon으로 바꾸고 이미지 생성·편집을 맡는 선택 역할 `agy`를 더합니다. 구현은 `task`가 맡습니다. `gemini`는 `mix`에서 Sol을 팀장 첫 후보로 두고 `task`를 Gemini 4 Neon으로, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. Antigravity 브리지는 이 두 기본 preset에서만 씁니다.
 
-`mix-gemini`는 `mix`의 `task`만 Gemini 4 Neon으로 바꿉니다. `gemini`는 `mix`에서 Sol을 팀장 첫 후보로 두고 `task`를 Gemini 4 Neon으로, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. 두 preset의 Gemini 구성원은 Antigravity CLI와 Google AI Pro가 필요합니다. 브리지를 사용할 수 없으면 두 preset으로 새 팀을 시작하거나 메인 모드를 전환할 수 없습니다. 다만 두 preset 중 하나를 호스트 기본값으로 지정했다면, 브리지를 사용할 수 없어도 새 세션은 그 preset으로 메인 모드를 시작합니다. 첫 프롬프트를 보낼 때 Gemini 역할을 숨기고 사용자에게 이유를 알립니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
+두 preset에서 Gemini 모델을 쓰려면 Antigravity CLI와 Google AI Pro가 필요합니다. 브리지를 사용할 수 없으면 `task`를 실행할 수 없으므로 두 preset으로 새 팀을 시작하거나 메인 모드를 전환할 수 없습니다. 다만 두 preset 중 하나를 호스트 기본값으로 지정했다면, 브리지를 사용할 수 없어도 새 세션은 그 preset으로 메인 모드를 시작합니다. 첫 프롬프트에서 Antigravity CLI를 쓰는 역할을 숨기고 사용자에게 이유를 알립니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
 
 | 분야 | 역할 |
 |---|---|
 | 조율 | `orchestrator`(팀장) |
-| 구현 | `task`, `agy`(`mix-agy`에서만), `frontend-dev`, `mobile-dev`, `game-dev`, `cloud-dev` |
+| 구현 | `task`, `frontend-dev`, `mobile-dev`, `game-dev`, `cloud-dev` |
 | 조사·계획·검토(읽기 전용) | `scout`, `planner`, `reviewer`, `vision`, `art-reviewer`, `ux-reviewer`, `security-reviewer`(`scout`, `planner`, `reviewer`, `ux-reviewer`, `security-reviewer`는 bash 없이 쓰는 읽기 전용 `repo_*` 검토 도구를 받습니다) |
 | 디자인·모션 | `ui-designer`, `flutter-designer`, `motion-designer` |
-| 이미지·3D·영상 | `image`, `agy`(`mix-agy`에서만, Antigravity 내장 이미지 도구), `modeler`, `animator`, `video-editor` |
+| 이미지·3D·영상 | `image`, `agy`(`mix-gemini`에서만, Antigravity 내장 이미지 도구), `modeler`, `animator`, `video-editor` |
 | 검증·문서·분석 | `qa-tester`, `tech-writer`, `reverse-engineer` |
 
 역할을 고르는 기준과 역할 전용 스킬은 [역할과 스킬](docs/roles-and-skills.md)에 있습니다. `agy`는 [Antigravity CLI를 쓰는 선택 역할](docs/roles-and-skills.md#agy-antigravity-cli)입니다. 비용 기준 장기 실행 알림(`checkpoint`)은 `agy`에 적용되지 않습니다.

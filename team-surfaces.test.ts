@@ -614,10 +614,15 @@ test('Gemini presets keep the task routing guidance in lead and main prompts wit
     const team = { ...fixture(`lead-agy-guidance-${preset}`, cwd), preset };
     await attachNativeLead(lead.api, team, catalog.presets, { row: () => undefined });
     t.after(() => lead.emit('session_shutdown', { reason: 'quit' }));
-    assert.match((await promptSections(lead.emit))['pi-team-agy'], taskGuide, preset);
+    const leadAgy = (await promptSections(lead.emit))['pi-team-agy'];
+    assert.match(leadAgy, taskGuide, preset);
     const sections = await promptSections(s.emit);
     assert.match(sections['pi-team-main'], taskGuide, preset);
     assert.match(sections['pi-team-agy'], /^- task:/m, preset);
+    for (const agySection of [leadAgy, sections['pi-team-agy']]) {
+      if (preset === 'mix-gemini') assert.match(agySection, /^- agy: Generate and edit images.*delegate implementation to task/m);
+      else assert.doesNotMatch(agySection, /^- agy:/m);
+    }
   }
 });
 
@@ -639,9 +644,9 @@ test('ordinary built-in presets neither probe the bridge nor add an ACP prompt s
   }
 });
 
-test('restored Gemini hides unavailable ACP roles and switching to mix removes its warning without another hello', async t => {
+test('restored mix-gemini hides unavailable ACP roles but shows diagnostics without another hello', async t => {
   const cwd = checkout('agy-preset-switch');
-  const s = session(cwd, 'agy-preset-switch-owner', false, undefined, 'gemini');
+  const s = session(cwd, 'agy-preset-switch-owner', false, undefined, 'mix-gemini');
   const { ACP_HELLO } = await import('./runtime/acp/contract.ts');
   let hellos = 0;
   s.listeners.set(ACP_HELLO, value => {
@@ -651,7 +656,7 @@ test('restored Gemini hides unavailable ACP roles and switching to mix removes i
   await installSession(s);
   t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
   await s.emit('session_start', { reason: 'startup' });
-  assert.equal(s.team().preset, 'gemini');
+  assert.equal(s.team().preset, 'mix-gemini');
   assert.equal(hellos, 0);
   Object.assign(s.ctx, { hasUI: true });
   const command = (args: string) => s.commands.get('team')!(args, s.ctx);
@@ -660,33 +665,38 @@ test('restored Gemini hides unavailable ACP roles and switching to mix removes i
     await s.emit('before_agent_start', { systemPromptOptions: { sections: text } });
     return text;
   };
-  const gemini = await sections();
-  assert.equal(gemini['pi-team-agy'], undefined);
-  assert.doesNotMatch(gemini['pi-team-main'], /Unsupported pi version|^- task:/m);
-  assert.deepEqual(await sections(), gemini);
-  assert.equal(s.notices.filter(([text, kind]) => kind === 'warning' && /Roles task, .*Unsupported pi version 1.9.0/.test(text)).length, 1);
+  const restored = await sections();
+  assert.equal(restored['pi-team-agy'], undefined);
+  assert.doesNotMatch(restored['pi-team-main'], /Unsupported pi version|^- (task|agy):/m);
+  assert.deepEqual(await sections(), restored);
+  const reason = /Antigravity CLI: .*Unsupported pi version 1\.9\.0/;
+  assert.equal(s.notices.filter(([text, kind]) => kind === 'warning' && /Roles task of this preset.*Unsupported pi version 1\.9\.0/.test(text)).length, 1);
   assert.equal(hellos, 1);
+  await command('routes --text');
+  const routes = s.notices.at(-1)![0];
+  assert.match(routes, /^agy\s+acp:agy \(unavailable\)$/m);
+  assert.match(routes, /^task\s+acp:agy\/gemini-4-neon:high \(unavailable\)$/m);
+  assert.match(routes, reason);
+  assert.match(await s.run('agy') ?? '', /Unsupported pi version 1\.9\.0/);
+  await command('preset show mix-gemini --text');
+  assert.match(s.notices.at(-1)![0], /agy: acp:agy \(unavailable\)/);
+  assert.match(s.notices.at(-1)![0], reason);
+  await command('preset show gemini --text');
+  assert.match(s.notices.at(-1)![0], /task: acp:agy.*\(unavailable\)/);
+  assert.match(s.notices.at(-1)![0], reason);
+
   await command('main mix');
   const mix = await sections();
   assert.equal(mix['pi-team-agy'], undefined);
   assert.match(mix['pi-team-main'], /^- task:/m);
   await command('routes --text');
-  const routes = s.notices.at(-1)![0];
-  assert.doesNotMatch(routes, /^agy\s|Unsupported pi version/m);
-  await command('main mix-agy');
-  await command('routes --text');
-  assert.match(s.notices.at(-1)![0], /^agy\s+acp:agy \(unavailable\)$/m);
-  assert.match(s.notices.at(-1)![0], /^Antigravity CLI: .*Unsupported pi version 1.9.0/m);
-  assert.equal((await sections())['pi-team-agy'], undefined);
-  assert.match(await s.run('agy') ?? '', /Unsupported pi version 1.9.0/);
-  await command('preset show mix-agy --text');
-  assert.match(s.notices.at(-1)![0], /agy: acp:agy \(unavailable\)/);
-  await command('preset show gemini --text');
-  assert.match(s.notices.at(-1)![0], /task: acp:agy.*\(unavailable\)/);
-  assert.match(s.notices.at(-1)![0], /Antigravity CLI: .*Unsupported pi version 1.9.0/);
-  await command('main gemini');
-  assert.match(s.notices.at(-1)![0], /Preset gemini.*Unsupported pi version/);
-  assert.equal((await sections())['pi-team-agy'], undefined);
+  assert.doesNotMatch(s.notices.at(-1)![0], /^agy\s|Unsupported pi version/m);
+  for (const preset of ['mix-gemini', 'gemini']) {
+    await command(`main ${preset}`);
+    assert.match(s.notices.at(-1)![0], new RegExp(`Preset ${preset} runs task.*Unsupported pi version`));
+    assert.equal(s.team().preset, 'mix');
+    assert.deepEqual(await sections(), mix);
+  }
   assert.equal(hellos, 1, 'prompt, commands, and views use the same hello result');
 });
 
