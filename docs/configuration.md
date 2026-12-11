@@ -115,17 +115,18 @@ export PI_CACHE_RETENTION=long
 | preset | 팀장(orchestrator) | 구성원 | 용도 |
 |---|---|---|---|
 | `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna → haiku), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
+| `mix-astra` | astra:high → opus:high | `task`와 구현 역할은 sonnet:high → sol:high, 나머지는 `mix`와 같음 | GPT-6.3 Astra를 팀장으로, Sonnet을 구현 모델의 첫 후보로 쓸 때 |
 | `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
 | `mix-gemini` | opus:high → sol:xhigh | `task`는 Gemini 4 Neon `high`(agy), 이미지 생성·편집을 맡는 선택 역할 `agy` 추가, 나머지는 `mix`와 같음 | 범용 구현과 이미지 생성·편집에 Antigravity CLI를 쓸 때 |
 | `gemini` | sol:xhigh → opus:high | `task`는 Gemini 4 Neon `high`(agy), `frontend-dev`·`mobile-dev`·`game-dev`·`cloud-dev`는 Gemini 4 Carbon `high`(agy), 나머지는 `mix`와 같음 | 범용 구현과 전문 개발에 Google AI Pro를 쓸 때 |
 | `claude` | opus:high | task와 구현 역할 sonnet:high → opus:high, 설계·검토 opus:high, scout haiku, image 역할 없음 | Claude 계정만 쓸 때 |
 | `claude-advanced` | fable:xhigh → opus:xhigh | opus·sonnet, image 역할 없음 | Claude만 쓰면서 더 강한 팀이 필요할 때 |
 | `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), luna 정찰 | Codex 계정만 쓸 때 |
-| `codex-advanced` | astra:xhigh → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
+| `codex-advanced` | astra:high → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
 
 `base`는 `agy` 역할을 정의하지 않습니다. 기본 preset 중 이미지 생성·편집을 맡는 별도 역할 `agy`를 제공하는 것은 `mix-gemini`뿐입니다. `agy`를 직접 시작·재개하거나 `/team preset show mix-gemini`를 실행하면 브리지를 사용할 수 없는 이유를 확인할 수 있습니다.
 
-호스트나 저장소 preset 파일에서 `presets.base.roles.agy`를 설정하면, `base`를 상속하는 모든 preset에 `agy` 역할을 추가합니다. 새 역할에 `description`이 없으면 그 역할만 제외되고 `/team preset show`에 이유가 표시됩니다. `description`만 있고 실행 방식과 모델 후보가 없으면, `mix-gemini`를 제외한 기본 preset 7개가 `Invalid role`로 판정되어 목록에서 빠집니다. `base`의 설정을 제거하고 `mix-gemini`를 선택하세요. 이 preset에서만 `agy` 설정을 바꾸려면 `presets.mix-gemini.roles.agy`를 수정하세요. 저장소 preset에서는 `runtime`, `agyModel`, `effort`를 지정할 수 없습니다.
+호스트나 저장소 preset 파일에서 `presets.base.roles.agy`를 설정하면, `base`를 상속하는 모든 preset에 `agy` 역할을 추가합니다. 새 역할에 `description`이 없으면 그 역할만 제외되고 `/team preset show`에 이유가 표시됩니다. `description`만 있고 실행 방식과 모델 후보가 없으면, `mix-gemini`를 제외한 기본 preset 8개가 `Invalid role`로 판정되어 목록에서 빠집니다. `base`의 설정을 제거하고 `mix-gemini`를 선택하세요. 이 preset에서만 `agy` 설정을 바꾸려면 `presets.mix-gemini.roles.agy`를 수정하세요. 저장소 preset에서는 `runtime`, `agyModel`, `effort`를 지정할 수 없습니다.
 
 두 Gemini preset에서 Gemini 모델은 Google AI Pro 구독으로 Antigravity CLI(`runtime: "acp:agy"`)를 통해서만 실행합니다. Neon과 Carbon은 Pro의 Gemini 사용 한도를 공유합니다. ACP 역할에는 예비 모델 후보가 없습니다. 브리지를 사용할 수 없으면 두 preset 모두 `task`를 실행할 수 없으므로 새 팀 시작과 메인 모드 전환을 거절합니다. `/team main <preset> --default`, `/team setup` 또는 preset 편집기로 호스트 기본값을 저장할 때는 그 이유를 경고로 표시하고 현재 메인 모드는 바꾸지 않습니다. 새 세션에서 호스트 기본 preset을 적용할 때는 브리지를 확인하지 않습니다. 브리지를 사용할 수 없으면 첫 프롬프트에서 Antigravity CLI를 쓰는 역할을 숨기고 그 이유를 사용자에게 알립니다. Carbon 모델 ID `gemini-4-carbon`은 실제 CLI에서 확인하지 못했습니다.
 

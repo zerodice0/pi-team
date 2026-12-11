@@ -63,7 +63,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 ## 역할
 
-기본 preset은 `mix`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
+기본 preset은 `mix`, `mix-astra`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
 
 `mix-gemini`는 `mix`의 `task`를 Gemini 4 Neon으로 바꾸고 이미지 생성·편집을 맡는 선택 역할 `agy`를 더합니다. 구현은 `task`가 맡습니다. `gemini`는 `mix`에서 Sol을 팀장 첫 후보로 두고 `task`를 Gemini 4 Neon으로, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. Antigravity 브리지는 이 두 기본 preset에서만 씁니다.
 

@@ -5,7 +5,7 @@
     "fable": "anthropic/claude-fable-5-2",
     "sonnet": "anthropic/claude-sonnet-5-5",
     "haiku": "anthropic/claude-haiku-5-5",
-    "astra": "openai-codex/gpt-6.2-astra",
+    "astra": "openai-codex/gpt-6.3-astra",
     "sol": "openai-codex/gpt-6.2-sol",
     "luna": "openai-codex/gpt-6-luna"
   },
@@ -413,6 +413,24 @@
         }
       }
     },
+    "mix-astra": {
+      "extends": "mix",
+      "description": "GPT-6.3 Astra lead, Sonnet builders, Opus reviewers.",
+      "slots": {
+        "lead": [
+          "astra:high",
+          "opus:high"
+        ],
+        "task": [
+          "sonnet:high",
+          "sol:high"
+        ],
+        "build": [
+          "sonnet:high",
+          "sol:high"
+        ]
+      }
+    },
     "advanced": {
       "extends": "mix",
       "description": "mix with a Fable lead.",
@@ -574,10 +592,10 @@
     },
     "codex-advanced": {
       "extends": "codex",
-      "description": "Codex only around GPT-6.2 Astra.",
+      "description": "Codex only around GPT-6.3 Astra.",
       "slots": {
         "lead": [
-          "astra:xhigh",
+          "astra:high",
           "sol:xhigh"
         ],
         "build": [
