@@ -58,8 +58,10 @@ test('Gemini start and new delegates refuse unavailable agy before creating a wo
   const params = { preset: 'gemini', name: 'agy-start', goal: 'Implement' };
   t.after(() => rmSync(aliasesPath, { force: true }));
   const bridge = () => 'agy is unavailable: bridge rejected hello';
-  for (const preset of ['gemini', 'mix-gemini']) {
-    const reason = new RegExp(`Preset ${preset} runs task(?:, | through ).*bridge rejected hello`);
+  // The optional agy role is never listed: a bridge refusal names only the roles the preset cannot run without.
+  const needed = { gemini: 'task, frontend-dev, mobile-dev, game-dev, cloud-dev', 'mix-gemini': 'task' };
+  for (const [preset, roles] of Object.entries(needed)) {
+    const reason = (e: unknown) => e instanceof Error && e.message.includes(`Preset ${preset} runs ${roles} through Antigravity CLI (agy): agy is unavailable: bridge rejected hello.`);
     assert.throws(() => start(repo, { ...params, preset, agy: bridge }), reason);
     assert.throws(() => delegate(repo, targets, preset, 'Implement', false, {}, undefined, bridge), reason);
   }
@@ -71,6 +73,15 @@ test('Gemini start and new delegates refuse unavailable agy before creating a wo
   assert.match(delegate(repo, targets, 'studio', 'Follow-up task', false, {}, undefined, bridge), /Task sent to existing team studio/);
   assert.match(start(repo, { ...params, preset: 'mix-gemini', name: 'mix-gemini-start', agy: () => undefined }), /Created mix-gemini-start/);
   assert.equal(getTeam('mix-gemini-start')?.preset, 'mix-gemini');
+  // A preset whose only ACP role is the optional agy still starts without the bridge; agy is just hidden.
+  const hostPresets = join(root, 'presets.json');
+  t.after(() => rmSync(hostPresets, { force: true }));
+  writeJson(hostPresets, { version: 2, presets: { 'mix-image': {
+    extends: 'mix', description: 'mix with only the optional agy role.',
+    roles: { agy: { description: 'Image generation with agy.', runtime: 'acp:agy' } } } } });
+  assert.equal(readPresets(repo)['mix-image'].agy.runtime, 'acp:agy');
+  assert.match(start(repo, { ...params, preset: 'mix-image', name: 'agy-optional', agy: bridge }), /Created agy-optional/);
+  closeTeam('agy-optional', false, true);
   closeTeam('mix-gemini-start', false, true);
   closeTeam('studio', false, true);
   closeTeam('agy-start', false, true);
