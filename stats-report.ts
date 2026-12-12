@@ -2,7 +2,7 @@ import { skillName } from './skill-list.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { coordinationList, directCount, directList, leadWorkSummary } from './lead-bash.ts';
-import { formalReport, inForm, recordedBrief, silentReport } from './brief-report.ts';
+import { formalReport, formMode, formVerdict, inForm, recordedBrief, silentReport } from './brief-report.ts';
 import { RUN_ID_PATTERN } from './runtime/index.ts';
 import { isRevivalNotice } from './step.ts';
 import { namePattern, readJson, root, type Team } from './registry.ts';
@@ -46,7 +46,28 @@ const avg = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.len
 const k = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n));
 // A skill listed in many runs and never used is only prompt weight; one members use without
 // having it listed may belong on the role.
-export function statsReport(stats: RunStat[], only?: string) {
+// Records written before teamKind was stored have no mode. Fill it from the current or archived team record
+// (never from the ID shape); a team whose record is gone stays unknown. Saved records are not changed.
+export function withModes(runs: RunStat[], teamsDir = root): RunStat[] {
+  const kinds = new Map<string, 'main' | 'worktree' | undefined>();
+  const kindOf = (id: string) => {
+    if (!namePattern.test(id)) return undefined;
+    for (const parent of [teamsDir, join(teamsDir, 'archive')]) {
+      try {
+        const team = readJson<Team>(join(parent, id, 'team.json'));
+        if (team?.id === id) return team.kind ?? 'worktree';
+      } catch { /* an inaccessible team stays unknown */ }
+    }
+  };
+  return runs.map(r => {
+    if (r.teamKind) return r;
+    if (!kinds.has(r.team)) kinds.set(r.team, kindOf(r.team));
+    const teamKind = kinds.get(r.team);
+    return teamKind ? { ...r, teamKind } : r;
+  });
+}
+export function statsReport(input: RunStat[], only?: string, teamsDir = root) {
+  const stats = withModes(input, teamsDir);
   const roles = [...new Set(stats.map(s => s.role))].filter(r => !only || r === only).sort();
   if (!roles.length) return only ? `No recorded runs for role ${only}.` : 'No recorded runs yet. Runs are recorded from now on.';
   const lines: string[] = [`pi-team run statistics: ${stats.length} runs in ${new Set(stats.map(s => s.team)).size} teams (judgements need ${MIN_RUNS}+ runs)`];
@@ -74,6 +95,9 @@ export function statsReport(stats: RunStat[], only?: string) {
     const gaps = formed.flatMap(r => r.brief!.missing).reduce<Record<string, number>>((m, h) => (m[h] = (m[h] ?? 0) + 1, m), {});
     if (checked.length) lines.push(`  briefs in the standard form: ${formed.length}/${checked.length}${Object.keys(gaps).length ? `; missing ${Object.entries(gaps).map(([h, n]) => `${h} ${n}/${formed.length}`).join(', ')}` : ''}`);
     if (briefed.length > checked.length) lines.push(`  briefs unchecked (file reference): ${briefed.length - checked.length}`);
+    const excluded = (verdict: 'main' | 'unknown') => runs.filter(r => r.brief && !isRevivalNotice(r.task) && formVerdict(formMode(r), r.brief) === verdict).length;
+    if (excluded('main')) lines.push(`  briefs of main-mode runs, not checked against the standard form: ${excluded('main')}`);
+    if (excluded('unknown')) lines.push(`  briefs with an unknown mode that lack standard headings, not counted as failures (older records without a team record): ${excluded('unknown')}`);
     const finished = runs.filter(r => r.report && !r.report.unchecked);
     const silent = finished.filter(r => silentReport(r.report));
     if (finished.length) lines.push(`  reports in the standard form: ${finished.filter(r => formalReport(r.report)).length}/${finished.length}${silent.length ? `; ended without a report: ${silent.map(r => `${r.team}/${r.key} ${r.state}`).join(', ')}` : ''}`);
@@ -143,7 +167,7 @@ export function* sequentialReadOverlap(runs: RunStat[]) {
   }
 }
 export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
-  const runs = all.filter(s => s.team === teamId);
+  const runs = withModes(all.filter(s => s.team === teamId), teamsDir);
   if (!runs.length) return { text: `No run records for team ${teamId}.`, hasSignals: false };
   const reportOf = reportForSignals(teamId, runs, teamsDir);
   const total = runs.reduce((n, r) => n + r.cost, 0);
@@ -195,7 +219,8 @@ export function retroDraft(teamId: string, all = loadStats(), teamsDir = root) {
   if (searches.calls || searches.uses || searches.unsearched) lines.push('', '## team_skills hits', ...skillHitLines(searches));
   return { text: lines.join('\n'), hasSignals };
 }
-export function retroSignals(teamId: string, runs: RunStat[], others: RunStat[], teamsDir = root) {
+export function retroSignals(teamId: string, input: RunStat[], others: RunStat[], teamsDir = root) {
+  const runs = withModes(input, teamsDir);
   const reportOf = reportForSignals(teamId, runs, teamsDir);
   const notes = memberRunSignals(runs);
   const roles = [...new Set(runs.map(r => r.role))];
@@ -231,6 +256,9 @@ export function retroSignals(teamId: string, runs: RunStat[], others: RunStat[],
   const briefed = runs.filter(r => recordedBrief(r) && !r.brief?.unchecked);
   const outside = briefed.filter(r => !inForm(r.brief));
   if (outside.length) notes.push(`${outside.length} of ${briefed.length} briefs were not in the standard form.`);
+  const outsideForm = (verdict: 'main' | 'unknown') => runs.filter(r => r.brief && !isRevivalNotice(r.task) && formVerdict(formMode(r), r.brief) === verdict).length;
+  if (outsideForm('main')) notes.push(`${outsideForm('main')} briefs of main-mode runs were not checked against the standard form.`);
+  if (outsideForm('unknown')) notes.push(`${outsideForm('unknown')} briefs lacking standard headings come from runs of unknown mode (older records without a team record) and are not counted as failures.`);
   const gaps = [...new Set(briefed.filter(r => inForm(r.brief)).flatMap(r => r.brief!.missing))];
   if (gaps.length) notes.push(`Standard-form briefs left out: ${gaps.join(', ')}.`);
   const reported = runs.filter(r => r.report && !r.report.unchecked && !silentReport(reportOf(r)));

@@ -55,6 +55,39 @@ test('retro export leaves referenced reports unavailable but keeps final-answer 
   assert.doesNotMatch(JSON.stringify(d), /private\.md/);
 });
 
+test('main-mode briefs are counted apart from the worktree form, and unknown-mode briefs lacking headings are not counted as failures', async t => {
+  const { write, exportJson } = fixture(t);
+  write('solo/team.json', { id: 'solo', kind: 'main', preset: 'mix' });
+  write('work/team.json', { id: 'work', kind: 'worktree', preset: 'mix' });
+  const headings = ['Goal', 'Background', 'Read first', 'Do', 'Do not', 'Done when', 'Limits', 'Report'];
+  const stat = (team: string, key: string, brief: object, extra: object = {}) => write(`stats/${key}.json`, { v: 1, team, role: 'task', sessionId: key, key, state: 'done',
+    startedAt: at(1), endedAt: at(2), turns: 1, cost: 1, brief, ...extra });
+  const short = { chars: 30, missing: headings };
+  stat('solo', 'saved-mode', short, { teamKind: 'main' });
+  stat('solo', 'team-mode', { chars: 30, missing: ['Limits'] });
+  stat('solo', 'file', { chars: 30, missing: [], unchecked: 'file reference' }, { teamKind: 'main' });
+  stat('work', 'worktree', short);
+  stat('orphan', 'unknown', short);
+  // No mode and no team record: a lacking brief is not a worktree failure, a complete one is still a pass.
+  stat('orphan', 'unknown-partial', { chars: 30, missing: ['Limits'] });
+  stat('orphan', 'unknown-complete', { chars: 30, missing: [] });
+  const d = await exportJson();
+  assert.equal(d.checks.brief.mainMode, 2);
+  assert.equal(d.checks.brief.fileReference, 1);
+  assert.equal(d.checks.brief.notStandard, 1);
+  assert.equal(d.checks.brief.modeUnknown, 2);
+  assert.equal(d.checks.brief.complete, 1);
+  assert.equal(d.checks.brief.partial, 0);
+  assert.equal(d.checks.brief.missing.Limits, 0);
+  assert.equal(d.checks.brief.mainMode + d.checks.brief.notStandard + d.checks.brief.fileReference + d.checks.brief.modeUnknown + d.checks.brief.complete, 7);
+  const wire = JSON.parse(JSON.stringify(d));
+  assert.deepEqual(validateRetroReport(JSON.stringify(wire), since, now), wire);
+  // A report from a host that predates these counts has neither key; it still validates.
+  delete wire.checks.brief.mainMode;
+  delete wire.checks.brief.modeUnknown;
+  assert.deepEqual(validateRetroReport(JSON.stringify(wire), since, now), wire);
+});
+
 test('retro joins saved drafts, current measurements, run snapshots and local session evidence without sharing raw messages', async t => {
   const { write, draft, exportJson } = fixture(t);
   draft('work', ['Old signal.']);
@@ -117,6 +150,8 @@ test('retro joins saved drafts, current measurements, run snapshots and local se
   for (const row of withoutNew.worktreeDrafts.items) { delete row.current.leadWork; delete row.current.signals.basis; }
   delete withoutNew.checks.brief.content;
   delete withoutNew.checks.brief.missingInForm;
+  delete withoutNew.checks.brief.mainMode;
+  delete withoutNew.checks.brief.modeUnknown;
   delete withoutNew.checks.report.format;
   for (const row of withoutNew.checks.examples.items) { delete row.briefContent; delete row.proseMissing; }
   delete withoutNew.skillUse.unresolvedNames;

@@ -1,9 +1,9 @@
 // One member's conversation on the whole screen: the finished messages from its session file, the message
 // and tool output being generated now from its live snapshot, a status line, and a line to write to it.
 // Text typed here goes to a running member as the user's instruction (as member_steer does), or resumes a
-// member that has ended (as member_resume does); an empty Enter interrupts the turn (as member_stop does).
+// member that has ended (as member_resume does); an empty Enter pressed twice interrupts the turn (as member_stop does).
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { Input, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, type TUI } from '@earendil-works/pi-tui';
+import { Input, isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, type TUI } from '@earendil-works/pi-tui';
 import { watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, relative, sep } from 'node:path';
@@ -25,9 +25,13 @@ const TOOL_ARGS_MAX = 8_000;
 const MAX_PARTS = 64;
 /** The rows the view itself uses: the top edge, the rule above the input, the input and the hint line. */
 const CHROME = 4;
+/** How long a first empty Enter waits for the second one that confirms an interrupt. */
+const INTERRUPT_CONFIRM_MS = 4000;
+/** Enters closer together than this are one held key, not two presses; a held key never confirms. */
+const ENTER_REPEAT_MS = 120;
 const RESUMED = new RegExp(`\\brun (${RUN_ID_PATTERN.source.replace(/^\^|\$$/g, '')})\\b`);
 
-/** What Enter does with the line: nothing typed interrupts a running member, text steers it, and text to an ended one resumes it. */
+/** What a submitted line does: nothing typed interrupts a running member (the view asks twice first), text steers it, and text to an ended one resumes it. */
 export async function submitText(run: RunView, text: string, actions: MemberActions, ctx: ExtensionContext): Promise<{ note: string; resumed?: string }> {
   const message = text.trim();
   if (!message) return { note: run.live ? actions.stop(run.runId, 'interrupt') : `${run.runId} is ${run.state}: type a message to resume it.` };
@@ -116,6 +120,8 @@ export interface FocusDeps {
   /** A resumed run is a new run in the same session: follow it. */
   follow(runId: string): void;
   now?: () => number;
+  /** Enters nearer than this count as a held key (default 120). */
+  repeatMs?: number;
 }
 export class FocusView {
   private readonly deps: FocusDeps;
@@ -135,6 +141,10 @@ export class FocusView {
   private total = 0;
   private note?: { text: string; tone: 'good' | 'crit' | 'label'; until: number };
   private sending = false;
+  /** The run a first empty Enter asked to interrupt, until the second Enter or the deadline. */
+  private armed?: { run: string; until: number };
+  private lastEnter = 0;
+  private confirming?: NodeJS.Timeout;
   private disposed = false;
   private _focused = false;
   constructor(deps: FocusDeps) {
@@ -158,6 +168,7 @@ export class FocusView {
   dispose() {
     this.disposed = true;
     clearInterval(this.timer); clearInterval(this.gitTimer); clearTimeout(this.debounce);
+    this.disarm();
     this.deps.git?.dispose();
     for (const w of this.watchers) w.close();
     this.watchers = [];
@@ -169,6 +180,7 @@ export class FocusView {
   poll() {
     const run = this.disposed ? undefined : this.deps.run();
     if (!run) return;
+    if (this.armed && (run.runId !== this.armed.run || !run.live)) this.disarm();
     this.run = run;
     const file = run.sessionFile && this.deps.sessionFile ? this.deps.sessionFile(run.sessionFile) : run.sessionFile;
     const replaced = this.tail?.file !== file;
@@ -201,8 +213,9 @@ export class FocusView {
   handleInput(data: string) {
     const rows = this.bodyRows(this.deps.tui.terminal.rows);
     const empty = !this.input?.getValue();
+    if (!matchesKey(data, 'enter')) this.disarm();
     if (matchesKey(data, 'escape')) { if (empty) return this.deps.back(); this.input?.setValue(''); }
-    else if (matchesKey(data, 'enter')) { if (this.input) void this.submit(); return; }
+    else if (matchesKey(data, 'enter')) { if (this.input && !isKeyRelease(data)) this.enter(data); return; }
     else if (matchesKey(data, 'left') && !isKeyRepeat(data) && empty) { if (this.leftTwice.tap(this.now())) return this.deps.back(); }
     else if (this.deps.isExpandKey(data)) this.transcript.toggle();
     else if (matchesKey(data, 'up')) this.scroll(1, rows);
@@ -215,12 +228,41 @@ export class FocusView {
     else return;
     this.deps.tui.requestRender();
   }
+  private disarm() { this.armed = undefined; clearTimeout(this.confirming); this.confirming = undefined; }
+  /**
+   * Enter sends the line. With nothing typed it would interrupt a running member, so the first one only asks and the
+   * second, within a few seconds, does it. A held key (a repeat flag, or Enters too close together) cancels the ask
+   * instead of answering it; the answer waits one repeat interval so the first repeat of a held key cannot slip through.
+   */
+  private enter(data: string) {
+    const now = this.now(), run = this.run;
+    const held = isKeyRepeat(data) || now - this.lastEnter < (this.deps.repeatMs ?? ENTER_REPEAT_MS);
+    this.lastEnter = now;
+    if (this.input?.getValue().trim() || !run?.live) { this.disarm(); void this.submit(); return; }
+    if (held) return this.disarm();
+    if (!this.armed || this.armed.run !== run.runId || this.armed.until < now) {
+      this.disarm();
+      this.armed = { run: run.runId, until: now + INTERRUPT_CONFIRM_MS };
+      return;
+    }
+    const id = run.runId;
+    clearTimeout(this.confirming);
+    this.confirming = setTimeout(() => {
+      this.confirming = undefined;
+      const current = this.run;
+      if (this.disposed || !this.armed || current?.runId !== id || !current.live || this.input?.getValue().trim()) return;
+      this.disarm();
+      void this.submit();
+    }, this.deps.repeatMs ?? ENTER_REPEAT_MS);
+    this.confirming.unref();
+  }
   private async submit() {
     if (!this.input) return;
     const run = this.run, actions = this.deps.actions(), ctx = this.deps.context();
     if (!run || this.sending) return;
     if (!actions || !ctx) return this.say('This session does not lead members, so it cannot send to them.', 'crit');
     const text = this.input.getValue();
+    this.disarm();
     this.sending = true;
     try {
       const { note, resumed } = await submitText(run, text, actions, ctx);
@@ -296,9 +338,10 @@ export class FocusView {
     const hidden = this.fromBottom ? ` ${fg('warn', `↓ ${this.fromBottom} lines below · End`)} ` : '';
     const now = this.now();
     if (this.note && this.note.until < now) this.note = undefined;
-    const hint: Segment[] = this.note ? [[this.note.text, this.note.tone]]
+    const hint: Segment[] = this.armed && this.armed.until >= now ? [['Press Enter again to interrupt this member; any other key cancels.', 'warn']]
+      : this.note ? [[this.note.text, this.note.tone]]
       : [[!this.input ? 'read-only · ctrl+o expand · ↑↓ scroll · esc back'
-        : run?.live ? 'enter send · empty enter interrupt · ctrl+o expand · ↑↓ scroll · esc back'
+        : run?.live ? 'enter send · empty enter twice interrupt · ctrl+o expand · ↑↓ scroll · esc back'
           : 'enter resume with a message · ctrl+o expand · ↑↓ scroll · esc back', 'dim']];
     const inputLine = this.input?.render(width)[0] ?? '';
     return [

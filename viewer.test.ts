@@ -78,12 +78,12 @@ test('the line typed in the focus view steers a live run, resumes an ended one, 
   assert.deepEqual(calls, ['steer r-1 go on user', 'stop r-1 interrupt', 'resume r-1 again']);
 });
 
-function focus(current: () => RunView | undefined) {
+function focus(current: () => RunView | undefined, repeatMs = 5) {
   const log: string[] = [];
   const tui = { requestRender: () => log.push('render'), terminal: { rows: 20 } };
   let now = 10_000;
   const view = new FocusView({ tui, kit: plainKit, run: current, runDir: () => '/nonexistent', actions: () => actions, context: () => ctx, isExpandKey: d => d === '\x0f',
-    back: () => log.push('back'), follow: id => log.push(`follow ${id}`), now: () => now });
+    back: () => log.push('back'), follow: id => log.push(`follow ${id}`), now: () => now, repeatMs });
   return { view, log, advance: (ms: number) => { now += ms; } };
 }
 test('focus view keys: esc on an empty line goes back, esc with text only clears it, left twice goes back', async () => {
@@ -106,14 +106,105 @@ test('focus view enter sends the typed line to the member and follows a resumed 
   for (const ch of 'hi') live.view.handleInput(ch);
   live.view.handleInput('\r'); await tick(); await tick();
   assert.deepEqual(calls, ['steer r-1 hi user']);
-  live.view.handleInput('\r'); await tick(); await tick();
-  assert.equal(calls.at(-1), 'stop r-1 interrupt', 'the line was cleared, so enter interrupts');
   live.view.dispose();
   const ended = focus(() => run({ live: false, state: 'done' }));
   for (const ch of 'more') ended.view.handleInput(ch);
   ended.view.handleInput('\r'); await tick(); await tick();
   assert.ok(ended.log.includes('follow r-2-abcdef'));
   ended.view.dispose();
+});
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const stops = () => calls.filter(c => c.startsWith('stop')).length;
+function hintOf(view: FocusView) { return strip(view.render(120).join('\n')); }
+
+test('focus view: one empty enter only asks, the second within the window interrupts, and an ended run is never interrupted', async () => {
+  calls.length = 0;
+  const { view, advance } = focus(() => run());
+  view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0, 'a single empty enter does not interrupt');
+  assert.ok(hintOf(view).includes('Press Enter again to interrupt'));
+  advance(500); view.handleInput('\r');
+  assert.equal(stops(), 0, 'the answer waits for the end of a possible held key');
+  await sleep(20);
+  assert.equal(calls.at(-1), 'stop r-1 interrupt');
+  assert.ok(!hintOf(view).includes('Press Enter again'));
+  view.dispose();
+  calls.length = 0;
+  const ended = focus(() => run({ live: false, state: 'done' }));
+  ended.view.handleInput('\r'); ended.advance(500); ended.view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0);
+  ended.view.dispose();
+});
+
+test('focus view: the confirmation lapses with time and is cleared by typing or by any other key', async () => {
+  calls.length = 0;
+  const { view, advance } = focus(() => run());
+  view.handleInput('\r'); advance(5000); view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0, 'too late: the second enter asks again');
+  assert.ok(hintOf(view).includes('Press Enter again'));
+  view.handleInput('\x1b[B'); advance(500);
+  assert.ok(!hintOf(view).includes('Press Enter again'), 'another key cancels the question');
+  view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0, 'and the next enter asks from the start');
+  view.handleInput('x'); view.handleInput('\x7f'); advance(500);
+  view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0, 'typing and deleting cleared the question');
+  advance(500); view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 1);
+  view.dispose();
+});
+
+test('focus view: a held enter never interrupts, with or without the keyboard protocol repeat flag', async () => {
+  calls.length = 0;
+  const flagged = focus(() => run());
+  flagged.view.handleInput('\r'); flagged.advance(500);
+  flagged.view.handleInput('\x1b[13;1:2u'); await sleep(20);
+  assert.equal(stops(), 0, 'a repeat event is ignored and clears the question');
+  flagged.advance(500); flagged.view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0, 'the next enter has to ask again');
+  flagged.view.dispose();
+  const plain = focus(() => run(), 50);
+  plain.view.handleInput('\r'); plain.advance(500);
+  plain.view.handleInput('\r'); plain.advance(30); plain.view.handleInput('\r'); plain.advance(30); plain.view.handleInput('\r');
+  await sleep(120);
+  assert.equal(stops(), 0, 'the first repeat after the key-down delay does not confirm, because more follow at once');
+  plain.advance(30); plain.view.handleInput('\r'); await sleep(120);
+  assert.equal(stops(), 0, 'a held key stays ignored while it keeps repeating');
+  plain.view.dispose();
+});
+
+test('focus view: the question does not survive a change of run, the run ending, or leaving the view', async () => {
+  calls.length = 0;
+  let current = run();
+  const { view, advance } = focus(() => current);
+  view.handleInput('\r'); advance(500);
+  current = run({ runId: 'r-9' }); view.poll();
+  view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0, 'a different run needs its own question');
+  advance(500); current = run({ runId: 'r-9', live: false, state: 'done' }); view.poll(); view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0);
+  current = run(); view.poll(); advance(500);
+  view.handleInput('\r'); advance(500); view.handleInput('\r');
+  view.dispose();
+  await sleep(20);
+  assert.equal(stops(), 0, 'closing the view drops a pending interrupt');
+  const late = focus(() => current);
+  late.view.handleInput('\r'); late.advance(500); late.view.handleInput('\r');
+  current = run({ live: false, state: 'done' }); late.view.poll(); await sleep(20);
+  assert.equal(stops(), 0, 'a run that ended while the answer was pending is not interrupted');
+  late.view.dispose();
+});
+
+test('focus view: typed text goes out at once and an empty line is not interrupted by the enter that sent it', async () => {
+  calls.length = 0;
+  const { view, advance } = focus(() => run());
+  for (const ch of 'hi') view.handleInput(ch);
+  view.handleInput('\r'); await tick(); await tick();
+  assert.deepEqual(calls, ['steer r-1 hi user']);
+  advance(500); view.handleInput('\r'); await sleep(20);
+  assert.equal(stops(), 0);
+  view.dispose();
 });
 
 // A kit whose pieces count how often they are drawn.

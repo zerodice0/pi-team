@@ -91,6 +91,10 @@ test('reviewer count lines, numbered labels and spoken absences are counted; con
   const numbered = '**Result:** needs changes\nFindings: P0 0, P1 2\n\n**P1-1. Timeout is swallowed**\n`a.ts:1` hides the error.\n\n**P1-2: Retry loops forever**\n**P2-1. Typo**';
   assert.deepEqual(reviewerFindings('reviewer', numbered), { p0: 0, p1: 2, source: 'final text',
     labels: ['P1-1. Timeout is swallowed', 'P1-2: Retry loops forever', 'P2-1. Typo'] });
+  // An optional P2 or a P1 for an unmet criterion is read by its severity; the P2 never changes the P0/P1 counts.
+  assert.deepEqual(reviewerFindings('reviewer', 'Findings: P0 0, P1 1\n\n**P1-1. Criterion not met: no check for the boundary**\n**P2-1. Optional: rename the helper**'),
+    { p0: 0, p1: 1, source: 'final text', labels: ['P1-1. Criterion not met: no check for the boundary', 'P2-1. Optional: rename the helper'] });
+  assert.deepEqual(reviewerFindings('reviewer', 'Findings: P0 0, P1 0\n\n**P2-1. Optional: rename the helper**')?.p1, 0);
   // The numbered labels alone, with no count line, are enough.
   assert.equal(reviewerFindings('reviewer', numbered.replace('Findings: P0 0, P1 2\n', ''))?.p1, 2);
   assert.equal(reviewerFindings('reviewer', `${numbered}\n## Open issues\n- P1-2의 해결 여부는 재검토합니다.`)?.p1, 2);

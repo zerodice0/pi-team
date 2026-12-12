@@ -211,7 +211,14 @@ test('default writing and review prompts limit prose changes to their role', () 
     assert.match(prompt('reviewer'), /Lead with the verdict and the evidence for it[^\n]+static read with no tests run\./);
     assert.match(prompt('reviewer'), /For a plan review, read the supplied plan and check it against the goal and done criteria;/);
     assert.match(prompt('reviewer'), /write exactly `Findings: P0 <n>, P1 <n>`[^\n]+in English[^\n]+`\*\*P1-1\. Title\*\*`[^\n]+For a low-risk change, focus on the changed parts[^\n]+high-risk change, review independently and run the verification yourself[^\n]+re-review, start from the earlier findings/);
-    assert.match(prompt('reviewer'), /Judge by the shared criteria in your task\. In each P0 or P1 say which criterion[^\n]+defect outside the criteria; a bug, regression or security flaw stays P0 or P1 even when the criteria do not mention it, while an improvement they do not require is P2\. A lead's `Judgment:` line is a choice, not a requirement\./);
+    assert.match(prompt('reviewer'), /Judge by the shared criteria in your task\. In each P0 or P1 say which criterion[^\n]+defect outside the criteria; a bug, regression or security flaw stays P0 or P1 even when the criteria do not mention it, and a criterion the work does not meet is P0 or P1 too: both must be fixed\. P2 is only an optional improvement the criteria do not require; never rate a real defect P2[^\n]+In the verdict, say whether any P0 or P1 remains\. A lead's `Judgment:` line is a choice, not a requirement\./);
+    // The self-check paragraph belongs to implementation roles only.
+    const selfCheck = /If your work changed code, before you report compare the change with the done-when criteria[^\n]+local or test environment; do not run checks that could affect production or shared systems unless the brief asks for them\. Under Checks, give each done-when criterion its evidence \(command and result\) or the reason you could not check it\. If you changed no code[^\n]+skip the diff and test steps[^\n]+Do not investigate unrelated areas or run checks this environment cannot run/;
+    for (const role of ['task', 'frontend-dev', 'mobile-dev', 'game-dev', 'cloud-dev'] as const) {
+      if (base[role]) assert.match(roleAgent('mix', role, { ...base[role], models: [] }, mode).systemPrompt, selfCheck, role);
+    }
+    for (const role of ['reviewer', 'scout', 'planner', 'tech-writer'] as const)
+      if (base[role]) assert.doesNotMatch(roleAgent('mix', role, { ...base[role], models: [] }, mode).systemPrompt, /compare the change with the done-when criteria/, role);
     assert.doesNotMatch(prompt('tech-writer'), /shared criteria|Judgment:/);
     assert.doesNotMatch(prompt('tech-writer'), /Findings: P0/);
     assert.doesNotMatch(roleAgent('mix', 'art-reviewer', { ...base['art-reviewer'], models: [] }, mode).systemPrompt, /Findings: P0 <n>/);

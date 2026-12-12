@@ -155,6 +155,17 @@ export const reportCheck = (result: string | undefined, skillNames: string[] = [
 // Briefs written before the standard form use other headings; judge missing headings only on briefs
 // that follow the form at all. A report is silent when the member left almost no final text.
 export const inForm = (b?: RunStat['brief']) => !!b && !b.unchecked && b.missing.length < briefHeadings.length;
-export const recordedBrief = (r: Pick<RunStat, 'task' | 'brief'>) => isRevivalNotice(r.task) ? undefined : r.brief;
+export type FormMode = 'main' | 'worktree' | 'unknown';
+export const formMode = (r: Pick<RunStat, 'teamKind'>): FormMode => r.teamKind ?? 'unknown';
+/**
+ * Whether the eight-heading form can fairly be held against a brief. Only worktree leads are given the form; main mode gets short role guidance.
+ * Main teams were recorded before teamKind was stored, so an older record has a mode only if a team record supplies one.
+ * A brief of unknown mode that lacks headings could be a main-mode brief, so it counts as neither a pass nor a failure; a complete brief,
+ * a file reference or a missing brief is treated as usual.
+ */
+export const formVerdict = (mode: FormMode, brief?: RunStat['brief']): 'judged' | 'main' | 'unknown' =>
+  mode === 'main' ? 'main' : mode === 'unknown' && brief && !brief.unchecked && brief.missing.length ? 'unknown' : 'judged';
+export const recordedBrief = (r: Pick<RunStat, 'task' | 'brief' | 'teamKind'>) =>
+  isRevivalNotice(r.task) || formVerdict(formMode(r), r.brief) !== 'judged' ? undefined : r.brief;
 export const silentReport = (r?: { chars: number; missing: string[] }) => !!r && r.chars < 80 && r.missing.length > 0;
 export const formalReport = (r?: RunStat['report']) => !!r && !r.unchecked && !silentReport(r) && r.missing.length === 0;

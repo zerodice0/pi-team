@@ -4,10 +4,10 @@ import { maskSecrets } from './step.ts';
 import { reportFilesRequired, type Presets } from './presets.ts';
 import { namePattern, root, type Team } from './registry.ts';
 import { loadStats, reportPreset, type RunStat } from './stats.ts';
-import { briefHeadings, reportHeadings } from './brief-report.ts';
+import { briefHeadings, formVerdict, reportHeadings } from './brief-report.ts';
 import { directCount, leadWorkSampleLimit, leadWorkSummary } from './lead-bash.ts';
 import { retroSignals, sequentialReadOverlap } from './stats-report.ts';
-import { addTiming, finished, identity, participantSessions, reviewRole, summarizeSession, timing, type Evidence, type SessionFailure, type SessionRef, type SessionSummary, type Timing } from './retro-sessions.ts';
+import { addTiming, finished, identity, participantSessions, reviewRole, summarizeSession, timing, type Evidence, type SessionFailure, type SessionRef, type SessionSummary } from './retro-sessions.ts';
 import { retroInventory } from './weekly-retro.ts';
 import { skillName } from './skill-list.ts';
 import { skillHitSummary } from './skill-hits.ts';
@@ -23,7 +23,6 @@ const shortSignal = (s: string) => {
 };
 const time = (ms: number) => new Date(ms).toISOString();
 const byCount = <T extends { count: number; kind: string }>(a: T, b: T) => b.count - a.count || a.kind.localeCompare(b.kind);
-const count = <K>(map: Map<K, number>, key: K) => map.set(key, (map.get(key) ?? 0) + 1);
 const numericTotals = (runs: { turns: number; cost: number; compactions?: number }[]) => {
   const result = { ...timing(), runs: runs.length, runsWithCompactionCount: 0 };
   for (const run of runs) {
@@ -43,8 +42,11 @@ function complete(run: RunStat): RunStat {
     tokens: run.tokens ?? { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } };
 }
 
-function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, limit: number) {
-  const brief = { complete: 0, partial: 0, notStandard: 0, fileReference: 0, unavailable: 0, remeasured: 0,
+function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, kinds: Map<string, 'main' | 'worktree'>, limit: number) {
+  // mainMode: runs whose brief was measured but is not held to the eight-heading form, which only worktree leads are given.
+  // modeUnknown: runs of undetermined mode (older records without a team record) whose brief lacks headings. They could be main-mode briefs,
+  // so they are counted here and not in partial, notStandard or missing. A complete brief of unknown mode is still counted as complete.
+  const brief = { complete: 0, partial: 0, notStandard: 0, fileReference: 0, unavailable: 0, remeasured: 0, mainMode: 0, modeUnknown: 0,
     missing: Object.fromEntries(briefHeadings.map(name => [name, 0])),
     content: { notAssessed: 0, externalUnverified: 0, unavailable: 0 } };
   const report = { complete: 0, incomplete: 0, silent: 0, unfinished: 0, unavailable: 0, remeasured: 0,
@@ -62,7 +64,10 @@ function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, limit: n
     } : reported ?? saved;
     if (s?.brief) brief.remeasured++;
     if (s?.report) report.remeasured++;
-    const bKind = b?.unchecked ? 'fileReference' : !b ? 'unavailable' : !b.missing.length ? 'complete' : b.missing.length === briefHeadings.length ? 'notStandard' : 'partial';
+    const mode = kindOf(r, kinds);
+    const measured = b?.unchecked ? 'fileReference' : !b ? 'unavailable' : !b.missing.length ? 'complete' : b.missing.length === briefHeadings.length ? 'notStandard' : 'partial';
+    const verdict = measured === 'fileReference' || measured === 'unavailable' ? 'judged' : formVerdict(mode, b);
+    const bKind = verdict === 'main' ? 'mainMode' : verdict === 'unknown' ? 'modeUnknown' : measured;
     brief[bKind]++;
     const briefContent = bKind === 'fileReference' ? 'externalUnverified' : bKind === 'unavailable' ? 'unavailable' : 'notAssessed';
     brief.content[briefContent]++;
@@ -85,7 +90,7 @@ function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, limit: n
     }
     if (!s) continue;
     const point = { team: r.team, role: r.role, member: r.key, path: s.path };
-    if (s.briefLine && bKind !== 'complete') examples.push({ ...point, line: s.briefLine, kind: `brief:${bKind}`, missing: briefMissing, briefContent });
+    if (s.briefLine && bKind !== 'complete' && bKind !== 'mainMode' && bKind !== 'modeUnknown') examples.push({ ...point, line: s.briefLine, kind: `brief:${bKind}`, missing: briefMissing, briefContent });
     if (s.reportLine && fKind !== 'unfinished') {
       const example = { ...point, line: s.reportLine, missing: f?.missing ?? [], proseMissing: f?.proseMissing };
       if (fKind !== 'complete' || f?.proseMissing?.length) examples.push({ ...example, kind: `report:${f?.unchecked ? 'fileReference' : fKind === 'complete' ? 'prose-incomplete' : fKind}` });
@@ -408,7 +413,7 @@ export async function retroExport(since: Date, all: boolean, dir = root, now = n
     sessionTotals, expensiveRuns: capped([...inWindow].sort((a, b) => b.cost - a.cost || a.startedAt - b.startedAt).map(runRow), limit),
     expensiveSessionWindows: capped(windowRuns.sort((a, b) => b.cost - a.cost || b.turns - a.turns), limit),
     checkpointNotices: capped(checkpoints, limit), toolErrors: { count: toolErrorCount, bySide: toolErrorsBySide, kinds: capped(kindsWithSamples, limit) },
-    checks: checks(inWindow, sessions, limit), skillUse: skillUse(inWindow, limit),
+    checks: checks(inWindow, sessions, kinds, limit), skillUse: skillUse(inWindow, limit),
     // Calls and member starts inside the window; the earlier call that decides a rank may be older.
     skillSearch: skillHitSummary([...runRecords.values()].filter(r => kindOf(r, kinds) !== 'main'), { since: start, until }),
     reviews: reviewStatesFor(teamIds, kinds, refs, sessions, inWindow, start, until, limit),
