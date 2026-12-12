@@ -929,6 +929,11 @@ test('lead and main prompts share one review-depth and rework rule that keeps in
   assert.match(criteriaGuide, /what the user approved \(quote it\) and verified facts \(path:line[^\n]+`Judgment:`[^\n]+never carry a condition the user did not give; the unstated-conditions rule comes first\./);
   assert.match(criteriaGuide, /member_resume keeps the criteria its run had and cannot change them[^\n]+do not resume: start a new member_run with new `criteria`[^\n]+never an earlier one\'s\./);
   assert.match(reworkGuide, /Name this round's cause[^\n]+keep the shared criteria unless the user changed the request\.$/);
+  // Rework follows P0 and P1 (unmet criteria included); P2 is optional and never hides a real defect.
+  assert.match(reworkGuide, /one rework round for all P0 and P1 findings together: bugs, regressions, security flaws and unmet criteria must be fixed\. P2 is optional: do not start a round for P2 alone[^\n]+never dismiss a real defect because of its label\. A new user request is not rework[^\n]+optional-improvement/);
+  assert.doesNotMatch(reworkGuide, /Defect/);
+  assert.match(roleBriefGuide, /^- Implement: [^\n]+evidence per done-when criterion, and checks not run with the reason\.$/m);
+  assert.match(roleBriefGuide, /^- Review: [^\n]+P0 and P1 must be fixed \(unmet criteria included\), P2 is optional\.$/m);
   // Role-by-role briefs are main-mode guidance; a worktree lead keeps its eight headings and gets the criteria link instead.
   assert.ok(main.includes(roleBriefGuide) && !lead.includes(roleBriefGuide));
   for (const label of ['Investigate', 'Plan', 'Implement', 'Review', 'Rework']) assert.match(roleBriefGuide, new RegExp(`^- ${label}: `, 'm'));
@@ -1592,7 +1597,7 @@ test('main ticks warn once about a state write error and publish when storage re
 
 test('main mode records and updates quality without changing its lifecycle', async t => {
   const cwd = checkout('main-quality');
-  const { tools, ctx, emit, api, main, team, state, active } = session(cwd, 'main-quality-owner');
+  const { tools, ctx, emit, main, team, state, active } = session(cwd, 'main-quality-owner');
   t.after(() => emit('session_shutdown', { reason: 'quit' }));
   assert.equal(tools.has('team_record_quality'), false);
   await emit('session_start', { reason: 'startup' });
