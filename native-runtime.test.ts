@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
@@ -16,6 +16,7 @@ import { launchDefinition } from './native-lead.ts';
 import { isDeliveryChange, resultMessage, RESULT_TEXT_MAX } from './runtime/native/delivery.ts';
 import { CHECKPOINT, memberRun } from './runtime/native/member-run.ts';
 import { readLive } from './runtime/viewer-data.ts';
+import { briefWithCriteria, criteriaHeading } from './brief-report.ts';
 import { childArgs, childEnv, type LaunchRequest } from './runtime/native/launch.ts';
 import { endRun, killTiming, overdue, workedMs } from './runtime/native/terminate.ts';
 import { isLiveState, readDelivery, readSpec, readStatus, runFile, runIds, type RunSpec } from './runtime/native/store.ts';
@@ -339,6 +340,97 @@ test('resume starts the member with the extra skills of its first run', async ()
   assert.equal('skills' in JSON.parse(readFileSync(runFile(id, plain, 'spec.json'), 'utf8')), false);
   await s.call('member_wait', { runs: [plain], seconds: 10 });
   await s.emit('session_shutdown');
+});
+
+const criteriaText = 'Goal: stop the upload timeout.\nApproved scope: "only upload.ts"\nKeep: the retry count.\nDone when: the upload test passes.';
+const specOf = (id: string, runId: string) => JSON.parse(readFileSync(runFile(id, runId, 'spec.json'), 'utf8')) as RunSpec;
+
+test('shared criteria are saved once, added after each role task, and reused unchanged only on request', async () => {
+  const id = team();
+  const s = await lead(id);
+  const first = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 implement', criteria: criteriaText }));
+  assert.equal(specOf(id, first).criteriaRoot, first);
+  assert.equal(specOf(id, first).label, 'SLEEP 10 implement');
+  assert.equal(readFileSync(runFile(id, first, 'criteria.md'), 'utf8'), criteriaText);
+  assert.equal(statSync(runFile(id, first, 'criteria.md')).mode & 0o777, 0o600);
+  assert.equal(readFileSync(runFile(id, first, 'brief.md'), 'utf8'), `SLEEP 10 implement\n\n${criteriaHeading}\n\n${criteriaText}\n`);
+  assert.equal(briefWithCriteria('t', 'c'), `t\n\n${criteriaHeading}\n\nc\n`);
+  await s.call('member_wait', { runs: [first], seconds: 10 });
+  // The member gets the role's task and the criteria in the one message it is started with.
+  const review = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 review', criteriaFrom: ` ${first} ` }));
+  assert.equal(readFileSync(runFile(id, review, 'criteria.md'), 'utf8'), criteriaText);
+  assert.equal(specOf(id, review).criteriaRoot, first);
+  assert.equal(readFileSync(runFile(id, review, 'brief.md'), 'utf8'), `SLEEP 10 review\n\n${criteriaHeading}\n\n${criteriaText}\n`);
+  await s.call('member_wait', { runs: [review], seconds: 10 });
+  // A chain keeps the first text; a resume copies it without adding it to the message the session already has.
+  const chained = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 rework', criteriaFrom: review }));
+  assert.equal(specOf(id, chained).criteriaRoot, first);
+  await s.call('member_wait', { runs: [chained], seconds: 10 });
+  const resumed = runIdOf(await s.call('member_resume', { run: chained, message: 'SLEEP 10 once more' }));
+  assert.equal(readFileSync(runFile(id, resumed, 'brief.md'), 'utf8'), 'SLEEP 10 once more');
+  assert.equal(readFileSync(runFile(id, resumed, 'criteria.md'), 'utf8'), criteriaText);
+  assert.equal(specOf(id, resumed).criteriaRoot, first);
+  await s.call('member_wait', { runs: [resumed], seconds: 10 });
+  const again = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 after resume', criteriaFrom: resumed }));
+  assert.equal(readFileSync(runFile(id, again, 'criteria.md'), 'utf8'), criteriaText);
+  // New criteria start a new root and leave the earlier files alone; a call without either option is as before.
+  const changed = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 changed', criteria: `${criteriaText}\nKeep: the log format.` }));
+  assert.equal(specOf(id, changed).criteriaRoot, changed);
+  assert.equal(readFileSync(runFile(id, first, 'criteria.md'), 'utf8'), criteriaText);
+  const plain = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 plain' }));
+  assert.equal(readFileSync(runFile(id, plain, 'brief.md'), 'utf8'), 'SLEEP 10 plain');
+  assert.equal(existsSync(runFile(id, plain, 'criteria.md')), false);
+  assert.equal('criteriaRoot' in specOf(id, plain), false);
+  await s.call('member_wait', { seconds: 20 });
+  await s.emit('session_shutdown');
+});
+
+test('criteria and criteriaFrom are refused before anything starts when they are empty, doubled or from another place', async () => {
+  const id = team(), other = team();
+  const s = await lead(id), foreign = await lead(other);
+  const mine = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 mine', criteria: criteriaText }));
+  const theirs = runIdOf(await foreign.call('member_run', { role: 'coder', task: 'SLEEP 10 theirs', criteria: criteriaText }));
+  const without = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 without' }));
+  const lent = runIdOf(await s.call('member_run', { role: 'coder', task: 'SLEEP 10 lent' , criteria: criteriaText }));
+  await s.call('member_wait', { seconds: 20 });
+  await foreign.call('member_wait', { seconds: 20 });
+  // A run of another session in this team is not offered either: change who owns it on disk.
+  writeJson(runFile(id, lent, 'spec.json'), { ...specOf(id, lent), ownerSession: 'someone-else' });
+  const runs = () => runIds(id).length;
+  let before = runs();
+  const othersBefore = runIds(other).length;
+  const refuse = async (params: object, message: RegExp) => {
+    await assert.rejects(s.call('member_run', { role: 'coder', task: 'SLEEP 10 refused', ...params }), message);
+    assert.equal(runs(), before);
+  };
+  await refuse({ criteria: criteriaText, criteriaFrom: mine }, /criteria or criteriaFrom, not both/);
+  await refuse({ criteria: '', criteriaFrom: mine }, /not both/);
+  await refuse({ criteria: '' }, /criteria must not be empty/);
+  await refuse({ criteria: ' \n\t' }, /criteria must not be empty/);
+  await refuse({ criteriaFrom: '' }, /criteriaFrom must be a run id/);
+  await refuse({ criteriaFrom: '   ' }, /criteriaFrom must be a run id/);
+  await refuse({ criteriaFrom: '../../etc/passwd' }, /No run \.\.\/\.\.\/etc\/passwd of this session in this team/);
+  await refuse({ criteriaFrom: 'r-zzzzzzzz-000000' }, /No run r-zzzzzzzz-000000 of this session in this team/);
+  await refuse({ criteriaFrom: theirs }, /No run .* of this session in this team to take criteria from\. Pass criteria for new ones\./);
+  await refuse({ criteriaFrom: lent }, /of this session in this team/);
+  await refuse({ criteriaFrom: without }, /has no shared criteria\. Pass criteria for new ones\./);
+  assert.equal(runIds(other).length, othersBefore);
+  // Resuming another session's run keeps working but does not copy its criteria, so the new id cannot lend them either.
+  const continued = runIdOf(await s.call('member_resume', { run: lent, message: 'SLEEP 10 continue' }));
+  assert.equal(existsSync(runFile(id, continued, 'criteria.md')), false);
+  assert.equal('criteriaRoot' in specOf(id, continued), false);
+  assert.equal(specOf(id, continued).ownerSession, 'lead-session');
+  await s.call('member_wait', { runs: [continued], seconds: 20 });
+  assert.equal(runs(), ++before);
+  await refuse({ criteriaFrom: continued }, /has no shared criteria/);
+  // An unreadable or blank saved file is treated as no criteria, never as an empty text.
+  writeFileSync(runFile(id, mine, 'criteria.md'), '  \n');
+  await refuse({ criteriaFrom: mine }, /has no shared criteria/);
+  // A worktree run with a bad option fails before any worktree is made.
+  const main = await lead(team(), undefined, undefined, () => true, { cwd: process.cwd() });
+  await assert.rejects(main.call('member_run', { role: 'coder', task: 'x', worktree: 'feat/criteria-refused', criteriaFrom: 'r-zzzzzzzz-000000' }), /No run r-zzzzzzzz-000000 of this session/);
+  await s.emit('session_shutdown');
+  await foreign.emit('session_shutdown');
 });
 
 test('launchDefinition leaves out an extra skill that is not installed and names it', () => {

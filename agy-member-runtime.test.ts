@@ -21,6 +21,7 @@ after(() => {
 });
 const { root, ledger, members, readJson, teamDir, writeAtomic, writeJson, writeTeam } = await import('./registry.ts');
 assertTempRegistry(root, agentDir);
+const { criteriaHeading, briefWithCriteria } = await import('./brief-report.ts');
 const { default: child } = await import('./child.ts');
 const { send } = await import('./mailbox.ts');
 const { loadAcpMemberRuntime, readLive, RUN_DIR_ENV } = await import('./runtime/index.ts');
@@ -342,6 +343,38 @@ test('ACP missing resume session ID opens a new session with the previous result
   r.end();
   assert.equal(r.status().state, 'done');
   assert.deepEqual(r.status().resumeFallback, { reason: 'missing_agent_session_id', previousResultIncluded: true });
+});
+
+test('ACP resume keeps the run\'s saved criteria: added only when a new session replaces the lost one', async t => {
+  const withCriteria = (team: string) => {
+    const f = fixture(team, { resumedFrom: previousId });
+    writeJson(join(f.dir, 'spec.json'), { ...f.spec, criteriaRoot: previousId });
+    writeAtomic(join(f.dir, 'criteria.md'), 'Goal: ship\nDone when: tests pass\n');
+    // The previous run's own copy is never read: only the criteria saved for the run being started count.
+    writeAtomic(join(f.dir, '..', previousId, 'criteria.md'), 'Goal: someone else\n');
+    return f;
+  };
+  const lost = withCriteria('acp-resume-criteria-lost');
+  writeJson(join(lost.dir, '..', previousId, 'status.json'), { v: 1, state: 'failed', at: 1 });
+  writeAtomic(join(lost.dir, '..', previousId, 'result.md'), 'partial answer\n');
+  const r = await setup(t, lost);
+  assert.match(r.starts[0].prompt, /^Previous run result[\s\S]*\nCurrent task:\nrun the example\n\n/);
+  assert.ok(r.starts[0].prompt.endsWith(briefWithCriteria('run the example', 'Goal: ship\nDone when: tests pass\n')));
+  assert.equal(r.starts[0].prompt.split(criteriaHeading).length, 2);
+  assert.doesNotMatch(r.starts[0].prompt, /someone else/);
+
+  const kept = withCriteria('acp-resume-criteria-kept');
+  writeJson(join(kept.dir, '..', previousId, 'status.json'), { v: 1, state: 'paused', at: 1, agentSessionId: 'old-session' });
+  const resumed = await setup(t, kept);
+  assert.equal(resumed.starts[0].prompt, 'run the example');
+});
+
+test('ACP resume without saved criteria leaves a lost session\'s prompt as it was', async t => {
+  const f = fixture('acp-resume-no-criteria', { resumedFrom: previousId });
+  writeJson(join(f.dir, '..', previousId, 'status.json'), { v: 1, state: 'failed', at: 1 });
+  writeAtomic(join(f.dir, '..', previousId, 'criteria.md'), 'Goal: another session\n');
+  const r = await setup(t, f);
+  assert.equal(r.starts[0].prompt, 'run the example');
 });
 
 test('ACP missing both resume session ID and previous result sends only the brief', async t => {

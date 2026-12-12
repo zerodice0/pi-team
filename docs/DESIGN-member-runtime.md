@@ -150,7 +150,8 @@ pi 실행 파일은 부모와 같은 버전을 씁니다. `process.execPath`가 
 ~/.pi/agent/teams/<team>/
   runs/<runId>/
     spec.json        # 실행 명세(위 5.2)
-    brief.md         # 첫 지시문. 자식의 stdin
+    brief.md         # 첫 지시문. 자식의 stdin. 기준이 있으면 역할별 task 뒤에 고정 머리말과 기준이 붙음
+    criteria.md      # 선택. 요청의 공통 기준 사본(0600). criteria나 criteriaFrom, 같은 세션의 재개에서만 생김
     system.md        # 역할 시스템 프롬프트. --system-prompt로 넘긴다
     status.json      # 상태, pid, 프로세스 정체, 시작 시각, 현재 단계, 통계. 주로 자식의 구성원 확장이 쓴다(아래 실제 구현)
     control/         # 소유 세션이 넣는 명령 파일(5.5)
@@ -235,6 +236,8 @@ interface MemberRuntime {
 - 역할 검사, preset에 없는 역할 차단, image 역할 비활성 검사, 동시 실행 제한은 도구 안에서 합니다. 가드 코드(`index.ts` 290~330행, `main.ts` 565~640행)는 대부분 사라집니다.
 
 메인 모드의 `member_run`은 `worktree`로 새 브랜치 이름을 받습니다. 기준은 명령을 실행한 checkout의 `HEAD`이고, 경로는 Git 공용 디렉터리로 찾은 주 checkout을 기준으로 `../worktrees/<repo>/members/<branch-slug>`에 둡니다. `members/`를 나눈 이유는 `/team start`의 실패 처리에서 `team-<id>` 경로를 비울 때 구성원 worktree를 건드리지 않게 하기 위해서입니다. 마지막 디렉터리는 `mkdir`로 예약하고, 충돌하면 번호를 붙입니다. 하위 폴더에서 호출했다면 새 checkout의 같은 하위 폴더를 작업 폴더로 쓰며, 저장소 안의 스킬과 확장 경로도 새 checkout 기준으로 바꿉니다. 새 checkout에 폴더나 필요한 파일이 없으면 실행하지 않습니다.
+
+`member_run`은 선택 인자 `criteria`(요청의 공통 기준 문구)와 `criteriaFrom`(그 기준을 저장한 같은 팀·같은 세션의 run ID)을 받습니다. 두 인자 동시 지정, 빈 문자열, 형식이 틀린 ID, 다른 팀이나 다른 세션의 run, 기준이 없는 run은 worktree 생성과 run 폴더 생성 전에 거부합니다. `launch`는 spec보다 먼저 `criteria.md`를 쓰고 `RunSpec.criteriaRoot`(기준을 처음 저장한 run)를 기록합니다. `criteriaFrom`으로 시작한 run도 같은 문구의 사본과 같은 `criteriaRoot`를 갖습니다. `brief.md`는 `task`, 고정 머리말, 기준 순으로 쓰며 pi와 agy가 이 파일 하나를 지시문으로 받습니다. `label`은 기준이 붙기 전의 `task`로 만듭니다. 통계의 지시문 양식·파일 참조 판정은 기준이 붙기 전의 역할별 `task`만 읽으므로 기준의 `**Goal:**` 같은 제목은 양식으로 세지 않습니다(`brief-report.ts`의 `briefCheck`). 같은 작업인지 가리는 `qualityTaskId`는 기준을 포함한 전체 지시문의 해시이고, 파일 참조면 생략하므로 기준이 다른 작업은 합쳐지지 않습니다. 기준 자체는 파싱하지 않습니다. `member_resume`은 세션이 이미 기준을 갖고 있으므로 메시지에 덧붙이지 않고 기준을 바꾸지도 못합니다. 다만 agy가 이전 `agentSessionId`가 없어 이전 대화를 불러오지 못하고 새 세션으로 열 때만(`runtime/acp/member-run.ts`), 재개한 run 폴더에 저장된 `criteria.md`를 첫 실행과 같은 양식으로 새 작업 뒤에 붙입니다. 이전 run이나 다른 세션의 파일에서는 기준을 찾지 않습니다. 재개는 이전 run의 `ownerSession`이 현재 세션과 같을 때만 사본과 `criteriaRoot`를 새 run 폴더로 옮깁니다. 다른 세션의 기준을 재개로 새 run ID에 복제해 `criteriaFrom`을 우회할 수 없습니다.
 
 `spec.json`은 worktree 경로, 브랜치, 주 checkout, 기준 커밋과 최초 run ID를 저장합니다. 재개는 같은 팀의 run만 지원하며, 실제 worktree를 검증한 뒤 재사용합니다. 폴더가 사라졌다면 Git의 오래된 등록을 정리한 뒤 남은 브랜치로 다시 추가합니다. 새 세션에서 별도 메인 팀을 만들면 이전 팀의 구성원을 재개할 수 없습니다. 초기 실행에 실패하면 경로와 브랜치가 모두 일치하는 worktree만 되돌립니다. checkout을 추가하기 전에 브랜치를 별도로 만듭니다. 이 호출에서 브랜치를 만들었고 끝이 기준 커밋과 같은 경우에만 되돌리기 중 브랜치를 지웁니다. 등록이 남아 있으면 먼저 제거합니다. 브랜치를 지울 수 없거나 Git이 시간 초과로 끊겼다면 브랜치가 남을 수 있음을 알립니다.
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { briefCheck, reportCheck } from './brief-report.ts';
+import { briefCheck, criteriaHeading, reportCheck } from './brief-report.ts';
 import { directCount, directWork, leadCheckMayRunLong } from './lead-bash.ts';
 import { countTool, recordAccess, recordBrief, skillAccess, skillScriptAccess, toolAccess } from './run-record.ts';
 import { listedSkills } from './skill-list.ts';
@@ -314,6 +314,18 @@ test('the Task: prefix is removed without eating the first letters of the brief'
   // Only the prefix goes: a leading t of the brief itself must stay, so "t.md" is still a file reference.
   assert.equal(briefCheck('Task: t.md').unchecked, 'file reference');
   assert.equal(briefCheck('Task:\tt.md').unchecked, 'file reference');
+});
+
+test('shared criteria appended to a task do not change its form or file-reference check', () => {
+  const criteria = `${criteriaHeading}\n\n**Goal:** ship\n**Done when:** tests pass\n`;
+  const withCriteria = (task: string) => `${task}\n\n${criteria}`;
+  const ref = 'Task: Read `/never/exists/brief.md` in full and do the work it describes.';
+  assert.deepEqual(briefCheck(withCriteria(ref)), { chars: withCriteria(ref).length, missing: [], unchecked: 'file reference' });
+  // A criteria heading is not a task heading: the eight missing headings still show up.
+  assert.deepEqual(briefCheck(withCriteria('Fix the bug.')).missing, briefCheck('Fix the bug.').missing);
+  assert.equal(briefCheck(withCriteria('Fix the bug.')).missing.length, 8);
+  const full = '## Goal\n## Background\n## Read first\n## Do\n## Do not\n## Done when\n## Limits\n## Report';
+  assert.deepEqual(briefCheck(withCriteria(full)).missing, []);
 });
 
 test('Korean briefs and file-only references are measured separately without opening the file', () => {

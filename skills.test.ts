@@ -211,6 +211,8 @@ test('default writing and review prompts limit prose changes to their role', () 
     assert.match(prompt('reviewer'), /Lead with the verdict and the evidence for it[^\n]+static read with no tests run\./);
     assert.match(prompt('reviewer'), /For a plan review, read the supplied plan and check it against the goal and done criteria;/);
     assert.match(prompt('reviewer'), /write exactly `Findings: P0 <n>, P1 <n>`[^\n]+in English[^\n]+`\*\*P1-1\. Title\*\*`[^\n]+For a low-risk change, focus on the changed parts[^\n]+high-risk change, review independently and run the verification yourself[^\n]+re-review, start from the earlier findings/);
+    assert.match(prompt('reviewer'), /Judge by the shared criteria in your task\. In each P0 or P1 say which criterion[^\n]+defect outside the criteria; a bug, regression or security flaw stays P0 or P1 even when the criteria do not mention it, while an improvement they do not require is P2\. A lead's `Judgment:` line is a choice, not a requirement\./);
+    assert.doesNotMatch(prompt('tech-writer'), /shared criteria|Judgment:/);
     assert.doesNotMatch(prompt('tech-writer'), /Findings: P0/);
     assert.doesNotMatch(roleAgent('mix', 'art-reviewer', { ...base['art-reviewer'], models: [] }, mode).systemPrompt, /Findings: P0 <n>/);
     assert.match(prompt('reviewer'), /build on them: start from what changed\. Reuse still-valid evidence, rerun affected or required checks/);

@@ -116,7 +116,19 @@ export const scoutGuide = '- For the same question, resume the earlier scout or 
 export const delegateCommandsGuide = '- Delegate work that needs several commands, such as host deploys or rollouts, usage or log analysis, build checks, or scripts across hosts. Give it to task or the specialist whose role fits; keep the result, not the raw command output, in your context.';
 // Review depth and rework handoff are shared with main mode (main.ts) so both prompts say the same thing.
 export const reviewDepthGuide = '- Match the work to its scope and risk: handle small, known fixes directly; use scout for unresolved questions across files; give implementation to the relevant specialist. Reuse existing findings rather than commissioning the same investigation twice.\n- Keep independent review of code a member changed, and set its depth by risk. For low risk, the reviewer checks the changed parts and the verification evidence the implementer reported. For high risk, it reviews independently and runs the verification itself. Review the integrated change set once, and re-review only the fixes, passing the earlier findings and the changed files.';
-export const reworkGuide = '- In a follow-up or rework brief, state what the earlier round settled: files and evidence checked (paths), checks run and their results, earlier findings, and what changed since; and what not to look at again. If rework keeps failing, recheck the brief and the approach before another try: change the role, split the work, or ask the user.';
+export const reworkGuide = '- In a follow-up or rework brief, state what the earlier round settled: files and evidence checked (paths), checks run and their results, earlier findings, and what changed since; and what not to look at again. If rework keeps failing, recheck the brief and the approach before another try: change the role, split the work, or ask the user. Name this round\'s cause in the brief (see reworkCauses in quality records), and keep the shared criteria unless the user changed the request.';
+// One set of criteria per user request, stored by the runtime and passed to every run of that request unchanged, so
+// implementation, independent review and rework judge by the same words. Shared with main mode (main.ts).
+export const criteriaGuide = '- Shared criteria: before the first delegation of a user request, fix once its `Goal:`, `Approved scope:`, `Keep:` (behavior to keep) and `Done when:`. Put only what the user approved (quote it) and verified facts (path:line or a command result) in them. Your own choices, commands included, go in each task as `Judgment:` and never carry a condition the user did not give; the unstated-conditions rule comes first. Pass them as member_run `criteria` on the request\'s first run and `criteriaFrom: <run id>` on its other runs (implementation, independent review, rework): the saved text is added unchanged, so never retype it. criteriaFrom takes only a run of this team and session; parallel calls in one turn cannot name a run not yet started, so pass the same text to each or start one first. member_resume keeps the criteria its run had and cannot change them. A member may deviate from a `Judgment:` with a reason, and a reviewer does not fail work only for differing from one. When the user changes the request, do not resume: start a new member_run with new `criteria` that say what changed, and use that run id from then on. An unrelated request gets new criteria, never an earlier one\'s.';
+// What to add to the shared criteria for each kind of main-mode delegation; worktree leads use the eight-heading form instead.
+export const roleBriefGuide = [
+  'Brief by role, on top of the shared criteria:',
+  '- Investigate: the question, where to look, what you already know; ask for path:line evidence and what stayed unchecked. Read-only.',
+  '- Plan: the constraints and verified facts; ask for ordered steps, files, risks and verification commands. Read-only.',
+  '- Implement: the write scope and the checks to run; ask for changed files, check results and checks not run.',
+  '- Review: the changed files or commit range, the evidence the implementer reported and the risk level; ask for P0-P2 findings and a verdict. A defect outside the criteria still counts.',
+  '- Rework: follow the rework rule, name this round\'s cause and say whether the criteria changed.',
+].join('\n');
 export const delegatedReportGuide = '- When work chains several delegated steps, use each result to move to the next step without reporting it to the user. Report once at the end, summarizing from the members\' report files or concise answers. Report immediately if a step fails or blocks, the user must decide or approve something, or the user is giving feedback on drafts.';
 
 // The lead works like main mode: small work itself, the rest to members. Each rule is one the lead
@@ -129,6 +141,7 @@ const balance = [
   delegateCommandsGuide,
   '- Always delegate builds, tests, device or simulator runs, browser captures and long logs, even a single command: their output stays in your context. Review and verification go to reviewer, qa-tester or vision.',
   reviewDepthGuide,
+  criteriaGuide,
   reworkGuide,
   delegatedReportGuide,
   reportQualityGuide,
@@ -273,6 +286,7 @@ export function leadPrompt(team: Team, presets: Presets) {
     intake,
     addedConditions,
     briefForm,
+    'The shared criteria you pass with member_run criteria or criteriaFrom are the request-wide Goal, Do not (scope and invariants) and Done when. Keep those three headings for what this run alone does, checks and may touch; do not retype the criteria in them.',
     balance,
     presets[team.preset]?.orchestrator?.prompt ?? '',
   ].join('\n\n');

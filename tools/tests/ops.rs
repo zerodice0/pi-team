@@ -311,3 +311,47 @@ fn test_command_runs_the_rpc_script_when_asked() {
     assert!(out.contains("PASS — 2 RPC cases passed") && out.contains("passed: repeat, veto") && out.contains("/x/cli.js"), "{out}");
     assert!(fail(run(&["test", "--repo", dir.path().to_str().unwrap(), "--suite", "rpc", "--case", "a b"])).contains("invalid RPC case"));
 }
+
+#[test]
+fn stats_count_rework_causes_only_for_confirmed_rounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let quality = |rounds: &str, causes: Option<&str>| {
+        let causes = causes.map(|c| format!(",\"reworkCauses\":{{\"value\":{c}}}")).unwrap_or_default();
+        format!("{{\"coordinator\":{{\"reworkRounds\":{{\"value\":{rounds}}}{causes}}}}}")
+    };
+    let files = [
+        record(
+            "a",
+            "task",
+            "done",
+            false,
+            1000,
+            1.0,
+            Some(&quality("3", Some("[\"implementation-defect\",\"implementation-defect\",\"verification-gap\"]"))),
+        ),
+        record("a", "task", "done", false, 1000, 1.0, Some(&quality("2", None))),
+        // Entries past the rounds, an unknown identifier and causes without a confirmed round count are not counted.
+        record("a", "task", "done", false, 1000, 1.0, Some(&quality("2", Some("[\"brief\",\"made-up\",\"environment\"]")))),
+        record("a", "task", "done", false, 1000, 1.0, Some("{\"coordinator\":{\"reworkCauses\":{\"value\":[\"brief\"]}}}")),
+    ];
+    for (i, text) in files.iter().enumerate() {
+        std::fs::write(dir.path().join(format!("r{i}.json")), text).unwrap();
+    }
+    let d = dir.path().to_str().unwrap();
+    let text = ok(run(&["stats", "--dir", d]));
+    assert!(
+        text.contains("rework causes stated by the lead: implementation-defect 2, verification-gap 1, brief 1; unknown 3 of 7 rounds"),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&ok(run(&["stats", "--dir", d, "--json"]))).unwrap();
+    assert_eq!(json["quality"]["reworkRoundsConfirmed"], 7);
+    assert_eq!(json["quality"]["reworkCauses"]["implementation-defect"], 2);
+    assert_eq!(json["quality"]["reworkCauses"]["brief"], 1);
+    assert_eq!(json["quality"]["reworkCauses"].get("made-up"), None);
+    assert_eq!(json["quality"]["reworkCauseUnknown"], 3);
+    // Records without any cause print what they always did.
+    let plain = tempfile::tempdir().unwrap();
+    std::fs::write(plain.path().join("r.json"), record("a", "task", "done", false, 1000, 1.0, Some(&quality("2", None)))).unwrap();
+    let text = ok(run(&["stats", "--dir", plain.path().to_str().unwrap()]));
+    assert!(!text.contains("rework causes"), "{text}");
+}

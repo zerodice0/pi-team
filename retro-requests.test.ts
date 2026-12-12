@@ -96,7 +96,9 @@ test('delegated requests join round usage and first-result quality only to the r
   run(R2, { role: 'reviewer' }, { state: 'done', usage: { cost: 1.5, turns: 2 } });
   run(R3, { role: 'task', resumedFrom: R1 }, { state: 'done', usage: { cost: 2, turns: 3 } });
   // R4 has no folder at all (for example its team data was cleaned up).
-  write('stats/r1.json', stat(R1, 'task', { cost: 5, quality: { coordinator: { firstResultAccepted: { value: false, at: 1, source: 'team_record_quality' }, reworkRounds: { value: 1, at: 1, source: 'team_record_quality' } }, automatic: { resumeCount: 1 } },
+  write('stats/r1.json', stat(R1, 'task', { cost: 5, quality: { coordinator: { firstResultAccepted: { value: false, at: 1, source: 'team_record_quality' }, reworkRounds: { value: 1, at: 1, source: 'team_record_quality' },
+    // One confirmed round: the second cause and an identifier from another version are not exported.
+    reworkCauses: { value: ['brief', 'environment', 'made-up'], at: 1, source: 'team_record_quality' } }, automatic: { resumeCount: 1 } },
     report: { chars: 90, missing: [], structured: { failed: 1, notRun: 0, unmet: 0 } } }));
   write('stats/r2.json', stat(R2, 'reviewer', { cost: 1.5, quality: { automatic: { firstResultAt: at(2), reviewerFindings: { p0: 0, p1: 2, labels: ['PRIVATE FINDING'], source: 'final text' } } } }));
 
@@ -117,7 +119,7 @@ test('delegated requests join round usage and first-result quality only to the r
   assert.equal(first.costComplete, false);
   assert.deepEqual(first.rounds.items.map(r => [r.runId, r.kind, r.cost]), [[R1, 'run', 3], [R2, 'run', 1.5]]);
   // The first round carries first-result outcomes; the resumed run supersedes its verification.
-  assert.deepEqual(first.rounds.items[0].quality, { firstResult: { accepted: false, reworkRounds: 1 } });
+  assert.deepEqual(first.rounds.items[0].quality, { firstResult: { accepted: false, reworkRounds: 1, reworkCauses: ['brief'] } });
   assert.deepEqual(first.rounds.items[1].quality, { firstResult: { reviewerP0: 0, reviewerP1: 2 } });
   const second = requests.items.find(r => r.origin === 'user' && !r.startedBeforeWindow)!;
   // Only this round's own usage is counted, not the cumulative stat cost of the resumed session.

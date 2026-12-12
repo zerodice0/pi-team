@@ -3,6 +3,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { appendFileSync, watch } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { briefWithCriteria } from '../../brief-report.ts';
 import { fenceResultText } from '../../fence.ts';
 import { processIdentity, readJson, readText, writeAtomic, writeJson } from '../../registry.ts';
 import { maskSecrets } from '../../step.ts';
@@ -242,6 +243,9 @@ export function memberRun(pi: ExtensionAPI, dir: string, { now = Date.now, befor
         if (agentSessionId) resume = { agentSessionId, previousLogDir };
         else {
           const previousResult = readText(join(previousLogDir, 'result.md'))?.trimEnd();
+          // A new session has none of the earlier conversation, so this run's own saved criteria go with the task, as in a first run.
+          const criteria = spec.criteriaRoot ? readText(join(dir, 'criteria.md')) : undefined;
+          if (criteria) prompt = briefWithCriteria(prompt, criteria);
           if (previousResult) prompt = `Previous run result (for context only):\n${fenceResultText(runId, previousResult)}\n\nCurrent task:\n${prompt}`;
           write({ resumeFallback: { reason: 'missing_agent_session_id', previousResultIncluded: !!previousResult } });
         }

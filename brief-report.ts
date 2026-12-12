@@ -3,6 +3,17 @@ import { escape } from './skill-list.ts';
 import type { RunStat } from './stats.ts';
 
 export const briefHeadings = ['Goal', 'Background', 'Read first', 'Do', 'Do not', 'Done when', 'Limits', 'Report'];
+/** What follows the role's task in brief.md when a run carries shared criteria; the same words for every run of a request. */
+export const criteriaHeading = [
+  '## Shared criteria',
+  'The goal, approved scope, behavior to keep and done-when checks for this whole request, word for word the same in every run of it. The task above says what to do in this run; judge against these. If they look wrong or incomplete, say so in your report instead of changing them.',
+].join('\n');
+export const briefWithCriteria = (task: string, criteria: string) => `${task}\n\n${criteriaHeading}\n\n${criteria}\n`;
+// The role's own task: the form and file-reference checks must not read the criteria block that member_run appends.
+const roleTask = (brief: string) => {
+  const at = brief.indexOf(`\n\n${criteriaHeading}\n\n`);
+  return at < 0 ? brief : brief.slice(0, at);
+};
 export const reportHeadings = ['Result', 'Checks', 'Open issues', 'Changed files', 'Artifacts'];
 const briefAliases = [
   ['목표', '작업 목표', '목적'], ['배경', '작업 배경', '맥락'], ['먼저 읽을 것', '먼저 읽을 자료', '필독', '사전 확인'],
@@ -19,10 +30,10 @@ const pointerOnly = [
   `^(?:please\\s+)?(?:read|follow|see|use) (?:the )?(?:(?:full |complete )?(?:task )?(?:brief|instructions)(?: file)? (?:at |in |from )?)?${briefPath}(?: in full)?(?: and (?:do the work it describes|follow it|follow its instructions))?\\.?(?: It is the complete scope\\.)?$`,
   `^(?:작업 )?(?:지시서|안내서|브리프)(?:는|:)?[ \\t]*${briefPath}(?:[을를])?(?: (?:참조|참고|확인)(?:하세요|해 주세요))?\\.?$`,
 ].map(pattern => new RegExp(pattern, 'i'));
-export const briefCheck = (task: string): NonNullable<RunStat['brief']> => {
-  const brief = task.trim().replace(/^Task:[ \t]*/i, '');
-  if (pointerOnly.some(pattern => pattern.test(brief))) return { chars: task.length, missing: [], unchecked: 'file reference' };
-  return { chars: task.length, missing: briefHeadings.filter((_, i) => !briefPatterns[i].test(task)) };
+export const briefCheck = (prompt: string): NonNullable<RunStat['brief']> => {
+  const task = roleTask(prompt), brief = task.trim().replace(/^Task:[ \t]*/i, '');
+  if (pointerOnly.some(pattern => pattern.test(brief))) return { chars: prompt.length, missing: [], unchecked: 'file reference' };
+  return { chars: prompt.length, missing: briefHeadings.filter((_, i) => !briefPatterns[i].test(task)) };
 };
 // Accept role-specific labels and explicit statements of absence, but not a passing mention
 // (for instance, files inspected are not files changed, and evidence paths are not artifacts).

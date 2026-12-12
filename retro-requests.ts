@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { join } from 'node:path';
 import { RESUME_MESSAGE } from './handoff/resume.ts';
 import { RUN_ID_PATTERN } from './runtime/index.ts';
+import { reworkCauses, type ReworkCause } from './quality.ts';
 import type { RunStat } from './stats.ts';
 
 // Delegated requests, joined from what retro already reads: the orchestrator session tree and the
@@ -131,7 +132,7 @@ const iso = (ms: unknown) => {
 export type Round = {
   runId: string; role: string; kind: 'run' | 'resume'; resumedFrom?: string; state?: string; cost?: number; turns?: number; startedAt?: number; endedAt?: number;
   endedAfterWindow?: true;
-  quality?: { firstResult?: { accepted?: boolean; reworkRounds?: number; userRejectedOrReverted?: boolean; followUp?: boolean;
+  quality?: { firstResult?: { accepted?: boolean; reworkRounds?: number; reworkCauses?: ReworkCause[]; userRejectedOrReverted?: boolean; followUp?: boolean;
     reviewerP0?: number; reviewerP1?: number; candidateRework?: 0 | 1 }; verification?: { failed: number; notRun: number; unmet: number } };
 };
 
@@ -237,6 +238,12 @@ export function roundFor(link: RoundLink, reader: ReturnType<typeof runReader>, 
     const followUp = entered(coordinator?.followUp);
     if (typeof accepted === 'boolean') first.accepted = accepted;
     if (count(rework)) first.reworkRounds = rework;
+    // The causes belong to the confirmed rounds: one main cause per round, extra entries and unknown identifiers are not exported.
+    const stated = entered(coordinator?.reworkCauses);
+    if (count(rework) && Array.isArray(stated)) {
+      const causes = (stated as readonly unknown[]).slice(0, Math.min(rework, 100)) /* the export schema's table limit */.filter((cause): cause is ReworkCause => (reworkCauses as readonly unknown[]).includes(cause));
+      if (causes.length) first.reworkCauses = causes;
+    }
     if (typeof rejected === 'boolean') first.userRejectedOrReverted = rejected;
     if (typeof followUp === 'boolean') first.followUp = followUp;
     const resultInWindow = typeof automatic?.firstResultAt === 'number' && automatic.firstResultAt <= context.until;

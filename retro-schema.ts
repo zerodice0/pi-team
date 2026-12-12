@@ -4,6 +4,7 @@ import { retroLimits, retroSchemaVersion, reviewStates } from './retro-export.ts
 import { leadBashParts, leadWorkKinds, leadWorkSampleLimit } from './lead-bash.ts';
 import { skillSearchMethods } from './skill-hits.ts';
 import { briefHeadings, reportHeadings } from './brief-report.ts';
+import { reworkCauses } from './quality.ts';
 
 const number = Type.Number({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
@@ -98,7 +99,7 @@ const schema = Type.Object({
       rounds: Type.Object(table(Type.Object({ runId: label(), role: label(), kind: enumeration(['run', 'resume']), resumedFrom: Type.Optional(label()), state: Type.Optional(label()),
         cost: Type.Optional(number), turns: Type.Optional(count), startedAt: Type.Optional(iso), endedAt: Type.Optional(iso), endedAfterWindow: Type.Optional(Type.Literal(true)),
         quality: Type.Optional(Type.Object({
-          firstResult: Type.Optional(Type.Object({ accepted: Type.Optional(Type.Boolean()), reworkRounds: Type.Optional(count), userRejectedOrReverted: Type.Optional(Type.Boolean()),
+          firstResult: Type.Optional(Type.Object({ accepted: Type.Optional(Type.Boolean()), reworkRounds: Type.Optional(count), reworkCauses: Type.Optional(Type.Array(enumeration(reworkCauses), { maxItems: retroLimits.all })), userRejectedOrReverted: Type.Optional(Type.Boolean()),
             followUp: Type.Optional(Type.Boolean()), reviewerP0: Type.Optional(count), reviewerP1: Type.Optional(count), candidateRework: Type.Optional(Type.Union([Type.Literal(0), Type.Literal(1)])) })),
           verification: Type.Optional(Type.Object(counts(['failed', 'notRun', 'unmet']))),
         })),

@@ -36,7 +36,7 @@ const { default: piTeam, registerTeamReport, startNotes } = await import('./inde
 const { mainCloseTool } = await import('./close-actions.ts');
 // Members start as a stand-in for pi that reports to its run folder and exits.
 process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, join(dirname(new URL(import.meta.url).pathname), 'runtime/native/fixtures/fake-pi.mjs')]);
-const { closeGuide, closeTeam, leadPrompt, reviewDepthGuide, reworkGuide, start } = await import('./lifecycle.ts');
+const { closeGuide, closeTeam, criteriaGuide, leadPrompt, reviewDepthGuide, reworkGuide, roleBriefGuide, start } = await import('./lifecycle.ts');
 const { loadStats, statsDir, trackRun } = await import('./stats.ts');
 const { retroAsk, retroDraft, retroReport } = await import('./stats-report.ts');
 const { board, status, widget } = await import('./board.ts');
@@ -916,7 +916,7 @@ test('lead and main prompts share one review-depth and rework rule that keeps in
   const lead = leadPrompt({ ...fixture('review-depth-lead', cwd), preset: 'mix' }, catalog.presets);
   const main = await mainPrompt(s.emit);
   for (const prompt of [lead, main]) {
-    assert.ok(prompt.includes(reviewDepthGuide) && prompt.includes(reworkGuide));
+    assert.ok(prompt.includes(reviewDepthGuide) && prompt.includes(reworkGuide) && prompt.includes(criteriaGuide));
     assert.match(prompt, /Keep independent review of code a member changed[^\n]+For low risk, the reviewer checks the changed parts and the verification evidence the implementer reported\. For high risk, it reviews independently and runs the verification itself\./);
     assert.match(prompt, /re-review only the fixes, passing the earlier findings and the changed files/);
     assert.match(prompt, /files and evidence checked \(paths\), checks run and their results, earlier findings, and what changed since[^\n]+keeps failing, recheck the brief and the approach/);
@@ -924,6 +924,18 @@ test('lead and main prompts share one review-depth and rework rule that keeps in
     assert.doesNotMatch(prompt, /no separate reviewer|high-risk change/);
   }
   assert.match(lead, /Review and verification go to reviewer, qa-tester or vision\./);
+  // The shared criteria rule names the runtime inputs and keeps decisions, facts and judgments apart.
+  assert.match(criteriaGuide, /member_run `criteria`[^\n]+`criteriaFrom: <run id>`[^\n]+never retype it/);
+  assert.match(criteriaGuide, /what the user approved \(quote it\) and verified facts \(path:line[^\n]+`Judgment:`[^\n]+never carry a condition the user did not give; the unstated-conditions rule comes first\./);
+  assert.match(criteriaGuide, /member_resume keeps the criteria its run had and cannot change them[^\n]+do not resume: start a new member_run with new `criteria`[^\n]+never an earlier one\'s\./);
+  assert.match(reworkGuide, /Name this round's cause[^\n]+keep the shared criteria unless the user changed the request\.$/);
+  // Role-by-role briefs are main-mode guidance; a worktree lead keeps its eight headings and gets the criteria link instead.
+  assert.ok(main.includes(roleBriefGuide) && !lead.includes(roleBriefGuide));
+  for (const label of ['Investigate', 'Plan', 'Implement', 'Review', 'Rework']) assert.match(roleBriefGuide, new RegExp(`^- ${label}: `, 'm'));
+  assert.doesNotMatch(main, /^## (?:Goal|Done when) - /m);
+  assert.match(lead, /^## Goal - one sentence\.$/m);
+  assert.match(lead, /^The shared criteria you pass with member_run criteria or criteriaFrom are the request-wide Goal, Do not/m);
+  assert.doesNotMatch(main, /^The shared criteria you pass with member_run/m);
 });
 
 test('game roles run without experience-engine and only ux-reviewer lists it when model-invocable', async t => {
@@ -1188,7 +1200,13 @@ test('team_report records quality before writing the draft, while member resumes
   assert.match(readFileSync(retroPath, 'utf8'), /accepted 0 yes, 1 no, 1 unknown; rework rounds 2 \(1 recorded, 1 unknown\); user rejected or reverted 0 yes, 0 no, 2 unknown; 1 confirmed follow-up run not applicable/);
   assert.match(await execute('done', [{ member: 'task-2', followUp: false }]), /Recorded quality for task-2/);
   assert.doesNotMatch(readFileSync(retroPath, 'utf8'), /confirmed follow-up/);
-  assert.match(leadPrompt(team, sessionPresets), /^- In your final team_report, include quality outcomes you know for delegated tasks\.$/m);
+  // Causes belong to the confirmed rounds of the first run; a bad call changes nothing and the report still saves.
+  assert.match(await execute('done', [{ member: 'task-1', reworkCauses: ['brief', 'implementation-defect', 'environment'] }]), /Quality recording did not complete: .*3 rework causes for 2 rework rounds/);
+  assert.equal(state('task-1')?.quality?.coordinator?.reworkCauses, undefined);
+  assert.match(await execute('done', [{ member: 'task-1', reworkCauses: ['brief'] }]), /Recorded quality for task-1/);
+  assert.deepEqual(state('task-1')?.quality?.coordinator?.reworkCauses?.value, ['brief']);
+  assert.match(readFileSync(retroPath, 'utf8'), /\n  Rework causes \(coordinator-stated\): brief 1; unknown 1 of 2 rounds\./);
+  assert.match(leadPrompt(team, sessionPresets), /^- In your final team_report, include quality outcomes you know for delegated tasks\.\n- For each rework round whose cause you know, add its main cause to reworkCauses/m);
 });
 
 test('invalid optional quality does not block a final report or its retrospective', async () => {

@@ -23,6 +23,8 @@ export interface RunSpec {
   skills?: string[];
   /** Set on resume: the run whose session this one continues. */
   resumedFrom?: string;
+  /** The run that first stored this request's shared criteria (criteria.md here is a copy of its text); a run started with criteriaFrom or resumed keeps the original. */
+  criteriaRoot?: string;
   sessionFile?: string;
   runtime?: 'acp:agy';
   acp?: { model?: string; effort?: AcpEffort; exposeTools: string[] };
@@ -68,7 +70,7 @@ export const runsDir = (team: string) => join(teamDir(team), 'runs');
 export const runDir = (team: string, runId: string) => join(runsDir(team), runId);
 /** Member session files; they move to the archive with the team. */
 export const sessionsDir = (team: string) => join(teamDir(team), 'sessions');
-export const runFile = (team: string, runId: string, name: 'spec.json' | 'status.json' | 'delivery.json' | 'result.md' | 'brief.md' | 'system.md' | 'stderr.log') =>
+export const runFile = (team: string, runId: string, name: 'spec.json' | 'status.json' | 'delivery.json' | 'result.md' | 'brief.md' | 'criteria.md' | 'system.md' | 'stderr.log') =>
   join(runDir(team, runId), name);
 export const controlDir = (team: string, runId: string) => join(runDir(team, runId), 'control');
 const runIdPattern = /^r-[0-9a-z]{8,12}-[0-9a-f]{6}$/;

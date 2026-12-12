@@ -13,7 +13,7 @@ import { resultMessage, type RunDelivery } from './delivery.ts';
 import { endRun, killTiming } from './terminate.ts';
 import { insideFolder, quotaPercent } from '../runs-view.ts';
 import { launch, LaunchRefused, type LaunchRequest } from './launch.ts';
-import { currentStatus, findRun, isLiveState, listRuns, runFile, sessionsDir, type RunRecord, type RunSpec } from './store.ts';
+import { currentStatus, findRun, isLiveState, isRunId, listRuns, runFile, sessionsDir, type RunRecord, type RunSpec } from './store.ts';
 import { createRunWorktree, discardRunWorktree, inRepository, locateWorktree, memberCwd, missingLeadItems, rebaseDefinition, recordRunWorktree, recordedWorktree, recreateRunWorktree, verifyRunWorktree, WorktreeBranchExists, worktreeBeingRemoved, worktreeLabel, worktreeRemovalError } from './worktree.ts';
 
 export interface MemberToolDeps {
@@ -39,6 +39,30 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     const found = findRun(run.trim(), deps.team());
     if (!found) throw new Error(`No run ${run} in this team. member_status lists them.`);
     return found;
+  };
+  // The criteria a run stored, or undefined when it has none (an older run, or one started without criteria).
+  const savedCriteria = (r: RunRecord): LaunchRequest['criteria'] => {
+    const root = r.spec.criteriaRoot, saved = root && isRunId(root) ? readText(runFile(r.team, r.runId, 'criteria.md')) : undefined;
+    return saved?.trim() ? { text: saved, root } : undefined;
+  };
+  // Checked before anything is started or created. Criteria are never inherited unasked: only a run of this team and
+  // this session, named by its id, can lend them.
+  const requestedCriteria = (p: { criteria?: string | null; criteriaFrom?: string | null }, ctx: ExtensionContext): LaunchRequest['criteria'] => {
+    const { criteria, criteriaFrom } = p;
+    if (criteria != null && criteriaFrom != null) throw new Error('Give criteria or criteriaFrom, not both.');
+    if (criteria != null) {
+      if (typeof criteria !== 'string' || !criteria.trim()) throw new Error('criteria must not be empty.');
+      return { text: criteria };
+    }
+    if (criteriaFrom == null) return undefined;
+    const id = typeof criteriaFrom === 'string' ? criteriaFrom.trim() : '';
+    if (!id) throw new Error('criteriaFrom must be a run id.');
+    const found = findRun(id, deps.team());
+    if (!found || found.spec.ownerSession !== ctx.sessionManager.getSessionId())
+      throw new Error(`No run ${id} of this session in this team to take criteria from. Pass criteria for new ones.`);
+    const saved = savedCriteria(found);
+    if (!saved) throw new Error(`Run ${found.runId} has no shared criteria. Pass criteria for new ones.`);
+    return saved;
   };
   const start = (request: LaunchRequest, signal?: AbortSignal) => {
     if (request.worktree && deps.team() !== request.team) throw new Error('Main team changed before the worktree run started.');
@@ -90,7 +114,9 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
     if (!!prepared.definition.acp !== (old.spec.runtime === 'acp:agy')) throw new Error(`Run ${run} uses a different runtime from the current role; start a new run instead.`);
     const { skipped } = prepared.definition;
     const request = { ...prepared, skills: old.spec.skills?.filter(name => !skipped.includes(name)), task: message, label: old.spec.label, background, timeoutMs: minutes(timeoutMinutes),
-      ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile } };
+      ownerSession: ctx.sessionManager.getSessionId(), resume: { from: old.runId, sessionFile },
+      // Only this session's own criteria carry over, so a resume cannot hand another session's criteria to criteriaFrom.
+      criteria: old.spec.ownerSession === ctx.sessionManager.getSessionId() ? savedCriteria(old) : undefined };
     const w = old.spec.worktree;
     let spec: RunSpec;
     if (w) {
@@ -125,12 +151,15 @@ export function registerMemberTools(pi: ExtensionAPI, deps: MemberToolDeps) {
       role: Type.String(), task: Type.String({ description: 'The full brief' }), label: Type.Optional(Type.String({ description: "Always: a short name for lists, in the user's language" })),
       background: Type.Optional(Type.Boolean()), timeoutMinutes: Type.Optional(Type.Number({ description: 'Only to cap a run on purpose' })),
       skills: Type.Optional(Type.Array(Type.String(), { description: 'Extra skills, added to the role defaults' })),
+      criteria: Type.Optional(Type.String({ description: "This request's goal, approved scope, behavior to keep and done-when, saved once and added after task" })),
+      criteriaFrom: Type.Optional(Type.String({ description: 'Run id from this session whose saved criteria to reuse unchanged; not with criteria' })),
       ...(deps.worktrees ? { worktree: Type.Optional(Type.String({ description: 'New branch name: run in its own git worktree' })) } : {}),
     }),
     async execute(_id, p, signal, _update, ctx) {
+      const criteria = requestedCriteria(p, ctx);
       const prepared = deps.prepare(p.role, ctx, p.skills), unknown = prepared.definition.skipped;
       if (unknown.length) throw new Error(`Unknown skill${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}. team_skills lists installed ones.`);
-      const request = { ...prepared, task: p.task, label: p.label, background: p.background !== false, skills: p.skills,
+      const request = { ...prepared, task: p.task, label: p.label, criteria, background: p.background !== false, skills: p.skills,
         timeoutMs: minutes(p.timeoutMinutes), ownerSession: ctx.sessionManager.getSessionId() };
       const branchName = p.worktree;
       if (branchName === undefined) return finish(start(request, signal), signal);

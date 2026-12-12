@@ -3,8 +3,12 @@ import { Type, type Static } from 'typebox';
 import { isRevivalNotice } from './step.ts';
 
 export const mainQualityTool = 'team_record_quality';
-export const qualityGuide = (tool: string) => `- When a delegated task is finished, use ${tool} to record its known quality outcomes.`;
-export const reportQualityGuide = '- In your final team_report, include quality outcomes you know for delegated tasks.';
+// The cause of a rework round is the coordinator's statement and is kept apart from review severity (P0-P2).
+export const reworkCauses = ['requirement-mismatch', 'implementation-defect', 'verification-gap', 'optional-improvement', 'requirement-change', 'environment', 'brief'] as const;
+export type ReworkCause = typeof reworkCauses[number];
+const causeGuide = '- For each rework round whose cause you know, add its main cause to reworkCauses (requirement-mismatch, implementation-defect, verification-gap, optional-improvement, requirement-change, environment, brief); rounds without an entry stay unknown. Never infer a cause from review severity or a resume.';
+export const qualityGuide = (tool: string) => `- When a delegated task is finished, use ${tool} to record its known quality outcomes.\n${causeGuide}`;
+export const reportQualityGuide = `- In your final team_report, include quality outcomes you know for delegated tasks.\n${causeGuide}`;
 
 export const qualityInput = Type.Array(Type.Object({
   member: Type.String({ description: 'Finished member: key from team_peers, role, or run id.' }),
@@ -20,12 +24,15 @@ export const qualityInput = Type.Array(Type.Object({
   userRejectedOrReverted: Type.Optional(Type.Union([Type.Boolean(), Type.Null()], {
     description: 'Did the user reject or revert the result? State only what you know, not what a Git revert suggests. null means unknown.',
   })),
+  reworkCauses: Type.Optional(Type.Union([Type.Array(Type.Union(reworkCauses.map(cause => Type.Literal(cause)))), Type.Null()], {
+    description: 'Main cause of each rework round whose cause you know, one entry per round, at most reworkRounds, in any order: requirement-mismatch (stated requirement not met), implementation-defect (bug or regression), verification-gap (required check or evidence missing), optional-improvement (acceptable result, non-required change), requirement-change (user changed or added a requirement), environment (tool, host, quota or model failure), brief (the instruction omitted, misstated or added a condition). Needs a known reworkRounds. null clears.',
+  })),
 }, { additionalProperties: false }), { minItems: 1 });
 export type QualityInput = Static<typeof qualityInput>;
 type Source = 'team_report' | typeof mainQualityTool;
 const fields = ['firstResultAccepted', 'reworkRounds', 'userRejectedOrReverted'] as const;
 type Field = typeof fields[number];
-type CoordinatorField = Field | 'followUp';
+type CoordinatorField = Field | 'followUp' | 'reworkCauses';
 type Evidence<T> = { value: T; at: number; source: Source };
 export interface RunQuality {
   // First result accepted means the coordinator used the member's first result without asking for changes.
@@ -42,16 +49,23 @@ export interface RunQuality {
 
 export function coordinatorQuality(previous: RunQuality['coordinator'], input: QualityInput[number], source: Source, at: number) {
   const quality = { ...previous };
-  const { firstResultAccepted, reworkRounds, userRejectedOrReverted, followUp } = input;
+  const { firstResultAccepted, reworkRounds, userRejectedOrReverted, followUp, reworkCauses: causes } = input;
   if (firstResultAccepted !== undefined) quality.firstResultAccepted = { value: firstResultAccepted, source, at };
   if (reworkRounds !== undefined) quality.reworkRounds = { value: reworkRounds, source, at };
   if (userRejectedOrReverted !== undefined) quality.userRejectedOrReverted = { value: userRejectedOrReverted, source, at };
+  if (causes !== undefined) quality.reworkCauses = { value: causes, source, at };
   if (followUp !== undefined) quality.followUp = { value: followUp, source, at };
-  if (quality.followUp?.value && fields.some(field => quality[field]?.value != null))
+  const stated = quality.reworkCauses?.value?.length;
+  if (quality.followUp?.value && (fields.some(field => quality[field]?.value != null) || stated))
     throw new Error(`Record task outcomes on the first run, not follow-up ${input.member}. Clear any previously entered outcomes with null.`);
+  if (stated) {
+    const rounds = quality.reworkRounds?.value;
+    if (rounds == null) throw new Error(`Rework causes for ${input.member} need a known reworkRounds. Record reworkRounds, or clear reworkCauses with null.`);
+    if (stated > rounds) throw new Error(`${input.member} has ${stated} rework causes for ${rounds} rework rounds. Record at most one cause per round, or correct reworkRounds.`);
+  }
   return quality;
 }
-export const hasQualityInput = (input: QualityInput[number]) => input.followUp !== undefined || fields.some(field => input[field] !== undefined);
+export const hasQualityInput = (input: QualityInput[number]) => input.followUp !== undefined || input.reworkCauses !== undefined || fields.some(field => input[field] !== undefined);
 
 // Match the complete brief, not its clipped stats display or the first line of a file reference.
 export function qualityTaskId(task: string) {
@@ -205,9 +219,19 @@ export function qualityLines(runs: QualityRun[]) {
     };
     const review = group.filter(r => r.role === 'reviewer');
     const known = review.flatMap(r => r.quality?.automatic?.reviewerFindings ?? []);
+    // Only rounds the coordinator confirmed count. A run's causes beyond its rounds, a run without a confirmed round count
+    // and identifiers this version does not know are left out, so a record from another version never inflates a total.
+    const rounds = values('reworkRounds').reduce((a, b) => a + b, 0);
+    const causes = reworkCauses.map(cause => [cause, eligible.reduce((n, r) => {
+      const rows = r.quality?.coordinator?.reworkCauses?.value, limit = r.quality?.coordinator?.reworkRounds?.value;
+      return n + (Array.isArray(rows) && typeof limit === 'number' ? rows.slice(0, limit).filter(row => row === cause).length : 0);
+    }, 0)] as const).filter(([, n]) => n > 0);
+    const stated = causes.reduce((n, [, count]) => n + count, 0);
     return [
       `- ${mode} (${group.length} member run${group.length === 1 ? '' : 's'}): first result accepted ${bool('firstResultAccepted')}; rework rounds ${totals(values('reworkRounds'), eligible.length)}; user rejected or reverted ${bool('userRejectedOrReverted')}${excluded}.`,
       `  Automatic evidence: resumes ${totals(group.map(r => r.quality?.automatic?.resumeCount))}; candidate rework ${totals(group.map(r => r.quality?.automatic?.candidateReworkCount))}; reviewer P0/P1 ${known.length ? `${known.reduce((n, r) => n + r.p0, 0)}/${known.reduce((n, r) => n + r.p1, 0)}` : review.length ? 'unknown' : 'not applicable'} (${known.length} parsed, ${review.length - known.length} unknown).`,
+      // Shown only once a cause has been recorded, so a mode without any keeps the output it always had.
+      ...stated > 0 ? [`  Rework causes (coordinator-stated): ${causes.map(([cause, n]) => `${cause} ${n}`).join(', ')}; unknown ${rounds - stated} of ${rounds} rounds.`] : [],
     ];
   });
 }

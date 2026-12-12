@@ -115,6 +115,17 @@ fn is_run_id(id: &str) -> bool {
     })
 }
 
+/// The rework cause identifiers the lead can record (REWORK_CAUSES in quality.ts).
+const REWORK_CAUSES: [&str; 7] = [
+    "requirement-mismatch",
+    "implementation-defect",
+    "verification-gap",
+    "optional-improvement",
+    "requirement-change",
+    "environment",
+    "brief",
+];
+
 #[derive(Default)]
 pub struct Quality {
     pub delegated: usize,
@@ -122,6 +133,9 @@ pub struct Quality {
     pub accepted: usize,
     pub not_accepted: usize,
     pub rework: BTreeMap<String, usize>,
+    /// Rework rounds the lead confirmed (sum of reworkRounds) and how many of them have a stated cause.
+    pub rework_rounds: usize,
+    pub rework_causes: BTreeMap<String, usize>,
     pub rejected: usize,
     pub follow_up: usize,
     pub candidate_rework: usize,
@@ -217,6 +231,14 @@ pub fn summarize(records: &[Value], since: Option<f64>, only: Option<&str>) -> S
                 }
                 if let Some(n) = quality.pointer("/coordinator/reworkRounds/value").and_then(Value::as_u64) {
                     *q.rework.entry(if n >= 2 { "2+".into() } else { n.to_string() }).or_default() += 1;
+                    q.rework_rounds += n as usize;
+                    // One main cause per round, in no particular order. Entries beyond the confirmed rounds and
+                    // identifiers this version does not know are not counted; records without causes stay unknown.
+                    if let Some(causes) = quality.pointer("/coordinator/reworkCauses/value").and_then(Value::as_array) {
+                        for cause in causes.iter().take(n as usize).filter_map(Value::as_str).filter(|c| REWORK_CAUSES.contains(c)) {
+                            *q.rework_causes.entry(cause.to_string()).or_default() += 1;
+                        }
+                    }
                 }
                 if quality.pointer("/coordinator/userRejectedOrReverted/value").and_then(Value::as_bool) == Some(true) {
                     q.rejected += 1;
@@ -290,7 +312,8 @@ pub fn run(argv: &[String]) -> Result<String, String> {
                 "members": role_json(&s.members), "nativeMemberRuns": s.native_members,
                 "roles": s.roles.iter().map(|(k, v)| (k.clone(), role_json(v))).collect::<BTreeMap<_, _>>(),
                 "quality": { "delegatedRuns": q.delegated, "withRecord": q.with_record, "firstResultAccepted": q.accepted, "firstResultNotAccepted": q.not_accepted,
-                    "reworkRounds": q.rework, "userRejectedOrReverted": q.rejected, "followUp": q.follow_up, "candidateRework": q.candidate_rework,
+                    "reworkRounds": q.rework, "reworkRoundsConfirmed": q.rework_rounds, "reworkCauses": q.rework_causes,
+                    "reworkCauseUnknown": q.rework_rounds - q.rework_causes.values().sum::<usize>(), "userRejectedOrReverted": q.rejected, "followUp": q.follow_up, "candidateRework": q.candidate_rework,
                     "resumedRuns": q.resumed_runs, "reviewerRuns": q.reviewer_runs, "reviewerP0": q.reviewer_p0, "reviewerP1": q.reviewer_p1 },
             })
         ));
@@ -379,6 +402,17 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     ));
     let rounds: Vec<String> = ["0", "1", "2+"].iter().map(|k| format!("{k}: {}", q.rework.get(*k).copied().unwrap_or(0))).collect();
     out.push(format!("  rework rounds reported by the lead: {}", rounds.join(", ")));
+    // Shown only once a cause has been recorded, so data without any prints what it always did.
+    let known: usize = q.rework_causes.values().sum();
+    if known > 0 {
+        let causes: Vec<String> = REWORK_CAUSES.iter().filter_map(|c| q.rework_causes.get(*c).map(|n| format!("{c} {n}"))).collect();
+        out.push(format!(
+            "  rework causes stated by the lead: {}; unknown {} of {} rounds",
+            causes.join(", "),
+            q.rework_rounds - known,
+            q.rework_rounds
+        ));
+    }
     out.push(format!("  rejected or reverted by the user: {}; follow-up runs: {}", q.rejected, q.follow_up));
     out.push(format!("  automatic evidence: {} rework candidates, {} runs resumed at least once", q.candidate_rework, q.resumed_runs));
     out.push(format!("  reviewer findings: {} runs with a count, {} P0, {} P1", q.reviewer_runs, q.reviewer_p0, q.reviewer_p1));

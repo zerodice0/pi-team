@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { candidateRework, qualityTaskId, reviewerFindings } from './quality.ts';
+import { candidateRework, coordinatorQuality, hasQualityInput, qualityGuide, qualityInput, qualityLines, qualityTaskId, reportQualityGuide, reviewerFindings, reworkCauses } from './quality.ts';
+import { Check } from 'typebox/value';
 import { loadStats, type RunStat } from './stats.ts';
 import { retroDraft, statsReport } from './stats-report.ts';
 
@@ -167,4 +168,64 @@ test('legacy v1 loads unchanged; retro and stats keep modes and unknown denomina
   const stats = statsReport(runs);
   assert.ok(stats.endsWith(quality.replace('## Quality', 'Quality:')));
   assert.doesNotMatch(statsReport(runs, 'reviewer'), /main \(/);
+});
+
+test('rework causes are kept apart from review severity and validated against the confirmed rounds', () => {
+  const at = 7, source = 'team_record_quality' as const;
+  const record = (previous: Parameters<typeof coordinatorQuality>[0], input: Record<string, unknown>) =>
+    coordinatorQuality(previous, { member: 'task-1', ...input } as Parameters<typeof coordinatorQuality>[1], source, at);
+  assert.deepEqual(reworkCauses, ['requirement-mismatch', 'implementation-defect', 'verification-gap', 'optional-improvement', 'requirement-change', 'environment', 'brief']);
+  assert.ok(Check(qualityInput, [{ member: 'a', reworkCauses: ['brief', 'environment'] }]));
+  assert.ok(Check(qualityInput, [{ member: 'a', reworkCauses: null }]));
+  assert.ok(!Check(qualityInput, [{ member: 'a', reworkCauses: ['P1'] }]));
+  assert.ok(!Check(qualityInput, [{ member: 'a', reworkCauses: 'brief' }]));
+  assert.ok(hasQualityInput({ member: 'a', reworkCauses: null }));
+  assert.match(qualityGuide('team_record_quality'), /^- When a delegated task is finished, use team_record_quality to record its known quality outcomes\.\n- For each rework round whose cause you know/);
+  assert.match(reportQualityGuide, /^- In your final team_report, include quality outcomes you know for delegated tasks\.\n- For each rework round/);
+  assert.match(reportQualityGuide, /Never infer a cause from review severity or a resume/);
+
+  const stored = record(undefined, { reworkRounds: 3, reworkCauses: ['implementation-defect', 'verification-gap'] });
+  assert.deepEqual(stored.reworkCauses, { value: ['implementation-defect', 'verification-gap'], at, source });
+  // A later call that leaves the causes out keeps them; null clears them.
+  assert.deepEqual(record(stored, { firstResultAccepted: false }).reworkCauses?.value, ['implementation-defect', 'verification-gap']);
+  assert.equal(record(stored, { reworkCauses: null }).reworkCauses?.value, null);
+  // More causes than confirmed rounds, or rounds that are unknown, are refused, whichever call made it so.
+  assert.throws(() => record(undefined, { reworkRounds: 1, reworkCauses: ['brief', 'brief'] }), /2 rework causes for 1 rework rounds/);
+  assert.throws(() => record(undefined, { reworkCauses: ['brief'] }), /need a known reworkRounds[^]*clear reworkCauses with null/);
+  assert.throws(() => record(undefined, { reworkRounds: null, reworkCauses: ['brief'] }), /need a known reworkRounds/);
+  assert.throws(() => record(stored, { reworkRounds: 1 }), /2 rework causes for 1 rework rounds/);
+  assert.throws(() => record(stored, { reworkRounds: null }), /need a known reworkRounds/);
+  assert.equal(record(stored, { reworkRounds: 1, reworkCauses: ['brief'] }).reworkCauses?.value?.length, 1);
+  assert.equal(record(undefined, { reworkRounds: 0, reworkCauses: [] }).reworkCauses?.value?.length, 0);
+  // Follow-up runs carry no task outcomes, causes included; the existing outcome list is not widened for it.
+  assert.throws(() => record(stored, { followUp: true }), /Record task outcomes on the first run/);
+  assert.throws(() => record({ followUp: { value: true, at, source } }, { reworkRounds: 1, reworkCauses: ['brief'] }), /Record task outcomes on the first run/);
+  assert.equal(record({ followUp: { value: true, at, source } }, { reworkCauses: null }).reworkCauses?.value, null);
+  // Without causes the stored record is exactly what it was before.
+  assert.deepEqual(record(undefined, { reworkRounds: 2 }), { reworkRounds: { value: 2, at, source } });
+});
+
+test('rework cause totals count only confirmed rounds, ignore unknown identifiers and leave old records unchanged', () => {
+  const coordinator = (rounds: number | null, causes?: unknown) => ({
+    reworkRounds: { value: rounds, source: 'team_report' as const, at: 1 },
+    ...(causes === undefined ? {} : { reworkCauses: { value: causes as never, source: 'team_report' as const, at: 1 } }),
+  });
+  const run = (c: object, teamKind: 'main' | 'worktree' = 'main') => ({ role: 'task', teamKind, quality: { coordinator: c } });
+  const line = (runs: Parameters<typeof qualityLines>[0]) => qualityLines(runs).find(l => l.includes('Rework causes'));
+  // No cause recorded anywhere: no extra line, even when rounds are known.
+  assert.equal(line([run(coordinator(3))]), undefined);
+  assert.equal(qualityLines([run(coordinator(3))]).length, 2);
+  assert.equal(line([run(coordinator(3, []))]), undefined);
+  assert.equal(line([run(coordinator(null, ['brief']))]), undefined);
+  assert.equal(
+    line([run(coordinator(3, ['implementation-defect', 'implementation-defect', 'verification-gap'])), run(coordinator(2)), run(coordinator(0))]),
+    '  Rework causes (coordinator-stated): implementation-defect 2, verification-gap 1; unknown 2 of 5 rounds.');
+  // A record from another version: entries past the rounds, unknown ids and a missing round count never inflate a total.
+  assert.equal(
+    line([run(coordinator(2, ['environment', 'made-up-cause', 'brief'])), run(coordinator(null, ['brief']))]),
+    '  Rework causes (coordinator-stated): environment 1; unknown 1 of 2 rounds.');
+  // Modes stay separate, and a confirmed follow-up run is not applicable.
+  const followUp = { ...run(coordinator(1)), quality: { coordinator: { ...coordinator(1, ['brief']), followUp: { value: true as const, source: 'team_report' as const, at: 1 } } } };
+  const text = qualityLines([run(coordinator(1, ['requirement-change'])), run(coordinator(2), 'worktree'), followUp]).join('\n');
+  assert.match(text, /- main[^\n]+\n[^\n]+\n  Rework causes \(coordinator-stated\): requirement-change 1; unknown 0 of 1 rounds\.\n- worktree[^\n]+\n[^\n]+$/);
 });

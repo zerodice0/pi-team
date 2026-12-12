@@ -5,6 +5,7 @@ import { closeSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { agyCommand, agySessionFile, agySystemPrompt } from '../acp/launch.ts';
 import type { AgyHost } from '../acp/hello.ts';
+import { briefWithCriteria } from '../../brief-report.ts';
 import { clip, plainText } from '../../fence.ts';
 import { processIdentity, writeAtomic } from '../../registry.ts';
 import { maskSecrets } from '../../step.ts';
@@ -35,10 +36,16 @@ export interface LaunchRequest {
   roleMax?: number;
   /** The extra skills already in `definition`, recorded so a resume can ask for the same ones. */
   skills?: string[];
+  /**
+   * The request's shared criteria. `root` is the run that first stored them: absent for a new text, which makes this run
+   * the root. A resume copies them to its run folder without adding them to its message, because the session already has them.
+   */
+  criteria?: { text: string; root?: string };
   resume?: { from: string; sessionFile: string };
   worktree?: Omit<Worktree, 'createdBy'> & { createdBy?: string };
 }
 export class LaunchRefused extends Error {}
+
 
 /**
  * The same pi that runs this session. Inside pi, process.argv[1] is the pi CLI script and
@@ -108,6 +115,7 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
       if (same >= request.roleMax) throw new LaunchRefused(`${request.role}: maximum ${request.roleMax} concurrent members.`);
     }
     const runId = newRunId(now);
+    const criteria = request.criteria && { text: request.criteria.text, root: request.criteria.root ?? runId };
     const sessionFile = request.resume?.sessionFile ?? (acp ? agySessionFile(sessionsDir(request.team), runId) : undefined);
     const spec: RunSpec = {
       v: 1, runId, team: request.team, role: request.role, preset: request.preset, label,
@@ -116,14 +124,17 @@ export function launch(request: LaunchRequest, now = Date.now()): RunSpec {
       ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
       ...(request.skills?.length ? { skills: request.skills } : {}),
       ...(request.resume ? { resumedFrom: request.resume.from } : {}),
+      ...(criteria ? { criteriaRoot: criteria.root } : {}),
       ...(sessionFile ? { sessionFile } : {}),
       ...(acp ? { runtime: 'acp:agy' as const, acp: { model: acp.model, effort: acp.effort, exposeTools: acp.exposeTools } } : {}),
     };
     createRunDir(spec.team, runId);
+    // Before spec.json, so a run that can be found with a criteriaRoot already has its criteria.md.
+    if (criteria) writeFileSync(runFile(spec.team, runId, 'criteria.md'), criteria.text, { mode: 0o600 });
     writeAtomic(runFile(spec.team, runId, 'spec.json'), JSON.stringify(spec) + '\n');
     const prompt = request.definition.systemPrompt;
     writeAtomic(runFile(spec.team, runId, 'system.md'), acp ? agySystemPrompt(prompt, acp.skills) : prompt);
-    writeFileSync(runFile(spec.team, runId, 'brief.md'), request.task, { mode: 0o600 });
+    writeFileSync(runFile(spec.team, runId, 'brief.md'), criteria && !request.resume ? briefWithCriteria(request.task, criteria.text) : request.task, { mode: 0o600 });
     writeStatus(spec.team, runId, { state: 'starting', at: now, ...(acp ? { sessionFile } : {}) });
     const [command, ...args] = acp && host ? agyCommand(host, request.definition.extensions, sessionFile!, request.cwd) : [...piCommand(), ...childArgs(spec, request)];
     const fds: number[] = [];
