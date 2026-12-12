@@ -2,7 +2,7 @@ import { skillName } from './skill-list.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { coordinationList, directCount, directList, leadWorkSummary } from './lead-bash.ts';
-import { formalReport, inForm, recordedBrief, silentReport } from './brief-report.ts';
+import { formalReport, formApplies, inForm, recordedBrief, silentReport } from './brief-report.ts';
 import { RUN_ID_PATTERN } from './runtime/index.ts';
 import { isRevivalNotice } from './step.ts';
 import { namePattern, readJson, root, type Team } from './registry.ts';
@@ -74,6 +74,8 @@ export function statsReport(stats: RunStat[], only?: string) {
     const gaps = formed.flatMap(r => r.brief!.missing).reduce<Record<string, number>>((m, h) => (m[h] = (m[h] ?? 0) + 1, m), {});
     if (checked.length) lines.push(`  briefs in the standard form: ${formed.length}/${checked.length}${Object.keys(gaps).length ? `; missing ${Object.entries(gaps).map(([h, n]) => `${h} ${n}/${formed.length}`).join(', ')}` : ''}`);
     if (briefed.length > checked.length) lines.push(`  briefs unchecked (file reference): ${briefed.length - checked.length}`);
+    const mainBriefs = runs.filter(r => r.brief && !formApplies(r) && !isRevivalNotice(r.task));
+    if (mainBriefs.length) lines.push(`  briefs of main-mode runs, not checked against the standard form: ${mainBriefs.length}`);
     const finished = runs.filter(r => r.report && !r.report.unchecked);
     const silent = finished.filter(r => silentReport(r.report));
     if (finished.length) lines.push(`  reports in the standard form: ${finished.filter(r => formalReport(r.report)).length}/${finished.length}${silent.length ? `; ended without a report: ${silent.map(r => `${r.team}/${r.key} ${r.state}`).join(', ')}` : ''}`);

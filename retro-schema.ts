@@ -71,6 +71,7 @@ const schema = Type.Object({
   }))) }),
   checks: Type.Object({
     brief: Type.Object({ ...counts(['complete', 'partial', 'notStandard', 'fileReference', 'unavailable', 'remeasured']), missing: Type.Object(counts(briefHeadings)), missingInForm: Type.Optional(Type.Object(counts(briefHeadings))),
+      mainMode: Type.Optional(count), modeUnknown: Type.Optional(count),
       content: Type.Optional(Type.Object(counts(['notAssessed', 'externalUnverified', 'unavailable']))) }),
     report: Type.Object({ ...counts(['complete', 'incomplete', 'silent', 'unfinished', 'unavailable', 'remeasured', 'structured', 'failed', 'notRun', 'unmet']),
       missing: Type.Object(counts(reportHeadings)),

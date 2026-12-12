@@ -136,13 +136,24 @@ pub struct Quality {
     /// Rework rounds the lead confirmed (sum of reworkRounds) and how many of them have a stated cause.
     pub rework_rounds: usize,
     pub rework_causes: BTreeMap<String, usize>,
+    /// Coordinator outcomes are counted only for runs that are not confirmed follow-ups; a follow-up is not applicable, not unknown.
     pub rejected: usize,
+    pub not_rejected: usize,
     pub follow_up: usize,
     pub candidate_rework: usize,
     pub resumed_runs: usize,
     pub reviewer_p0: usize,
     pub reviewer_p1: usize,
+    /// Reviewer runs whose finding counts were read, and all reviewer runs (the difference is unknown, not zero).
     pub reviewer_runs: usize,
+    pub reviewer_total: usize,
+}
+
+impl Quality {
+    /// Delegated runs that carry coordinator outcomes: everything except confirmed follow-ups.
+    pub fn outcome_runs(&self) -> usize {
+        self.delegated - self.follow_up.min(self.delegated)
+    }
 }
 
 pub struct Summary {
@@ -222,29 +233,34 @@ pub fn summarize(records: &[Value], since: Option<f64>, only: Option<&str>) -> S
             s.native_members += r.get("sessionId").and_then(Value::as_str).is_some_and(is_run_id) as usize;
             let q = &mut s.quality;
             q.delegated += 1;
+            q.reviewer_total += (role == "reviewer") as usize;
             if let Some(quality) = r.get("quality") {
                 q.with_record += 1;
-                match quality.pointer("/coordinator/firstResultAccepted/value").and_then(Value::as_bool) {
-                    Some(true) => q.accepted += 1,
-                    Some(false) => q.not_accepted += 1,
-                    None => {}
-                }
-                if let Some(n) = quality.pointer("/coordinator/reworkRounds/value").and_then(Value::as_u64) {
-                    *q.rework.entry(if n >= 2 { "2+".into() } else { n.to_string() }).or_default() += 1;
-                    q.rework_rounds += n as usize;
-                    // One main cause per round, in no particular order. Entries beyond the confirmed rounds and
-                    // identifiers this version does not know are not counted; records without causes stay unknown.
-                    if let Some(causes) = quality.pointer("/coordinator/reworkCauses/value").and_then(Value::as_array) {
-                        for cause in causes.iter().take(n as usize).filter_map(Value::as_str).filter(|c| REWORK_CAUSES.contains(c)) {
-                            *q.rework_causes.entry(cause.to_string()).or_default() += 1;
-                        }
-                    }
-                }
-                if quality.pointer("/coordinator/userRejectedOrReverted/value").and_then(Value::as_bool) == Some(true) {
-                    q.rejected += 1;
-                }
+                // A confirmed follow-up has no coordinator outcomes of its own; it is not applicable rather than unknown.
                 if quality.pointer("/coordinator/followUp/value").and_then(Value::as_bool) == Some(true) {
                     q.follow_up += 1;
+                } else {
+                    match quality.pointer("/coordinator/firstResultAccepted/value").and_then(Value::as_bool) {
+                        Some(true) => q.accepted += 1,
+                        Some(false) => q.not_accepted += 1,
+                        None => {}
+                    }
+                    if let Some(n) = quality.pointer("/coordinator/reworkRounds/value").and_then(Value::as_u64) {
+                        *q.rework.entry(if n >= 2 { "2+".into() } else { n.to_string() }).or_default() += 1;
+                        q.rework_rounds += n as usize;
+                        // One main cause per round, in no particular order. Entries beyond the confirmed rounds and
+                        // identifiers this version does not know are not counted; records without causes stay unknown.
+                        if let Some(causes) = quality.pointer("/coordinator/reworkCauses/value").and_then(Value::as_array) {
+                            for cause in causes.iter().take(n as usize).filter_map(Value::as_str).filter(|c| REWORK_CAUSES.contains(c)) {
+                                *q.rework_causes.entry(cause.to_string()).or_default() += 1;
+                            }
+                        }
+                    }
+                    match quality.pointer("/coordinator/userRejectedOrReverted/value").and_then(Value::as_bool) {
+                        Some(true) => q.rejected += 1,
+                        Some(false) => q.not_rejected += 1,
+                        None => {}
+                    }
                 }
                 if quality.pointer("/automatic/candidateReworkCount").and_then(Value::as_u64) == Some(1) {
                     q.candidate_rework += 1;
@@ -252,7 +268,7 @@ pub fn summarize(records: &[Value], since: Option<f64>, only: Option<&str>) -> S
                 if quality.pointer("/automatic/resumeCount").and_then(Value::as_u64).unwrap_or(0) > 0 {
                     q.resumed_runs += 1;
                 }
-                if quality.pointer("/automatic/reviewerFindings").is_some() {
+                if role == "reviewer" && quality.pointer("/automatic/reviewerFindings").is_some_and(Value::is_object) {
                     q.reviewer_runs += 1;
                     q.reviewer_p0 += quality.pointer("/automatic/reviewerFindings/p0").and_then(Value::as_u64).unwrap_or(0) as usize;
                     q.reviewer_p1 += quality.pointer("/automatic/reviewerFindings/p1").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -311,10 +327,16 @@ pub fn run(argv: &[String]) -> Result<String, String> {
                 "total": role_json(&s.total),
                 "members": role_json(&s.members), "nativeMemberRuns": s.native_members,
                 "roles": s.roles.iter().map(|(k, v)| (k.clone(), role_json(v))).collect::<BTreeMap<_, _>>(),
-                "quality": { "delegatedRuns": q.delegated, "withRecord": q.with_record, "firstResultAccepted": q.accepted, "firstResultNotAccepted": q.not_accepted,
-                    "reworkRounds": q.rework, "reworkRoundsConfirmed": q.rework_rounds, "reworkCauses": q.rework_causes,
-                    "reworkCauseUnknown": q.rework_rounds - q.rework_causes.values().sum::<usize>(), "userRejectedOrReverted": q.rejected, "followUp": q.follow_up, "candidateRework": q.candidate_rework,
-                    "resumedRuns": q.resumed_runs, "reviewerRuns": q.reviewer_runs, "reviewerP0": q.reviewer_p0, "reviewerP1": q.reviewer_p1 },
+                "quality": { "delegatedRuns": q.delegated, "withRecord": q.with_record, "outcomeRuns": q.outcome_runs(),
+                    "firstResultAccepted": q.accepted, "firstResultNotAccepted": q.not_accepted, "firstResultUnconfirmed": q.outcome_runs() - q.accepted - q.not_accepted,
+                    "reworkRounds": q.rework, "reworkUnconfirmedRuns": q.outcome_runs() - q.rework.values().sum::<usize>(),
+                    "reworkRoundsConfirmed": q.rework_rounds, "reworkCauses": q.rework_causes,
+                    "reworkCauseUnknown": q.rework_rounds - q.rework_causes.values().sum::<usize>(),
+                    "userRejectedOrReverted": q.rejected, "userNotRejectedOrReverted": q.not_rejected,
+                    "userRejectedOrRevertedUnconfirmed": q.outcome_runs() - q.rejected - q.not_rejected,
+                    "followUp": q.follow_up, "candidateRework": q.candidate_rework,
+                    "resumedRuns": q.resumed_runs, "reviewerRuns": q.reviewer_runs, "reviewerRunsTotal": q.reviewer_total,
+                    "reviewerUnknown": q.reviewer_total - q.reviewer_runs, "reviewerP0": q.reviewer_p0, "reviewerP1": q.reviewer_p1 },
             })
         ));
     }
@@ -393,14 +415,22 @@ pub fn run(argv: &[String]) -> Result<String, String> {
     let q = &s.quality;
     out.push(String::new());
     out.push(format!("quality records (delegated runs, not the lead): {} of {} have one", q.with_record, q.delegated));
-    let confirmed = q.accepted + q.not_accepted;
+    let outcomes = q.outcome_runs();
+    if q.follow_up > 0 {
+        out.push(format!(
+            "  coordinator outcomes cover {outcomes} runs; {} confirmed follow-up {} not applicable",
+            q.follow_up,
+            if q.follow_up == 1 { "run is" } else { "runs are" }
+        ));
+    }
     out.push(format!(
         "  first result accepted: {} yes, {} no, {} unconfirmed",
         q.accepted,
         q.not_accepted,
-        q.delegated - confirmed.min(q.delegated)
+        outcomes - q.accepted - q.not_accepted
     ));
-    let rounds: Vec<String> = ["0", "1", "2+"].iter().map(|k| format!("{k}: {}", q.rework.get(*k).copied().unwrap_or(0))).collect();
+    let mut rounds: Vec<String> = ["0", "1", "2+"].iter().map(|k| format!("{k}: {}", q.rework.get(*k).copied().unwrap_or(0))).collect();
+    rounds.push(format!("unconfirmed: {}", outcomes - q.rework.values().sum::<usize>()));
     out.push(format!("  rework rounds reported by the lead: {}", rounds.join(", ")));
     // Shown only once a cause has been recorded, so data without any prints what it always did.
     let known: usize = q.rework_causes.values().sum();
@@ -413,9 +443,21 @@ pub fn run(argv: &[String]) -> Result<String, String> {
             q.rework_rounds
         ));
     }
-    out.push(format!("  rejected or reverted by the user: {}; follow-up runs: {}", q.rejected, q.follow_up));
+    out.push(format!(
+        "  rejected or reverted by the user: {} yes, {} no, {} unconfirmed; follow-up runs: {}",
+        q.rejected,
+        q.not_rejected,
+        outcomes - q.rejected - q.not_rejected,
+        q.follow_up
+    ));
     out.push(format!("  automatic evidence: {} rework candidates, {} runs resumed at least once", q.candidate_rework, q.resumed_runs));
-    out.push(format!("  reviewer findings: {} runs with a count, {} P0, {} P1", q.reviewer_runs, q.reviewer_p0, q.reviewer_p1));
+    out.push(format!(
+        "  reviewer findings: {} runs with a count, {} unknown, {} P0, {} P1",
+        q.reviewer_runs,
+        q.reviewer_total - q.reviewer_runs,
+        q.reviewer_p0,
+        q.reviewer_p1
+    ));
     Ok(out.join("\n") + "\n")
 }
 
@@ -483,6 +525,21 @@ mod tests {
         assert_eq!((q.delegated, q.with_record, q.accepted, q.not_accepted, q.rejected), (3, 2, 1, 1, 1));
         assert_eq!(q.rework["2+"], 1);
         assert_eq!((q.reviewer_p0, q.reviewer_p1), (1, 3));
+    }
+
+    #[test]
+    fn follow_ups_leave_the_outcome_denominator_and_nulls_stay_unconfirmed() {
+        let mut follow = rec("task", "done", false, 0, 1, 0.0);
+        follow["quality"] =
+            json!({"coordinator":{"followUp":{"value":true},"firstResultAccepted":{"value":true},"userRejectedOrReverted":{"value":true}}});
+        let mut unknown = rec("task", "done", false, 0, 1, 0.0);
+        unknown["quality"] = json!({"coordinator":{"firstResultAccepted":{"value":null},"userRejectedOrReverted":{"value":false}}});
+        let mut reviewer = rec("reviewer", "done", false, 0, 1, 0.0);
+        reviewer["quality"] = json!({"automatic":{"reviewerFindings":null}});
+        let q = summarize(&[follow, unknown, reviewer], None, None).quality;
+        assert_eq!((q.delegated, q.follow_up, q.outcome_runs()), (3, 1, 2));
+        assert_eq!((q.accepted, q.not_accepted, q.rejected, q.not_rejected), (0, 0, 0, 1));
+        assert_eq!((q.reviewer_total, q.reviewer_runs), (1, 0));
     }
 
     #[test]

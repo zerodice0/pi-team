@@ -155,6 +155,8 @@ export const reportCheck = (result: string | undefined, skillNames: string[] = [
 // Briefs written before the standard form use other headings; judge missing headings only on briefs
 // that follow the form at all. A report is silent when the member left almost no final text.
 export const inForm = (b?: RunStat['brief']) => !!b && !b.unchecked && b.missing.length < briefHeadings.length;
-export const recordedBrief = (r: Pick<RunStat, 'task' | 'brief'>) => isRevivalNotice(r.task) ? undefined : r.brief;
+/** Only worktree-lead briefs are written to the eight-heading form; main mode gets short role guidance. A record with no mode predates main mode, so the form applies. */
+export const formApplies = (r: Pick<RunStat, 'teamKind'>) => r.teamKind !== 'main';
+export const recordedBrief = (r: Pick<RunStat, 'task' | 'brief' | 'teamKind'>) => isRevivalNotice(r.task) ? undefined : formApplies(r) ? r.brief : undefined;
 export const silentReport = (r?: { chars: number; missing: string[] }) => !!r && r.chars < 80 && r.missing.length > 0;
 export const formalReport = (r?: RunStat['report']) => !!r && !r.unchecked && !silentReport(r) && r.missing.length === 0;

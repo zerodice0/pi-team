@@ -355,3 +355,52 @@ fn stats_count_rework_causes_only_for_confirmed_rounds() {
     let text = ok(run(&["stats", "--dir", plain.path().to_str().unwrap()]));
     assert!(!text.contains("rework causes"), "{text}");
 }
+
+#[test]
+fn stats_separate_follow_ups_and_unconfirmed_quality_from_confirmed_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = |fields: &str| format!("{{\"coordinator\":{{{fields}}}}}");
+    let files = [
+        // Confirmed: accepted, no rework, not rejected.
+        record("a", "task", "done", false, 1000, 1.0, Some(&coordinator("\"firstResultAccepted\":{\"value\":true},\"reworkRounds\":{\"value\":0},\"userRejectedOrReverted\":{\"value\":false}"))),
+        // Confirmed adverse: rejected by the user after one rework round.
+        record("a", "task", "done", false, 1000, 1.0, Some(&coordinator("\"firstResultAccepted\":{\"value\":false},\"reworkRounds\":{\"value\":1},\"userRejectedOrReverted\":{\"value\":true}"))),
+        // Explicit nulls and a record without a coordinator section are unconfirmed, not zero.
+        record("a", "task", "done", false, 1000, 1.0, Some(&coordinator("\"firstResultAccepted\":{\"value\":null},\"reworkRounds\":{\"value\":null},\"userRejectedOrReverted\":{\"value\":null}"))),
+        record("a", "task", "done", false, 1000, 1.0, None),
+        // A confirmed follow-up is not applicable: its outcomes are not counted either way.
+        record("a", "task", "done", false, 1000, 1.0, Some(&coordinator("\"followUp\":{\"value\":true},\"firstResultAccepted\":{\"value\":true},\"reworkRounds\":{\"value\":3},\"userRejectedOrReverted\":{\"value\":true}"))),
+        // Reviewers: one parsed count, one null count, one without automatic evidence.
+        record("a", "reviewer", "done", false, 1000, 1.0, Some("{\"automatic\":{\"reviewerFindings\":{\"p0\":0,\"p1\":0}}}")),
+        record("a", "reviewer", "done", false, 1000, 1.0, Some("{\"automatic\":{\"reviewerFindings\":null}}")),
+        record("a", "reviewer", "done", false, 1000, 1.0, None),
+    ];
+    for (i, text) in files.iter().enumerate() {
+        std::fs::write(dir.path().join(format!("r{i}.json")), text).unwrap();
+    }
+    let d = dir.path().to_str().unwrap();
+    let text = ok(run(&["stats", "--dir", d]));
+    assert!(text.contains("coordinator outcomes cover 7 runs; 1 confirmed follow-up run is not applicable"), "{text}");
+    assert!(text.contains("first result accepted: 1 yes, 1 no, 5 unconfirmed"), "{text}");
+    assert!(text.contains("rework rounds reported by the lead: 0: 1, 1: 1, 2+: 0, unconfirmed: 5"), "{text}");
+    assert!(text.contains("rejected or reverted by the user: 1 yes, 1 no, 5 unconfirmed; follow-up runs: 1"), "{text}");
+    assert!(text.contains("reviewer findings: 1 runs with a count, 2 unknown, 0 P0, 0 P1"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&ok(run(&["stats", "--dir", d, "--json"]))).unwrap();
+    let q = &json["quality"];
+    assert_eq!((&q["outcomeRuns"], &q["followUp"]), (&serde_json::json!(7), &serde_json::json!(1)));
+    assert_eq!(q["firstResultAccepted"], 1);
+    assert_eq!(q["firstResultUnconfirmed"], 5);
+    assert_eq!(q["reworkRoundsConfirmed"], 1);
+    assert_eq!(q["reworkUnconfirmedRuns"], 5);
+    assert_eq!(q["userRejectedOrReverted"], 1);
+    assert_eq!(q["userNotRejectedOrReverted"], 1);
+    assert_eq!(q["userRejectedOrRevertedUnconfirmed"], 5);
+    assert_eq!(
+        (&q["reviewerRuns"], &q["reviewerRunsTotal"], &q["reviewerUnknown"]),
+        (&serde_json::json!(1), &serde_json::json!(3), &serde_json::json!(2))
+    );
+    // Without any follow-up the extra line does not appear.
+    let plain = tempfile::tempdir().unwrap();
+    std::fs::write(plain.path().join("r.json"), &files[0]).unwrap();
+    assert!(!ok(run(&["stats", "--dir", plain.path().to_str().unwrap()])).contains("coordinator outcomes cover"));
+}
