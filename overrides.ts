@@ -2,7 +2,7 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { agyRoute, candidates, levels, presetCatalog, readPresets, type Role } from './presets.ts';
 import type { Team } from './registry.ts';
-import { effectiveModels, readOverrides, type Overrides, type RoleOverride } from './override-store.ts';
+import { effectiveModels, readOverrides, type Overrides } from './override-store.ts';
 export * from './override-store.ts';
 
 export interface TeamRoutes { overrides: Overrides; roles: ReadonlySet<string> }

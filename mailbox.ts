@@ -5,7 +5,7 @@ import { statSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { agentMailNotice, fenceAgentText, plainText } from './fence.ts';
 import { mainInboxTransfer, mainInboxTransferPath, mainLeadLive, processIdentity, type MainInboxTransfer } from './main-team.ts';
-import { displayedTask, maskSecrets } from './step.ts';
+import { displayedTask } from './step.ts';
 import { formatProgress } from './progress.ts';
 import { addressPattern, exists, getLead, getTeam, isLive, ledger, locked, log, members, mkdir, namePattern, names, participantProgress, readJson, remove, root, scopedTeams, stepSeconds, teamDir, teams, text, writeJson, type Participant, type LedgerEntry, type CheckpointMail, type ToolReply } from './registry.ts';
 
@@ -132,9 +132,6 @@ function listenerFor(team: string, session?: string) {
   if (!lead || !Number.isSafeInteger(lead.pid) || !Number.isSafeInteger(lead.startedAt) || lead.state === 'stopped') return;
   const listener = readJson<MainListener>(listenerPath(team, lead));
   return listener && lead.pid === listener.pid && lead.startedAt === listener.startedAt && mainLeadLive(lead, session) ? listener : undefined;
-}
-export function sendProgressUpdate(sender: Address, body: string) {
-  return send(sender, { to: 'lead', subject: 'Progress update', body: maskSecrets(body) }, true);
 }
 export function send(sender: Address | undefined, p: Send, passive: true | undefined = p.kind === 'progress' ? true : undefined): SendResult[] {
   const bytes = Buffer.byteLength(p.body, 'utf8');

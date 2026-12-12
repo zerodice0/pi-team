@@ -19,10 +19,14 @@ npm i --prefix ~/.pi/agent/teams/vendor pi-codex-image-gen@0.3.2
 
 ## 빠르게 시작하기
 
+**1. preset 고르기:** pi에서 `/login`으로 로그인한 계정에 맞춰 고릅니다. Claude만 쓰면 `claude`, Codex만 쓰면 `codex`, 둘 다 쓰면 `mix`입니다. Gemini 모델이 필요하면 [역할](#역할)의 `gemini`·`mix-gemini`를 보세요. 첫 후보에 로그인되어 있지 않으면 팀을 시작할 때 경고합니다. 후보별 로그인 상태는 `/team preset show --text`로, 모델 배치는 [설치와 설정](docs/configuration.md#preset-구조)에서 확인합니다.
+
+**2. 모드 고르기:** 대화하면서 작은 작업을 바로 맡기려면 메인 모드, 분리된 worktree에서 팀장이 목표를 끝까지 이끌게 하려면 worktree 팀입니다. 처음이라면 메인 모드가 간단합니다.
+
 **메인 모드:** 메인 세션이 preset의 orchestrator 모델로 바뀌고, `member_run`으로 역할별 구성원에게 바로 위임합니다.
 
 ```text
-/team main mix --default      # 메인 모드를 켜고 이 호스트의 기본 preset으로 저장합니다
+/team main mix --default      # 메인 모드를 켜고 이 호스트의 기본 preset으로 저장합니다(mix 대신 고른 preset을 적습니다)
 /team panel                   # 오른쪽 팀 패널을 켜거나 끕니다(ctrl+shift+t, alt+t)
 ```
 
@@ -65,7 +69,7 @@ preset을 생략하면 `/team main <preset> --default`로 저장한 기본 prese
 
 기본 preset은 `mix`, `mix-astra`, `advanced`, `mix-gemini`, `gemini`, `claude`, `claude-advanced`, `codex`, `codex-advanced`입니다. 역할별로 모델 후보나 실행 방식을 지정합니다(`claude` 계열에는 `image` 역할이 없습니다).
 
-`mix-gemini`는 `mix`의 `task`를 Gemini 4 Neon으로 바꾸고 이미지 생성·편집을 맡는 선택 역할 `agy`를 더합니다. 구현은 `task`가 맡습니다. `gemini`는 `mix`에서 Sol을 팀장 첫 후보로 두고 `task`를 Gemini 4 Neon으로, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. Antigravity 브리지는 이 두 기본 preset에서만 씁니다.
+`mix-gemini`는 `mix`의 `task`를 Gemini 4 Neon으로 바꾸고 이미지 생성·편집을 맡는 선택 역할 `agy`를 더합니다. 구현은 `task`가 맡습니다. `gemini`는 `mix`에서 Astra를 팀장 첫 후보로 두고 `task`를 Gemini 4 Neon으로, 개발 역할 네 개를 Gemini 4 Carbon으로 바꿉니다. Antigravity 브리지는 이 두 기본 preset에서만 씁니다.
 
 두 preset에서 Gemini 모델을 쓰려면 Antigravity CLI와 Google AI Pro가 필요합니다. 브리지를 사용할 수 없으면 `task`를 실행할 수 없으므로 두 preset으로 새 팀을 시작하거나 메인 모드를 전환할 수 없습니다. 다만 두 preset 중 하나를 호스트 기본값으로 지정했다면, 브리지를 사용할 수 없어도 새 세션은 그 preset으로 메인 모드를 시작합니다. 첫 프롬프트에서 Antigravity CLI를 쓰는 역할을 숨기고 사용자에게 이유를 알립니다. [역할 배치와 사용 조건](docs/configuration.md#preset-구조)을 확인하세요.
 
