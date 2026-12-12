@@ -394,7 +394,7 @@
           "sol:high"
         ],
         "scout": [
-          "luna:high",
+          "luna:max",
           "haiku:medium"
         ],
         "vision": [
@@ -569,7 +569,7 @@
           "astra:high"
         ],
         "scout": [
-          "luna:high",
+          "luna:max",
           "sol:medium"
         ],
         "vision": [

@@ -114,14 +114,14 @@ export PI_CACHE_RETENTION=long
 
 | preset | 팀장(orchestrator) | 구성원 | 용도 |
 |---|---|---|---|
-| `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna → haiku), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
+| `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna:max → haiku:medium), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
 | `mix-astra` | astra:high → opus:high | `task`는 sonnet:high → sol:high, 구현과 QA는 sol:high → sonnet:high, 나머지는 `mix`와 같음 | GPT-6.3 Astra가 조율하고 일반 작업은 Sonnet, 구현과 QA는 Sol에 맡길 때 |
 | `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
 | `mix-gemini` | opus:high → sol:xhigh | `task`는 Gemini 4 Neon `high`(agy), 이미지 생성·편집을 맡는 선택 역할 `agy` 추가, 나머지는 `mix`와 같음 | 범용 구현과 이미지 생성·편집에 Antigravity CLI를 쓸 때 |
 | `gemini` | sol:xhigh → opus:high | `task`는 Gemini 4 Neon `high`(agy), `frontend-dev`·`mobile-dev`·`game-dev`·`cloud-dev`는 Gemini 4 Carbon `high`(agy), 나머지는 `mix`와 같음 | 범용 구현과 전문 개발에 Google AI Pro를 쓸 때 |
 | `claude` | opus:high | task와 구현 역할 sonnet:high → opus:high, 설계·검토 opus:high, scout haiku, image 역할 없음 | Claude 계정만 쓸 때 |
 | `claude-advanced` | fable:xhigh → opus:xhigh | opus·sonnet, image 역할 없음 | Claude만 쓰면서 더 강한 팀이 필요할 때 |
-| `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), luna 정찰 | Codex 계정만 쓸 때 |
+| `codex` | sol:xhigh → astra:high | sol 중심(task와 구현 역할 sol:high → luna:high), scout luna:max → sol:medium | Codex 계정만 쓸 때 |
 | `codex-advanced` | astra:high → sol:xhigh | astra 중심 | Codex만 쓰면서 더 강한 팀이 필요할 때 |
 
 `base`는 `agy` 역할을 정의하지 않습니다. 기본 preset 중 이미지 생성·편집을 맡는 별도 역할 `agy`를 제공하는 것은 `mix-gemini`뿐입니다. `agy`를 직접 시작·재개하거나 `/team preset show mix-gemini`를 실행하면 브리지를 사용할 수 없는 이유를 확인할 수 있습니다.

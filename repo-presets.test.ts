@@ -45,6 +45,14 @@ test('built-in presets reserve experience-engine for ux-reviewer and omit the re
   }
 });
 
+test('Luna scouts use max without changing the Codex build fallback', () => {
+  const luna = 'openai-codex/gpt-6-luna';
+  for (const name of ['mix', 'mix-astra', 'advanced', 'mix-gemini', 'gemini', 'codex', 'codex-advanced']) {
+    assert.equal(baseline[name].scout.models[0], `${luna}:max`, name);
+  }
+  assert.equal(baseline.codex['frontend-dev'].models[1], `${luna}:high`);
+});
+
 test('mix-astra prefers Sonnet for task and Sol for implementation and QA', () => {
   const roles = baseline['mix-astra'];
   const sol = 'openai-codex/gpt-6.2-sol:high';
