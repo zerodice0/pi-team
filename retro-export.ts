@@ -4,7 +4,7 @@ import { maskSecrets } from './step.ts';
 import { reportFilesRequired, type Presets } from './presets.ts';
 import { namePattern, root, type Team } from './registry.ts';
 import { loadStats, reportPreset, type RunStat } from './stats.ts';
-import { briefHeadings, formApplies, reportHeadings } from './brief-report.ts';
+import { briefHeadings, formVerdict, reportHeadings } from './brief-report.ts';
 import { directCount, leadWorkSampleLimit, leadWorkSummary } from './lead-bash.ts';
 import { retroSignals, sequentialReadOverlap } from './stats-report.ts';
 import { addTiming, finished, identity, participantSessions, reviewRole, summarizeSession, timing, type Evidence, type SessionFailure, type SessionRef, type SessionSummary } from './retro-sessions.ts';
@@ -44,7 +44,8 @@ function complete(run: RunStat): RunStat {
 
 function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, kinds: Map<string, 'main' | 'worktree'>, limit: number) {
   // mainMode: runs whose brief was measured but is not held to the eight-heading form, which only worktree leads are given.
-  // modeUnknown: runs counted in complete, partial or notStandard whose mode could not be determined (older records), so some may be main mode.
+  // modeUnknown: runs of undetermined mode (older records without a team record) whose brief lacks headings. They could be main-mode briefs,
+  // so they are counted here and not in partial, notStandard or missing. A complete brief of unknown mode is still counted as complete.
   const brief = { complete: 0, partial: 0, notStandard: 0, fileReference: 0, unavailable: 0, remeasured: 0, mainMode: 0, modeUnknown: 0,
     missing: Object.fromEntries(briefHeadings.map(name => [name, 0])),
     content: { notAssessed: 0, externalUnverified: 0, unavailable: 0 } };
@@ -65,9 +66,9 @@ function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, kinds: M
     if (s?.report) report.remeasured++;
     const mode = kindOf(r, kinds);
     const measured = b?.unchecked ? 'fileReference' : !b ? 'unavailable' : !b.missing.length ? 'complete' : b.missing.length === briefHeadings.length ? 'notStandard' : 'partial';
-    const bKind = measured === 'complete' || measured === 'partial' || measured === 'notStandard' ? formApplies({ teamKind: mode === 'unknown' ? undefined : mode }) ? measured : 'mainMode' : measured;
+    const verdict = measured === 'fileReference' || measured === 'unavailable' ? 'judged' : formVerdict(mode, b);
+    const bKind = verdict === 'main' ? 'mainMode' : verdict === 'unknown' ? 'modeUnknown' : measured;
     brief[bKind]++;
-    if (mode === 'unknown' && (bKind === 'complete' || bKind === 'partial' || bKind === 'notStandard')) brief.modeUnknown++;
     const briefContent = bKind === 'fileReference' ? 'externalUnverified' : bKind === 'unavailable' ? 'unavailable' : 'notAssessed';
     brief.content[briefContent]++;
     const briefMissing = bKind === 'partial' ? b!.missing : [];
@@ -89,7 +90,7 @@ function checks(runs: RunStat[], sessions: Map<string, SessionSummary>, kinds: M
     }
     if (!s) continue;
     const point = { team: r.team, role: r.role, member: r.key, path: s.path };
-    if (s.briefLine && bKind !== 'complete' && bKind !== 'mainMode') examples.push({ ...point, line: s.briefLine, kind: `brief:${bKind}`, missing: briefMissing, briefContent });
+    if (s.briefLine && bKind !== 'complete' && bKind !== 'mainMode' && bKind !== 'modeUnknown') examples.push({ ...point, line: s.briefLine, kind: `brief:${bKind}`, missing: briefMissing, briefContent });
     if (s.reportLine && fKind !== 'unfinished') {
       const example = { ...point, line: s.reportLine, missing: f?.missing ?? [], proseMissing: f?.proseMissing };
       if (fKind !== 'complete' || f?.proseMissing?.length) examples.push({ ...example, kind: `report:${f?.unchecked ? 'fileReference' : fKind === 'complete' ? 'prose-incomplete' : fKind}` });

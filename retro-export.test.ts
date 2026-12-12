@@ -55,7 +55,7 @@ test('retro export leaves referenced reports unavailable but keeps final-answer 
   assert.doesNotMatch(JSON.stringify(d), /private\.md/);
 });
 
-test('main-mode briefs are counted apart from the worktree form, and unknown-mode records stay counted and flagged', async t => {
+test('main-mode briefs are counted apart from the worktree form, and unknown-mode briefs lacking headings are not counted as failures', async t => {
   const { write, exportJson } = fixture(t);
   write('solo/team.json', { id: 'solo', kind: 'main', preset: 'mix' });
   write('work/team.json', { id: 'work', kind: 'worktree', preset: 'mix' });
@@ -68,14 +68,18 @@ test('main-mode briefs are counted apart from the worktree form, and unknown-mod
   stat('solo', 'file', { chars: 30, missing: [], unchecked: 'file reference' }, { teamKind: 'main' });
   stat('work', 'worktree', short);
   stat('orphan', 'unknown', short);
+  // No mode and no team record: a lacking brief is not a worktree failure, a complete one is still a pass.
+  stat('orphan', 'unknown-partial', { chars: 30, missing: ['Limits'] });
+  stat('orphan', 'unknown-complete', { chars: 30, missing: [] });
   const d = await exportJson();
   assert.equal(d.checks.brief.mainMode, 2);
   assert.equal(d.checks.brief.fileReference, 1);
-  assert.equal(d.checks.brief.notStandard, 2);
-  assert.equal(d.checks.brief.modeUnknown, 1);
-  assert.equal(d.checks.brief.complete + d.checks.brief.partial, 0);
+  assert.equal(d.checks.brief.notStandard, 1);
+  assert.equal(d.checks.brief.modeUnknown, 2);
+  assert.equal(d.checks.brief.complete, 1);
+  assert.equal(d.checks.brief.partial, 0);
   assert.equal(d.checks.brief.missing.Limits, 0);
-  assert.equal(d.checks.brief.mainMode + d.checks.brief.notStandard + d.checks.brief.fileReference, 5);
+  assert.equal(d.checks.brief.mainMode + d.checks.brief.notStandard + d.checks.brief.fileReference + d.checks.brief.modeUnknown + d.checks.brief.complete, 7);
   const wire = JSON.parse(JSON.stringify(d));
   assert.deepEqual(validateRetroReport(JSON.stringify(wire), since, now), wire);
   // A report from a host that predates these counts has neither key; it still validates.

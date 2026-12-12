@@ -6,7 +6,7 @@ import { briefCheck, criteriaHeading, recordedBrief, reportCheck } from './brief
 import { directCount, directWork, leadCheckMayRunLong } from './lead-bash.ts';
 import { countTool, recordAccess, recordBrief, skillAccess, skillScriptAccess, toolAccess } from './run-record.ts';
 import { listedSkills } from './skill-list.ts';
-import { memberRunSignals, retroReport, roleSkills, statsReport } from './stats-report.ts';
+import { memberRunSignals, retroReport, roleSkills, statsReport, withModes } from './stats-report.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { readJson, type Participant, type Team } from './registry.ts';
 import { runPath, statsDir, trackRun, type RunStat } from './stats.ts';
@@ -341,26 +341,63 @@ test('Korean briefs and file-only references are measured separately without ope
   assert.doesNotMatch(retro, /not in the standard form/);
 });
 
-test('main-mode briefs are not judged against the worktree form, while worktree and mode-less records still are', () => {
-  const short = briefCheck('Fix the bug in parser.ts.');
-  const file = briefCheck('Read /never/exists/brief.md');
-  const main = recordedRun('main-1', 'task', { team: 'solo', teamKind: 'main', brief: short });
-  const worktree = recordedRun('task-2', 'task', { team: 'solo', teamKind: 'worktree', brief: short });
-  const old = recordedRun('task-3', 'task', { team: 'solo', brief: short });
-  const mainFile = recordedRun('main-4', 'task', { team: 'solo', teamKind: 'main', brief: file });
-  assert.equal(recordedBrief(main), undefined);
-  assert.equal(recordedBrief(worktree), short);
-  assert.equal(recordedBrief(old), short);
-  // The saved record keeps its measurement; only the aggregation skips it.
-  assert.equal(main.brief, short);
-  const onlyMain = statsReport([main, mainFile], 'task');
-  assert.doesNotMatch(onlyMain, /briefs in the standard form/);
-  assert.match(onlyMain, /briefs of main-mode runs, not checked against the standard form: 2/);
-  assert.doesNotMatch(retroReport('solo', [main, mainFile]), /brief not in the standard form|briefs were not in the standard form/);
-  const mixed = statsReport([main, worktree, old], 'task');
-  assert.match(mixed, /briefs in the standard form: 0\/2/);
-  assert.match(mixed, /main-mode runs, not checked against the standard form: 1/);
-  assert.match(retroReport('solo', [main, worktree, old]), /2 of 2 briefs were not in the standard form/);
+test('briefs are judged against the worktree form by mode: team records fill older records, and an unknown mode is not a failure', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-team-modes-'));
+  try {
+    const team = (id: string, kind?: 'main' | 'worktree', archived = false) => {
+      const folder = join(dir, ...archived ? ['archive'] : [], id);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'team.json'), JSON.stringify({ id, preset: 'mix', ...kind ? { kind } : {} }));
+    };
+    team('solo', 'main');
+    team('legacy-work'); // a team record from before the kind field is a worktree team
+    team('closed', 'main', true);
+    const short = briefCheck('Fix the bug in parser.ts.');
+    const full = briefCheck('## Goal\n## Background\n## Read first\n## Do\n## Do not\n## Done when\n## Limits\n## Report');
+    const file = briefCheck('Read /never/exists/brief.md');
+    const run = (key: string, extra: Partial<RunStat>) => recordedRun(key, 'task', extra);
+    const stored = run('stored', { team: 'solo', teamKind: 'main', brief: short });
+    // Written before teamKind was stored: the mode comes from the team record.
+    const oldMain = run('old-main', { team: 'solo', brief: short });
+    const oldArchived = run('old-archived', { team: 'closed', brief: short });
+    const oldWork = run('old-work', { team: 'legacy-work', brief: short });
+    const worktree = run('worktree', { team: 'legacy-work', teamKind: 'worktree', brief: short });
+    // No mode and no team record: neither a pass nor a failure unless the brief is complete or a file reference.
+    const unknownShort = run('unknown-short', { team: 'gone', brief: short });
+    const unknownFull = run('unknown-full', { team: 'gone', brief: full });
+    const unknownFile = run('unknown-file', { team: 'gone', brief: file });
+    assert.equal(recordedBrief(stored), undefined);
+    assert.equal(recordedBrief(worktree), short);
+    assert.equal(recordedBrief(oldMain), undefined, 'a record with no mode and a lacking brief is not judged');
+    assert.equal(recordedBrief(run('old-full', { brief: full })), full, 'a complete brief of unknown mode is still a pass');
+    assert.equal(stored.brief, short, 'the saved measurement is untouched');
+    const withModesOf = withModes([stored, oldMain, oldArchived, oldWork, unknownShort], dir);
+    assert.deepEqual(withModesOf.map(r => r.teamKind), ['main', 'main', 'main', 'worktree', undefined]);
+    assert.equal(oldMain.teamKind, undefined, 'the input record is not modified');
+
+    const only = (runs: RunStat[]) => statsReport(runs, 'task', dir);
+    const mainOnly = only([stored, oldMain, oldArchived]);
+    assert.doesNotMatch(mainOnly, /briefs in the standard form/);
+    assert.match(mainOnly, /briefs of main-mode runs, not checked against the standard form: 3/);
+    assert.doesNotMatch(retroReport('solo', [stored, oldMain], dir), /not in the standard form/);
+    assert.match(retroReport('solo', [stored, oldMain], dir), /2 briefs of main-mode runs were not checked/);
+
+    const mixed = only([stored, oldMain, oldWork, worktree, unknownShort, unknownFull, unknownFile]);
+    // Judged: two worktree failures, one complete unknown-mode brief; the file reference is reported separately.
+    assert.match(mixed, /briefs in the standard form: 1\/3/);
+    assert.match(mixed, /briefs unchecked \(file reference\): 1/);
+    assert.match(mixed, /main-mode runs, not checked against the standard form: 2/);
+    assert.match(mixed, /unknown mode that lack standard headings, not counted as failures.*: 1/);
+    assert.match(retroReport('legacy-work', [oldWork, worktree], dir), /2 of 2 briefs were not in the standard form/);
+
+    const unknownOnly = only([unknownShort]);
+    assert.doesNotMatch(unknownOnly, /briefs in the standard form/);
+    const draft = retroReport('gone', [unknownShort, unknownFull], dir);
+    assert.doesNotMatch(draft, /brief not in the standard form|briefs were not in the standard form/);
+    assert.match(draft, /1 briefs lacking standard headings come from runs of unknown mode/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a final answer pointing to a full report leaves its contents unchecked and preserves structured failures', () => {
