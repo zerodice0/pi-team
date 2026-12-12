@@ -930,7 +930,7 @@ test('lead and main prompts share one review-depth and rework rule that keeps in
   assert.match(criteriaGuide, /member_resume keeps the criteria its run had and cannot change them[^\n]+do not resume: start a new member_run with new `criteria`[^\n]+never an earlier one\'s\./);
   assert.match(reworkGuide, /Name this round's cause[^\n]+keep the shared criteria unless the user changed the request\.$/);
   // Rework follows P0 and P1 (unmet criteria included); P2 is optional and never hides a real defect.
-  assert.match(reworkGuide, /one rework round for all P0 and P1 findings together: bugs, regressions, security flaws and unmet criteria must be fixed\. P2 is optional: do not start a round for P2 alone[^\n]+never dismiss a real defect because of its label\. A new user request is not rework[^\n]+optional-improvement/);
+  assert.match(reworkGuide, /one rework round for all P0 and P1 findings together: bugs, regressions, security flaws and unmet criteria must be fixed\. P2 is optional: do not start a round for P2 alone[^\n]+never dismiss a real defect because of its label\. A request unrelated to the earlier work is not rework: give it new criteria\. A change or addition the user makes to the same task is rework with cause requirement-change \(delegate it with new criteria[^\n]+a P2 fix the user chooses to adopt is rework with cause optional-improvement\./);
   assert.doesNotMatch(reworkGuide, /Defect/);
   assert.match(roleBriefGuide, /^- Implement: [^\n]+evidence per done-when criterion, and checks not run with the reason\.$/m);
   assert.match(roleBriefGuide, /^- Review: [^\n]+P0 and P1 must be fixed \(unmet criteria included\), P2 is optional\.$/m);
