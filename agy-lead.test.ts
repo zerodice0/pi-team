@@ -138,13 +138,13 @@ test('Gemini presets change only the intended mix roles and keep their inherited
   assert.equal(task.max, 3);
   assert.deepEqual(presets['mix-gemini'], {
     ...mix,
-    orchestrator: { ...mix.orchestrator, models: [`${models.opus}:high`, `${models.sol}:xhigh`] },
+    orchestrator: { ...mix.orchestrator, models: [`${models.opus}:high`, `${models.astra}:xhigh`] },
     task,
     agy: presets['mix-gemini'].agy,
   });
   assert.deepEqual(presets.gemini, {
     ...mix,
-    orchestrator: { ...mix.orchestrator, models: [`${models.sol}:xhigh`, `${models.opus}:high`] },
+    orchestrator: { ...mix.orchestrator, models: [`${models.astra}:xhigh`, `${models.opus}:high`] },
     task,
     'frontend-dev': { ...mix['frontend-dev'], ...carbon },
     'mobile-dev': { ...mix['mobile-dev'], ...carbon },

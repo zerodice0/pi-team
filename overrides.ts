@@ -20,7 +20,7 @@ export function teamRoutes(team: Team): TeamRoutes {
   return { overrides, roles };
 }
 export const isLevel = (s: string): s is ThinkingLevel => (levels as readonly string[]).includes(s);
-// Accept provider/id[:level] or a model alias from the presets (opus, sol, ...), with an optional level.
+// Accept provider/id[:level] or a model alias from the presets (opus, astra, ...), with an optional level.
 export function parseModel(input: string, cwd: string, fallbackLevel: ThinkingLevel) {
   const m = /^([^:]+)(?::([a-z]+))?$/.exec(input.trim());
   if (!m || (m[2] && !isLevel(m[2]))) throw new Error(`Invalid model ${input}: use provider/model[:level] or an alias such as opus:high.`);

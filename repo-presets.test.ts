@@ -53,15 +53,29 @@ test('Luna scouts use max without changing the Codex build fallback', () => {
   assert.equal(baseline.codex['frontend-dev'].models[1], `${luna}:high`);
 });
 
-test('mix-astra prefers Sonnet for task and Sol for implementation and QA', () => {
-  const roles = baseline['mix-astra'];
-  const sol = 'openai-codex/gpt-6.2-sol:high';
-  const sonnet = 'anthropic/claude-sonnet-5-5:high';
-  assert.deepEqual(roles.task.models, [sonnet, sol]);
-  for (const role of ['frontend-dev', 'mobile-dev', 'game-dev', 'cloud-dev', 'qa-tester']) {
-    assert.deepEqual(roles[role].models, [sol, sonnet], role);
+test('Astra replaces Sol in built-in presets without collapsing distinct effort levels', () => {
+  const astra = 'openai-codex/gpt-6.3-astra';
+  for (const [name, roles] of Object.entries(baseline)) {
+    for (const [role, { models }] of Object.entries(roles)) {
+      assert.ok(!models.some(model => model.includes('gpt-6.2-sol')), `${name}.${role}`);
+      assert.deepEqual(models, [...new Set(models)], `${name}.${role}`);
+    }
   }
-  assert.deepEqual(roles.orchestrator.models, ['openai-codex/gpt-6.3-astra:high', 'anthropic/claude-opus-5-5:high']);
+  assert.deepEqual(baseline.codex.orchestrator.models, [`${astra}:xhigh`, `${astra}:high`]);
+  assert.deepEqual(baseline['codex-advanced'].orchestrator.models, [`${astra}:high`, `${astra}:xhigh`]);
+  assert.deepEqual(baseline['codex-advanced'].task.models, [`${astra}:high`, `${astra}:medium`]);
+  assert.deepEqual(baseline.mix.image.models, [`${astra}:medium`]);
+});
+
+test('mix-astra prefers Sonnet for task and Astra for implementation and QA', () => {
+  const roles = baseline['mix-astra'];
+  const astra = 'openai-codex/gpt-6.3-astra:high';
+  const sonnet = 'anthropic/claude-sonnet-5-5:high';
+  assert.deepEqual(roles.task.models, [sonnet, astra]);
+  for (const role of ['frontend-dev', 'mobile-dev', 'game-dev', 'cloud-dev', 'qa-tester']) {
+    assert.deepEqual(roles[role].models, [astra, sonnet], role);
+  }
+  assert.deepEqual(roles.orchestrator.models, [astra, 'anthropic/claude-opus-5-5:high']);
   for (const role of ['planner', 'reviewer']) assert.deepEqual(roles[role].models, baseline.mix[role].models);
 });
 

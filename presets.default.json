@@ -6,7 +6,6 @@
     "sonnet": "anthropic/claude-sonnet-5-5",
     "haiku": "anthropic/claude-haiku-5-5",
     "astra": "openai-codex/gpt-6.3-astra",
-    "sol": "openai-codex/gpt-6.2-sol",
     "luna": "openai-codex/gpt-6-luna"
   },
   "presets": {
@@ -379,34 +378,34 @@
       "slots": {
         "lead": [
           "opus:high",
-          "sol:xhigh"
+          "astra:xhigh"
         ],
         "task": [
-          "sol:high",
+          "astra:high",
           "sonnet:high"
         ],
         "build": [
-          "sol:high",
+          "astra:high",
           "sonnet:high"
         ],
         "deep": [
           "opus:high",
-          "sol:high"
+          "astra:high"
         ],
         "scout": [
           "luna:max",
           "haiku:medium"
         ],
         "vision": [
-          "sol:high",
+          "astra:high",
           "opus:high"
         ],
         "write": [
           "opus:high",
-          "sol:high"
+          "astra:high"
         ],
         "image": [
-          "sol:medium"
+          "astra:medium"
         ]
       },
       "roles": {
@@ -417,7 +416,7 @@
     },
     "mix-astra": {
       "extends": "mix",
-      "description": "GPT-6.3 Astra lead, Sonnet for task, Sol for implementation and QA, Opus reviewers.",
+      "description": "GPT-6.3 Astra lead, implementation and QA, Sonnet for task, Opus reviewers.",
       "slots": {
         "lead": [
           "astra:high",
@@ -425,10 +424,10 @@
         ],
         "task": [
           "sonnet:high",
-          "sol:high"
+          "astra:high"
         ],
         "build": [
-          "sol:high",
+          "astra:high",
           "sonnet:high"
         ]
       }
@@ -462,10 +461,10 @@
     },
     "gemini": {
       "extends": "mix",
-      "description": "mix with a Sol lead, Gemini 4 Neon task members, and Gemini 4 Carbon specialist developers through Antigravity CLI.",
+      "description": "mix with a GPT-6.3 Astra lead, Gemini 4 Neon task members, and Gemini 4 Carbon specialist developers through Antigravity CLI.",
       "slots": {
         "lead": [
-          "sol:xhigh",
+          "astra:xhigh",
           "opus:high"
         ]
       },
@@ -554,34 +553,31 @@
     },
     "codex": {
       "extends": "base",
-      "description": "Codex only around GPT-6.2 Sol.",
+      "description": "Codex only with a GPT-6.3 Astra xhigh lead and Luna build fallback.",
       "slots": {
         "lead": [
-          "sol:xhigh",
+          "astra:xhigh",
           "astra:high"
         ],
         "build": [
-          "sol:high",
+          "astra:high",
           "luna:high"
         ],
         "deep": [
-          "sol:high",
           "astra:high"
         ],
         "scout": [
           "luna:max",
-          "sol:medium"
+          "astra:medium"
         ],
         "vision": [
-          "sol:high",
           "astra:high"
         ],
         "write": [
-          "sol:high",
           "astra:high"
         ],
         "image": [
-          "sol:medium"
+          "astra:medium"
         ]
       },
       "roles": {
@@ -598,23 +594,20 @@
       "slots": {
         "lead": [
           "astra:high",
-          "sol:xhigh"
+          "astra:xhigh"
         ],
         "build": [
-          "sol:high",
+          "astra:high",
           "astra:medium"
         ],
         "deep": [
-          "astra:high",
-          "sol:high"
+          "astra:high"
         ],
         "vision": [
-          "astra:high",
-          "sol:high"
+          "astra:high"
         ],
         "write": [
-          "astra:high",
-          "sol:high"
+          "astra:high"
         ]
       }
     }

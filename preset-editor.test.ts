@@ -92,7 +92,7 @@ test('saving validates before writing, keeps the repository layer and running te
   const capturedPath = join(teamDir('captured'), 'preset.json');
   const original = presetCatalog(cwd).presets.mix;
   writeJson(capturedPath, { mix: original });
-  writeJson(repoPath, { version: 2, presets: { mix: { slots: { lead: ['sol:high'] } } } });
+  writeJson(repoPath, { version: 2, presets: { mix: { slots: { lead: ['astra:high'] } } } });
   const repoContents = readFileSync(repoPath, 'utf8');
   const draft = editHostPresets({}, slot(['opus:low']));
   assert.throws(() => saveHostPresetFile({}, editHostPresets({}, slot([])), cwd), /uses slot @lead/);
@@ -104,7 +104,7 @@ test('saving validates before writing, keeps the repository layer and running te
   assert.match(readPresets(cwd).mix.orchestrator.models[0], /:high$/);
   assert.match(presetCatalog().presets.mix.orchestrator.models[0], /:low$/);
   assert.equal(readFileSync(repoPath, 'utf8'), repoContents);
-  assert.throws(() => saveHostPresetFile({}, editHostPresets({}, slot(['sol:medium'])), cwd), /changed on disk/);
+  assert.throws(() => saveHostPresetFile({}, editHostPresets({}, slot(['astra:medium'])), cwd), /changed on disk/);
   assert.deepEqual(readHostPresetFile(), draft);
 });
 
