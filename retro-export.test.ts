@@ -111,6 +111,7 @@ test('retro joins saved drafts, current measurements, run snapshots and local se
   assert.ok(old);
   const withoutNew = structuredClone(wire);
   delete withoutNew.reviews;
+  delete withoutNew.requests;
   for (const field of ['sessionsResolvedViaArchive', 'sessionsNotFound', 'sessionReadErrors', 'sessionsWithoutReference']) delete withoutNew.coverage[field];
   for (const row of withoutNew.coverage.missingSessions.items) delete row.reason;
   for (const row of withoutNew.worktreeDrafts.items) { delete row.current.leadWork; delete row.current.signals.basis; }

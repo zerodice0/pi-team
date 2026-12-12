@@ -115,7 +115,7 @@ export PI_CACHE_RETENTION=long
 | preset | 팀장(orchestrator) | 구성원 | 용도 |
 |---|---|---|---|
 | `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna → haiku), 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
-| `mix-astra` | astra:high → opus:high | `task`와 구현 역할은 sonnet:high → sol:high, 나머지는 `mix`와 같음 | GPT-6.3 Astra를 팀장으로, Sonnet을 구현 모델의 첫 후보로 쓸 때 |
+| `mix-astra` | astra:high → opus:high | `task`는 sonnet:high → sol:high, 구현과 QA는 sol:high → sonnet:high, 나머지는 `mix`와 같음 | GPT-6.3 Astra가 조율하고 일반 작업은 Sonnet, 구현과 QA는 Sol에 맡길 때 |
 | `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
 | `mix-gemini` | opus:high → sol:xhigh | `task`는 Gemini 4 Neon `high`(agy), 이미지 생성·편집을 맡는 선택 역할 `agy` 추가, 나머지는 `mix`와 같음 | 범용 구현과 이미지 생성·편집에 Antigravity CLI를 쓸 때 |
 | `gemini` | sol:xhigh → opus:high | `task`는 Gemini 4 Neon `high`(agy), `frontend-dev`·`mobile-dev`·`game-dev`·`cloud-dev`는 Gemini 4 Carbon `high`(agy), 나머지는 `mix`와 같음 | 범용 구현과 전문 개발에 Google AI Pro를 쓸 때 |

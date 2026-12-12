@@ -86,6 +86,42 @@ test('Korean reviewer summaries and unresolved labels never fabricate findings o
     { p0: 0, p1: 1, labels: ['P1: 검증이 누락됐습니다.'], source: 'final text' });
 });
 
+test('reviewer count lines, numbered labels and spoken absences are counted; contradictions stay unknown', () => {
+  const numbered = '**Result:** needs changes\nFindings: P0 0, P1 2\n\n**P1-1. Timeout is swallowed**\n`a.ts:1` hides the error.\n\n**P1-2: Retry loops forever**\n**P2-1. Typo**';
+  assert.deepEqual(reviewerFindings('reviewer', numbered), { p0: 0, p1: 2, source: 'final text',
+    labels: ['P1-1. Timeout is swallowed', 'P1-2: Retry loops forever', 'P2-1. Typo'] });
+  // The numbered labels alone, with no count line, are enough.
+  assert.equal(reviewerFindings('reviewer', numbered.replace('Findings: P0 0, P1 2\n', ''))?.p1, 2);
+  assert.equal(reviewerFindings('reviewer', `${numbered}\n## Open issues\n- P1-2의 해결 여부는 재검토합니다.`)?.p1, 2);
+  assert.equal(reviewerFindings('reviewer', `${numbered}\n- P1-20의 원인은 미확인입니다.`), undefined);
+  assert.equal(reviewerFindings('reviewer', `${numbered}\nFindings: P0 1, P1 ?`), undefined);
+  assert.deepEqual(reviewerFindings('reviewer', 'Verdict: pass\nFindings: P0 0, P1 0\nFull report: /tmp/r.md'),
+    { p0: 0, p1: 0, labels: ['Findings: P0 0, P1 0'], source: 'count line' });
+  assert.deepEqual(reviewerFindings('reviewer', '- **Findings: P0 1, P1 3**\nFull report: /tmp/r.md'),
+    { p0: 1, p1: 3, labels: ['Findings: P0 1, P1 3'], source: 'count line' });
+  assert.equal(reviewerFindings('reviewer', '`Findings: P0 0, P1 1, P2 2`')?.p1, 1);
+  assert.equal(reviewerFindings('reviewer', 'Findings: P0 0, P1 0\nFindings: P0 0, P1 0')?.p1, 0);
+  assert.deepEqual(reviewerFindings('reviewer', 'Findings: P0 0, P1 0\n## Findings\n- P2: copy typo')?.p1, 0);
+  for (const absence of ['P0·P1 결함은 없습니다.', 'P0/P1 지적 없음.', 'No P0 or P1 issues.'])
+    assert.deepEqual(reviewerFindings('reviewer', `판정: 통과\n${absence}`), { p0: 0, p1: 0, labels: [absence], source: 'final text' }, absence);
+  for (const unknown of [
+    'Findings: P0 0, P1 1\nFindings: P0 0, P1 2', // Count lines disagree.
+    'Findings: P0 0, P1 0\n**P1-1. Real problem**', // Count line against labels.
+    'Findings: P0 0, P1 2\n**P1-1. Only one label**',
+    'Findings: P0 0, P1 0\n```acceptance-report\n{"reviewFindings": ["[P1] problem"]}\n```',
+    'Findings: P0 0, P1 0\n- High: unlabeled severity', // Ambiguity stays unknown.
+    'Findings: P0 0, P1 many', 'Findings: P0 0', 'Findings: about P0 0, P1 0',
+    '## Examples\nFindings: P0 1, P1 0', // Examples are ignored.
+    'P0·P1 결함은 없습니다. 다만 P1 1건이 남아 있습니다.', 'P0·P1 결함은 없습니다 … P2 1건',
+    'No P0 or P1 issues were checked.', 'No P0 or P1 issues remain, but tests were not run.',
+    'Findings: P01, P12', 'Findings: P0 0 P1 1x', 'Findings: P00, P10',
+    'P0·P1 결함은 없습니다.\n**P1-1. Late finding**',
+    '**P1-1 Missing punctuation**', 'Full report: /tmp/reviewer.md',
+    `Findings: P0 0, P1 0\n${'x'.repeat(16_384)}`, // Possibly clipped.
+  ]) assert.equal(reviewerFindings('reviewer', unknown), undefined, unknown.slice(0, 80));
+  assert.equal(reviewerFindings('task', 'Findings: P0 0, P1 0'), undefined);
+});
+
 test('reviewer acceptance-report findings are explicit, not counted again from the surrounding text', () => {
   const block = (findings: string[]) => `\`\`\`acceptance-report\n${JSON.stringify({ reviewFindings: findings })}\n\`\`\``;
   const findings = block(['[P1] fix the timeout']);

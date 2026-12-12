@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { maskSecrets } from './step.ts';
 import { reportFilesRequired, type Presets } from './presets.ts';
 import { namePattern, root, type Team } from './registry.ts';
@@ -11,10 +11,11 @@ import { addTiming, finished, identity, participantSessions, reviewRole, summari
 import { retroInventory } from './weekly-retro.ts';
 import { skillName } from './skill-list.ts';
 import { skillHitSummary } from './skill-hits.ts';
+import { delegatedRequests, type RequestSource } from './retro-requests.ts';
 
 export const retroSchemaVersion = 1;
-export const retroLimits = { default: 10, all: 100, signals: 20, evidence: 5 };
-const { default: defaultLimit, all: allLimit, signals: signalsLimit, evidence: evidenceLimit } = retroLimits;
+export const retroLimits = { default: 10, all: 100, signals: 20, evidence: 5, rounds: 20 };
+const { default: defaultLimit, all: allLimit, signals: signalsLimit, evidence: evidenceLimit, rounds: roundsLimit } = retroLimits;
 const capped = <T>(items: T[], limit: number) => ({ total: items.length, omitted: Math.max(0, items.length - limit), items: items.slice(0, limit) });
 const shortSignal = (s: string) => {
   const clean = maskSecrets(s).trim();
@@ -281,7 +282,7 @@ export async function retroExport(since: Date, all: boolean, dir = root, now = n
       item.count++; item.bySide[side]++; toolErrorCount++; toolErrorsBySide[side]++;
       if (item.bySide[side] <= evidenceLimit) item.examples.push(ev);
       errors.set(kind, item);
-    }, measure, folder?.archived ? { root: dir, team: ref.team } : undefined);
+    }, measure, folder?.archived ? { root: dir, team: ref.team } : undefined, { teamGoalFirst: kinds.get(ref.team) === 'worktree' });
     if (typeof summary === 'string') {
       sessionsUnreadable++;
       missingCounts[summary]++;
@@ -320,6 +321,18 @@ export async function retroExport(since: Date, all: boolean, dir = root, now = n
       observedDraftRuns.set(ref.team, items);
     }
   }
+
+  // Run folders of an archive reached through a link are not followed, as for lost sessions.
+  const archiveRoot = join(dir, 'archive') + sep;
+  const requestSources: RequestSource[] = [...sessions].flatMap(([key, summary]) => {
+    const ref = refs.get(key);
+    if (!summary.requests || !ref) return [];
+    const folder = folders.get(ref.team);
+    const linkedArchive = !!folder && folder.path.startsWith(archiveRoot) && !folder.archived;
+    return [{ team: ref.team, member: ref.member.key, role: ref.member.role, path: summary.path, scan: summary.requests, session: ref.member.sessionId,
+      ...(folder && !linkedArchive ? { teamPath: folder.path } : {}) }];
+  });
+  const requests = delegatedRequests(requestSources, runRecords, identity, limit, roundsLimit, until);
 
   const draftDetails = selected.map(draft => {
     const measured = observedDraftRuns.get(draft.team) ?? [];
@@ -399,6 +412,7 @@ export async function retroExport(since: Date, all: boolean, dir = root, now = n
     // Calls and member starts inside the window; the earlier call that decides a rank may be older.
     skillSearch: skillHitSummary([...runRecords.values()].filter(r => kindOf(r, kinds) !== 'main'), { since: start, until }),
     reviews: reviewStatesFor(teamIds, kinds, refs, sessions, inWindow, start, until, limit),
+    requests,
     sequentialReadOverlap: { total: overlaps, omitted: overlaps - overlap.length, items: overlap } };
 }
 export type RetroExport = Awaited<ReturnType<typeof retroExport>>;

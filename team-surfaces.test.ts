@@ -36,7 +36,7 @@ const { default: piTeam, registerTeamReport, startNotes } = await import('./inde
 const { mainCloseTool } = await import('./close-actions.ts');
 // Members start as a stand-in for pi that reports to its run folder and exits.
 process.env.PI_TEAM_PI_COMMAND = JSON.stringify([process.execPath, join(dirname(new URL(import.meta.url).pathname), 'runtime/native/fixtures/fake-pi.mjs')]);
-const { closeGuide, closeTeam, leadPrompt, start } = await import('./lifecycle.ts');
+const { closeGuide, closeTeam, leadPrompt, reviewDepthGuide, reworkGuide, start } = await import('./lifecycle.ts');
 const { loadStats, statsDir, trackRun } = await import('./stats.ts');
 const { retroAsk, retroDraft, retroReport } = await import('./stats-report.ts');
 const { board, status, widget } = await import('./board.ts');
@@ -905,6 +905,25 @@ test('lead and main prompts list planner and route features through plan review 
   assert.doesNotMatch(mainBefore, /^- planner\b/m);
   assert.equal(lead.replace(/^- planner\b.*\n/gm, ''), leadBefore);
   assert.equal(main.replace(`- planner: ${description}\n\n`, '').replace(/^- planner\b.*\n/gm, ''), mainBefore);
+});
+
+test('lead and main prompts share one review-depth and rework rule that keeps independent review for high risk', async t => {
+  const cwd = checkout('review-depth');
+  const catalog = presetCatalog(cwd);
+  const s = session(cwd, 'review-depth-owner', true, () => catalog, 'mix');
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start', { reason: 'startup' });
+  const lead = leadPrompt({ ...fixture('review-depth-lead', cwd), preset: 'mix' }, catalog.presets);
+  const main = await mainPrompt(s.emit);
+  for (const prompt of [lead, main]) {
+    assert.ok(prompt.includes(reviewDepthGuide) && prompt.includes(reworkGuide));
+    assert.match(prompt, /Keep independent review of code a member changed[^\n]+For low risk, the reviewer checks the changed parts and the verification evidence the implementer reported\. For high risk, it reviews independently and runs the verification itself\./);
+    assert.match(prompt, /re-review only the fixes, passing the earlier findings and the changed files/);
+    assert.match(prompt, /files and evidence checked \(paths\), checks run and their results, earlier findings, and what changed since[^\n]+keeps failing, recheck the brief and the approach/);
+    assert.match(prompt, /^- reviewer: after a member changes code and before you report it to the user as done\./m);
+    assert.doesNotMatch(prompt, /no separate reviewer|high-risk change/);
+  }
+  assert.match(lead, /Review and verification go to reviewer, qa-tester or vision\./);
 });
 
 test('game roles run without experience-engine and only ux-reviewer lists it when model-invocable', async t => {

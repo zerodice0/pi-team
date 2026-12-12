@@ -45,6 +45,42 @@ test('built-in presets reserve experience-engine for ux-reviewer and omit the re
   }
 });
 
+test('mix-astra prefers Sonnet for task and Sol for implementation and QA', () => {
+  const roles = baseline['mix-astra'];
+  const sol = 'openai-codex/gpt-6.2-sol:high';
+  const sonnet = 'anthropic/claude-sonnet-5-5:high';
+  assert.deepEqual(roles.task.models, [sonnet, sol]);
+  for (const role of ['frontend-dev', 'mobile-dev', 'game-dev', 'cloud-dev', 'qa-tester']) {
+    assert.deepEqual(roles[role].models, [sol, sonnet], role);
+  }
+  assert.deepEqual(roles.orchestrator.models, ['openai-codex/gpt-6.3-astra:high', 'anthropic/claude-opus-5-5:high']);
+  for (const role of ['planner', 'reviewer']) assert.deepEqual(roles[role].models, baseline.mix[role].models);
+});
+
+test('only UX reviewers can opt into unslop-anything and remain read-only with it installed', t => {
+  const name = 'unslop-anything';
+  const dir = join(agentDir, 'skills', name);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [preset, roles] of Object.entries(baseline)) {
+    for (const [role, item] of Object.entries(roles)) {
+      assert.equal(item.optionalSkills?.includes(name) ?? false, role === 'ux-reviewer', `${preset}.${role}`);
+      assert.ok(!item.core?.includes(name) && !item.skills?.includes(name));
+    }
+  }
+  const ux = baseline['mix-astra']['ux-reviewer'];
+  assert.equal(ux.readOnly, true);
+  mkdirSync(dir, { recursive: true });
+  for (const state of ['missing', 'hidden', 'visible']) {
+    if (state !== 'missing') writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Review a screen.\ndisable-model-invocation: ${state === 'hidden'}\n---\nFixture body.\n`);
+    for (const mode of ['main', 'team'] as const) {
+      const agent = roleAgent('mix-astra', 'ux-reviewer', ux, mode);
+      assert.equal(agent.skills.includes(name), state === 'visible', `${mode}.${state}`);
+      assert.ok(!agent.tools.includes('bash') && !agent.tools.includes('edit'));
+      assert.match(agent.systemPrompt, /Never save visits or charts/);
+    }
+  }
+});
+
 test('a repository layer cannot add extensions, MCP servers, bash, write or edit, or lift readOnly', t => {
   t.after(() => rmSync(repoFile, { force: true }));
   writeFileSync(repoFile, v2({ mix: { roles: {

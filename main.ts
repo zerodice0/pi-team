@@ -15,7 +15,7 @@ import { herdrEnvironment } from './herdr-focus.ts';
 import { participant } from './participant.ts';
 import { readOverrides, routeTable, scopePath } from './overrides.ts';
 import type { RouteTarget } from './routing.ts';
-import { addedConditions, delegateCommandsGuide, delegatedReportGuide, routingGuide, scoutGuide } from './lifecycle.ts';
+import { addedConditions, delegateCommandsGuide, delegatedReportGuide, reviewDepthGuide, reworkGuide, routingGuide, scoutGuide } from './lifecycle.ts';
 import type { MainSide } from './native-lead.ts';
 import { isRepoSkill, leadSkills, repoSkills, repoSkillsForRole, roleSkillCatalog, type SkillAssignments } from './skills.ts';
 import { registerRoleSkills, roleSkillsTool, writeLoadedRoleSkills } from './role-skill-tool.ts';
@@ -561,6 +561,8 @@ export function mainMode(pi: ExtensionAPI, load: () => MainCatalog, cwd: string,
         '- To split one goal into parallel branches, give each member_run its own worktree. Do not open a separate session or team per branch unless the user asks for one or the pieces are unrelated.',
         delegateCommandsGuide,
         delegatedReportGuide,
+        reviewDepthGuide,
+        reworkGuide,
         qualityGuide(mainQualityTool),
         scoutGuide,
         '- When the goal is unclear, ask the user before delegating.',

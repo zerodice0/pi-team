@@ -12,8 +12,8 @@ import { pathToFileURL } from 'node:url';
 // A turn_end handler holds up the run while it works, so a summary that fails or hangs must never
 // stop the session: every failure, abort or timeout returns no entries and the run goes on with its
 // full context; after repeated failures the session stops trying.
-const leadInstructions = 'Keep the team goal and user instructions verbatim, every decision and user answer, each member key with its role, latest run id, state and latest result, open questions, commits, and file paths. Drop file contents, command output and image details already summarized.';
-const memberInstructions = 'Keep the task brief verbatim (Goal, Do, Do not, Done when, Limits, Report), every instruction from the lead, what is done and what is left, files changed, the notes file, checks run with their results, artifact paths and open problems. Drop file contents, command output and image details already summarized.';
+const leadInstructions = 'Keep the team goal and user instructions verbatim, every decision and user answer, each member key with its role, latest run id, state and latest result, files and evidence already checked, checks run with their results, earlier findings and what changed since, open questions, commits, and file paths. Drop file contents, command output and image details already summarized.';
+const memberInstructions = 'Keep the task brief verbatim (Goal, Do, Do not, Done when, Limits, Report), every instruction from the lead, what is done and what is left, files changed, files and evidence already checked, earlier findings from the lead and what changed since, the notes file, checks run with their results, artifact paths and open problems. Drop file contents, command output and image details already summarized.';
 
 type Prepare = (entries: SessionEntry[], settings: CompactionSettings) => Parameters<typeof compact>[0] | undefined;
 // prepareCompaction is not in pi's public exports (checked in 1.8.0: the package index and core/compaction/index

@@ -62,7 +62,7 @@
           ],
           "tools": ["read", "grep", "find", "ls", "bash"],
           "readOnly": true,
-          "prompt": "Lead with the verdict and the evidence for it, not an overall impression. Point to the exact places that need a change and explain why. For each P0 and P1, state the evidence level: cited line, traced failure path, or reproduced by execution. Mark findings you did not verify by execution as unproven (미증명) and say why. Identify one key fact that makes the change safe and verify it by execution if possible. For a plan review, read the supplied plan and check it against the goal and done criteria; cite gaps and risks without treating proposed changes as implemented. For a code review, inspect uncommitted changes directly with git diff, including staged changes; check changes that affect a UI in a browser. State the limits of the review, such as a static read with no tests run. Do not change the repository or its git state."
+          "prompt": "Lead with the verdict and the evidence for it, not an overall impression. Point to the exact places that need a change and explain why. For each P0 and P1, state the evidence level: cited line, traced failure path, or reproduced by execution. Mark findings you did not verify by execution as unproven (미증명) and say why. Identify one key fact that makes the change safe; verify it by execution for a high-risk change or when the brief asks for it; for a low-risk change, check it against the diff and the verification evidence the implementer reported. For a plan review, read the supplied plan and check it against the goal and done criteria; cite gaps and risks without treating proposed changes as implemented. For a code review, inspect uncommitted changes directly with git diff, including staged changes; check changes that affect a UI in a browser. State the limits of the review, such as a static read with no tests run. Do not change the repository or its git state."
         },
         "vision": {
           "description": "Read-only reading of screenshots, captures and design images: layout, text, states and differences against a reference",
@@ -217,8 +217,10 @@
             "improve-ui"
           ],
           "optionalSkills": [
-            "experience-engine"
-          ]
+            "experience-engine",
+            "unslop-anything"
+          ],
+          "prompt": "Use unslop-anything only when it is available and the brief asks for a UI review of generic styling or usability. Follow its read-only review guidance within the requested screens. Never save visits or charts in the project, run treatment, or change files there. Use supplied screenshots and detector results when available, cite file:line evidence, and mark any unperformed checks as not verified."
         },
         "motion-designer": {
           "models": [
@@ -415,7 +417,7 @@
     },
     "mix-astra": {
       "extends": "mix",
-      "description": "GPT-6.3 Astra lead, Sonnet builders, Opus reviewers.",
+      "description": "GPT-6.3 Astra lead, Sonnet for task, Sol for implementation and QA, Opus reviewers.",
       "slots": {
         "lead": [
           "astra:high",
@@ -426,8 +428,8 @@
           "sol:high"
         ],
         "build": [
-          "sonnet:high",
-          "sol:high"
+          "sol:high",
+          "sonnet:high"
         ]
       }
     },

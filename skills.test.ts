@@ -210,6 +210,10 @@ test('default writing and review prompts limit prose changes to their role', () 
     assert.match(prompt('tech-writer'), /mark the passages that need work and note why\. Revise only those passages; if none need work, leave the text alone\./);
     assert.match(prompt('reviewer'), /Lead with the verdict and the evidence for it[^\n]+static read with no tests run\./);
     assert.match(prompt('reviewer'), /For a plan review, read the supplied plan and check it against the goal and done criteria;/);
+    assert.match(prompt('reviewer'), /write exactly `Findings: P0 <n>, P1 <n>`[^\n]+in English[^\n]+`\*\*P1-1\. Title\*\*`[^\n]+For a low-risk change, focus on the changed parts[^\n]+high-risk change, review independently and run the verification yourself[^\n]+re-review, start from the earlier findings/);
+    assert.doesNotMatch(prompt('tech-writer'), /Findings: P0/);
+    assert.doesNotMatch(roleAgent('mix', 'art-reviewer', { ...base['art-reviewer'], models: [] }, mode).systemPrompt, /Findings: P0 <n>/);
+    assert.match(prompt('reviewer'), /build on them: start from what changed\. Reuse still-valid evidence, rerun affected or required checks/);
     for (const role of ['ui-designer', 'flutter-designer'] as const) {
       assert.match(prompt(role), /review only the strings you add or change\. Then check that they still describe the screen's actual state, available actions, and conditions\. Do not change approved copy, accessible names, or string keys\./);
     }

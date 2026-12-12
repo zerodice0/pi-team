@@ -36,7 +36,7 @@ export interface RunQuality {
     taskId?: string;
     firstResultAt?: number;
     candidateReworkCount?: 0 | 1;
-    reviewerFindings?: { p0: number; p1: number; labels: string[]; source: 'final text' | 'acceptance-report' };
+    reviewerFindings?: { p0: number; p1: number; labels: string[]; source: 'final text' | 'acceptance-report' | 'count line' };
   };
 }
 
@@ -75,14 +75,19 @@ export function candidateRework(run: CandidateRun, earlier: CandidateRun[]): 0 |
 
 const emptyFinding = /^(?:none|no (?:findings|issues)(?: found)?|(?:(?:해당|지적(?: 사항)?|특이 사항)\s*)?(?:없음|없습니다|없었습니다))[.!]?$/i;
 const explicitP0P1Empty = /^(?:no P0\s*[/·-]\s*P1 findings(?: found)?|P0\s*[/·-]\s*P1\s*:?\s*(?:none|(?:지적(?: 사항)?\s*)?(?:없음|없습니다)))[.!]?$/i;
+// A whole-line absence sentence such as "P0·P1 결함은 없습니다"; any extra clause after it makes the line unknown.
+const spokenP0P1Empty = /^(?:no P0(?:\s*[/·,]\s*|\s+(?:and|or)\s+)P1 (?:findings|issues|defects)(?: found)?|P0\s*[/·,]\s*P1\s*(?:결함|지적(?: 사항)?|문제)?\s*(?:은|는|이|가)?\s*(?:없음|없습니다|없었습니다))[.!]?$/i;
+// The reviewer's one-line count, for example "Findings: P0 0, P1 2".
+const countLine = /^findings\s*:\s*P0(?:\s*[:=]\s*|\s+)(\d{1,4})\s*[,;/]\s*P1(?:\s*[:=]\s*|\s+)(\d{1,4})(?:\s*[,;/]\s*P2(?:\s*[:=]\s*|\s+)\d{1,4})?\s*\.?$/i;
 const ambiguousLabel = /^\[?(?:P[01]\b|P\d+\s*(?:[\]:/–—-]|$)|P\?|(?:critical|blocker|high|medium|low)\s*(?:[\]:/–—-]|$))/i;
 const findingSection = /^(?:(?:review\s+)?findings(?: by severity)?|(?:새 |현재 )?지적(?: 사항)?)\s*:?$/i;
 const ignoredSection = /^(?:(?:examples?|recommendations?|hypotheticals?|previous|resolved|fixed)\b|(?:이전|해결된|수정된|해결한)\s+지적|예시)/i;
 const otherSection = /^(?:result|checks|open issues|changed files|artifacts|결과|판정|검증|남은 문제|변경 파일|산출물)\s*:?$/i;
 function findingLabel(text: string, inFindings = false) {
   const line = text.replace(/\*\*|__/g, '').trim();
-  if (explicitP0P1Empty.test(line) || (inFindings && emptyFinding.test(line))) return { line, level: 'none' } as const;
-  const match = /^(?:\[(P[012])\]\s+|(P[012])\s*(?::|[–—]|-(?=\s))\s*)(\S.*)$/i.exec(line);
+  if (explicitP0P1Empty.test(line) || spokenP0P1Empty.test(line) || (inFindings && emptyFinding.test(line))) return { line, level: 'none' } as const;
+  // A numbered label such as "P1-2. Title" counts as one finding of that level.
+  const match = /^(?:\[(P[012])\]\s+|(P[012])(?:-\d+\s*(?:[.:)]|[–—]|-(?=\s))|\s*(?::|[–—]|-(?=\s)))\s*)(\S.*)$/i.exec(line);
   if (!match) return;
   const level = (match[1] ?? match[2]).toLowerCase();
   const detail = match[3].replace(/^:\s*/, '');
@@ -110,6 +115,7 @@ export function reviewerFindings(role: string, result: string | undefined) {
   const labels: NonNullable<ReturnType<typeof findingLabel>>[] = [];
   let structured: ReviewerFindings | null | undefined;
   let ambiguous = false;
+  const counts: { p0: number; p1: number; line: string }[] = [];
   let section = '';
   let ignoredDepth: number | undefined;
   let parsedFindingSection = false;
@@ -146,22 +152,34 @@ export function reviewerFindings(role: string, result: string | undefined) {
     const depth = heading?.[1].length;
     if (ignoredDepth !== undefined && (depth === undefined || depth > ignoredDepth)) continue;
     if (depth !== undefined) ignoredDepth = undefined;
-    const label = findingLabel(text, findingSection.test(section));
+    const countText = text.replace(/^`([^`]+)`$/, '$1');
+    const counted = countLine.exec(countText);
+    const label = counted ? undefined : findingLabel(text, findingSection.test(section));
     if (!label && !ambiguousLabel.test(text) && (heading || (!bullet && (findingSection.test(text) || ignoredSection.test(text) || otherSection.test(text))))) {
       section = text;
       if (ignoredSection.test(section)) ignoredDepth = depth;
     }
     if (ignoredSection.test(section)) continue;
-    if (label) {
+    // An inflected reference to an already listed finding is not another severity label.
+    const ref = /^(P[01]-\d+)(?:의|은|는|을|를|에서|에)\s/i.exec(text);
+    if (ref && labels.some(l => l.line.startsWith(ref[1]) && /^[.:)]/.test(l.line.slice(ref[1].length)))) continue;
+    if (counted) counts.push({ p0: +counted[1], p1: +counted[2], line: text });
+    else if (label) {
       labels.push(label);
       parsedFindingSection ||= findingSection.test(section);
-    } else if (ambiguousLabel.test(text) || (bullet && findingSection.test(section))) ambiguous = true;
+    } else if (ambiguousLabel.test(text) || /^findings\s*:\s*P[01]/i.test(countText) || (bullet && findingSection.test(section))) ambiguous = true;
   }
   if (ambiguous || fence?.acceptance || structured === null) return;
   const prose = countLabels(labels, 'final text');
-  if (!structured && !parsedFindingSection && labels.every(label => label.level === 'p2' || label.level === 'no-p2')) return;
+  // Without a count line, P2-only labels say nothing about P0 and P1.
+  if (!counts.length && !structured && !parsedFindingSection && labels.every(label => label.level === 'p2' || label.level === 'no-p2')) return;
   if (prose === null || prose && structured && (prose.p0 !== structured.p0 || prose.p1 !== structured.p1)) return;
-  return structured ?? prose;
+  const first = counts[0];
+  if (!first) return structured ?? prose;
+  // Count lines that disagree with each other, with the labels or with the acceptance report are unknown.
+  const found = structured ?? (parsedFindingSection || labels.some(label => label.level !== 'p2' && label.level !== 'no-p2') ? prose : undefined);
+  if (counts.some(c => c.p0 !== first.p0 || c.p1 !== first.p1) || found && (found.p0 !== first.p0 || found.p1 !== first.p1)) return;
+  return found ?? { p0: first.p0, p1: first.p1, labels: [first.line.slice(0, 240)], source: 'count line' as const };
 }
 
 type QualityRun = Pick<CandidateRun, 'teamKind' | 'quality' | 'role'>;

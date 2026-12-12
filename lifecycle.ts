@@ -114,6 +114,9 @@ export const cacheRetention = () => shellLead || 'long';
 export const memberCacheRetention = () => shellMember || 'short';
 export const scoutGuide = '- For the same question, resume the earlier scout or pass its index instead of starting over. A different question or an independent review may start fresh.';
 export const delegateCommandsGuide = '- Delegate work that needs several commands, such as host deploys or rollouts, usage or log analysis, build checks, or scripts across hosts. Give it to task or the specialist whose role fits; keep the result, not the raw command output, in your context.';
+// Review depth and rework handoff are shared with main mode (main.ts) so both prompts say the same thing.
+export const reviewDepthGuide = '- Match the work to its scope and risk: handle small, known fixes directly; use scout for unresolved questions across files; give implementation to the relevant specialist. Reuse existing findings rather than commissioning the same investigation twice.\n- Keep independent review of code a member changed, and set its depth by risk. For low risk, the reviewer checks the changed parts and the verification evidence the implementer reported. For high risk, it reviews independently and runs the verification itself. Review the integrated change set once, and re-review only the fixes, passing the earlier findings and the changed files.';
+export const reworkGuide = '- In a follow-up or rework brief, state what the earlier round settled: files and evidence checked (paths), checks run and their results, earlier findings, and what changed since; and what not to look at again. If rework keeps failing, recheck the brief and the approach before another try: change the role, split the work, or ask the user.';
 export const delegatedReportGuide = '- When work chains several delegated steps, use each result to move to the next step without reporting it to the user. Report once at the end, summarizing from the members\' report files or concise answers. Report immediately if a step fails or blocks, the user must decide or approve something, or the user is giving feedback on drafts.';
 
 // The lead works like main mode: small work itself, the rest to members. Each rule is one the lead
@@ -125,6 +128,8 @@ const balance = [
   '- Delegate by field: when a member\'s description or skills cover the field of the work (for example 3D or Blender, 2D animation in OpenToonz, Flutter, Android or Kotlin, iOS or Swift, web UI, browser checks, images, security, reverse engineering), give it to that member. You do not carry those skills; the member does. The exception is an edit of a few lines in a file you already know.',
   delegateCommandsGuide,
   '- Always delegate builds, tests, device or simulator runs, browser captures and long logs, even a single command: their output stays in your context. Review and verification go to reviewer, qa-tester or vision.',
+  reviewDepthGuide,
+  reworkGuide,
   delegatedReportGuide,
   reportQualityGuide,
   '- Hand off midway: when work you started yourself has you reading more than 3-4 files, or fixing the same problem a third time, stop and brief a member with what you found so far (paths, findings, what failed).',

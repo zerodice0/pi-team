@@ -7,6 +7,7 @@ import { sessionRunMeasurement } from './stats-import.ts';
 import type { RunStat } from './stats.ts';
 import type { Role } from './presets.ts';
 import { isRevivalNotice } from './step.ts';
+import { requestTracker, type RequestScan } from './retro-requests.ts';
 
 export type SessionRef = { team: string; member: Participant };
 export type Evidence = { team: string; member: string; role: string; path: string; line: number };
@@ -71,6 +72,8 @@ export type SessionSummary = {
   totals: Timing; active: boolean; malformed: number; malformedTimes: number;
   brief?: RunStat['brief']; report?: RunStat['report']; briefLine?: number; reportLine?: number;
   measured?: RunStat; path: string;
+  // Orchestrator sessions only, when the caller asked for delegated requests.
+  requests?: RequestScan;
 };
 
 // A missing recorded path can only map to the exact session name under a registered archive.
@@ -105,7 +108,7 @@ function sessionInput(path: string, requireCanonical = false) {
 }
 
 export async function summarizeSession(ref: SessionRef, since: number, until: number, filesRequired: boolean,
-  stat: RunStat | undefined, onError: (kind: string, evidence: Evidence) => void, draft?: DraftCutoff, archive?: ArchiveRef): Promise<SessionSummary | SessionFailure> {
+  stat: RunStat | undefined, onError: (kind: string, evidence: Evidence) => void, draft?: DraftCutoff, archive?: ArchiveRef, requestOptions?: { teamGoalFirst: boolean }): Promise<SessionSummary | SessionFailure> {
   const p = ref.member;
   let path = p.sessionFile;
   if (typeof path !== 'string' || !isAbsolute(path) || !path.endsWith('.jsonl')) return 'no-reference';
@@ -135,6 +138,7 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
   let revival = false;
   const reviewCalls = new Set<string>();
   const reviewDelegation = { attempts: 0, errors: 0, opaque: false };
+  const requests = p.role === 'orchestrator' && requestOptions ? requestTracker(since, until, requestOptions.teamGoalFirst) : undefined;
   try {
     const reader = createInterface({ input, crlfDelay: Infinity });
     try {
@@ -150,8 +154,10 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
         // only have the inner timestamp, which is not the time of the append.
         if (outer > cutoff) break;
         const m = e.type === 'message' ? e.message : undefined;
-        if (!m && e.type !== 'compaction') continue;
         const when = Number.isFinite(outer) ? outer : time(m?.timestamp);
+        // Every entry, including custom ones, carries the parent link that assigns later entries to a request.
+        const request = requests?.enter(e, when, line);
+        if (!m && e.type !== 'compaction') continue;
         if (!Number.isFinite(when)) { malformedTimes++; continue; }
         if (draft && when <= draft.until) measured!.observe(e, line);
         if (p.role !== 'orchestrator' && !brief && !revival && m?.role === 'user' && when <= until) {
@@ -180,10 +186,14 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
         if (p.role === 'orchestrator' && m?.role === 'toolResult' && m.toolName === 'member_run' && reviewCalls.delete(m.toolCallId) && m.isError === true && !m.details?.runId) {
           reviewDelegation.errors++;
         }
-        if (e.type === 'compaction') totals.compactions++;
+        if (m) requests?.message(request, m, when);
+        if (m?.role === 'assistant' && !m.usage && m.provider !== 'team') requests?.unmeasured(request);
+        if (e.type === 'compaction') { totals.compactions++; requests?.compaction(request); }
         else if (m.role === 'assistant' && m.usage && m.provider !== 'team') {
           totals.turns++;
-          if (typeof m.usage.cost?.total === 'number' && Number.isFinite(m.usage.cost.total)) totals.cost += m.usage.cost.total;
+          const cost = typeof m.usage.cost?.total === 'number' && Number.isFinite(m.usage.cost.total) ? m.usage.cost.total : undefined;
+          if (cost !== undefined) totals.cost += cost;
+          requests?.turn(request, cost);
         } else if (m.role === 'toolResult' && m.isError === true) {
           const tool = typeof m.toolName === 'string' ? m.toolName : 'unknown';
           onError(toolErrorKind(tool, contents(m.content).slice(0, 4000)), { team: ref.team, member: p.key, role: p.role, path, line });
@@ -195,5 +205,5 @@ export async function summarizeSession(ref: SessionRef, since: number, until: nu
   if (finalRow && (p.error || p.result || lastReport)) {
     report = reportCheck(p.error ? undefined : p.result || lastReport, stat?.skills.listed, filesRequired);
   }
-  return { source, reviewDelegation, finalResult: finalRow && !p.error && !!(p.result || lastReport)?.trim(), totals, active, malformed, malformedTimes, brief, report, briefLine, reportLine, measured: measured ? measured.finish(filesRequired) : undefined, path };
+  return { source, reviewDelegation, finalResult: finalRow && !p.error && !!(p.result || lastReport)?.trim(), totals, active, malformed, malformedTimes, brief, report, briefLine, reportLine, measured: measured ? measured.finish(filesRequired) : undefined, path, requests: requests?.finish() };
 }

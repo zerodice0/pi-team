@@ -90,6 +90,24 @@ const schema = Type.Object({
       { maxItems: skillSearchMethods.length }) })),
   reviews: Type.Optional(Type.Object({ ...table(Type.Object({ team: label(), mode, state: enumeration(reviewStates),
     ...counts(['completedRuns', 'endedWithoutReport', 'inProgress', 'attempts', 'failedStarts']) })), counts: Type.Object(counts(reviewStates)) })),
+  // Optional: a host without request linking omits it, and an absent value is unknown, not zero.
+  // Observations of delegated requests; never added to runTotals or sessionTotals, which already include the same cost.
+  requests: Type.Optional(Type.Object({
+    ...table(Type.Object({ ...evidence, origin: enumeration(['user', 'teamGoal', 'automaticResume']), startedAt: Type.Optional(iso), startedBeforeWindow: Type.Boolean(),
+      coordination: Type.Object({ ...timing, turnsWithoutCost: count }), memberCost: number, knownCost: number, unknownRounds: count, unlinkedDelegations: count, failedLaunches: count, costComplete: Type.Boolean(),
+      rounds: Type.Object(table(Type.Object({ runId: label(), role: label(), kind: enumeration(['run', 'resume']), resumedFrom: Type.Optional(label()), state: Type.Optional(label()),
+        cost: Type.Optional(number), turns: Type.Optional(count), startedAt: Type.Optional(iso), endedAt: Type.Optional(iso), endedAfterWindow: Type.Optional(Type.Literal(true)),
+        quality: Type.Optional(Type.Object({
+          firstResult: Type.Optional(Type.Object({ accepted: Type.Optional(Type.Boolean()), reworkRounds: Type.Optional(count), userRejectedOrReverted: Type.Optional(Type.Boolean()),
+            followUp: Type.Optional(Type.Boolean()), reviewerP0: Type.Optional(count), reviewerP1: Type.Optional(count), candidateRework: Type.Optional(Type.Union([Type.Literal(0), Type.Literal(1)])) })),
+          verification: Type.Optional(Type.Object(counts(['failed', 'notRun', 'unmet']))),
+        })),
+      }), retroLimits.rounds)),
+    }), retroLimits.all),
+    coverage: Type.Object({ ...counts(['orchestratorSessions', 'delegatingRequests', 'linkedRounds', 'duplicateRounds', 'roundsWithoutRecord', 'roundsEndedAfterWindow', 'roundsWithoutCost', 'unlinkedDelegations', 'failedLaunches']),
+      requestsSeen: Type.Object(counts(['user', 'teamGoal', 'automaticResume'])) }),
+    notAddedToTotals: Type.Literal(true),
+  })),
   sequentialReadOverlap: Type.Object(table(Type.Object({ team: label(), role: label(), first: label(), next: label(), shared: count, smaller: count,
     firstPath: Type.Optional(path), nextPath: Type.Optional(path),
   }))),
