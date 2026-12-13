@@ -24,28 +24,32 @@ const reconstruction = [
 
 test('modeler lists Blender procedures, parts and reconstruction skills without inlining them', () => {
   const procedures = ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages', 'cinematic-camera-move'];
+  const common = ['model-production-planning', 'model-visual-review'];
   const bundled = readdirSync(blenderSkillsDir).filter(name => name !== 'blender-core');
   assert.equal(bundled.length, 27);
   assert.deepEqual(item.core, ['blender-core', 'model-delivery-checks']);
   const blenderEntry = fileURLToPath(new URL('./blender-mcp/extension.ts', import.meta.url));
   for (const mode of ['team', 'main'] as const) {
     const agent = roleAgent('mix', 'modeler', item, mode);
-    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, 'forma-hard-surface', ...reconstruction].sort());
+    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, ...common, 'forma-hard-surface', ...reconstruction].sort());
     assert.doesNotMatch(agent.systemPrompt, /Core skill (?:reference-to-3d|atlas-uv-fitting):|~\/\.agents\/skills/);
     assert.match(agent.systemPrompt, /Core skill blender-core:[\s\S]*\|[^\n]*blender-asset-qa/);
     assert.match(agent.systemPrompt, /Core skill model-delivery-checks:/);
     assert.match(agent.systemPrompt, /You have your own headless Blender/);
+    for (const name of common) assert.match(agent.systemPrompt, new RegExp(`read ${name}`), `${name} must be linked from the prompt`);
+    assert.match(agent.systemPrompt, /specialist procedures \(reference-to-3d[^)]*\) keep their own order, criteria and records/);
+    assert.match(agent.systemPrompt, /Skip both for work unrelated to building or changing a model; for a small bounded edit or visual fix, only note the change and briefly check the view it touches/);
     assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
     assert.ok(blenderTools.every(tool => agent.tools.includes(toolName(tool))));
     assert.ok(agent.memberExtensions.includes(blenderEntry));
-    for (const name of [...procedures, 'forma-hard-surface']) {
+    for (const name of [...procedures, ...common, 'forma-hard-surface']) {
       const body = readFileSync(join(roleSkillsDir, name, 'SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
       assert.ok(!agent.systemPrompt.includes(body), `${name} must not be inlined`);
     }
   }
   const local = loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: [roleSkillsDir], includeDefaults: false }).skills;
   for (const name of collisions) assert.equal(local.find(s => s.name === name)?.filePath, join(blenderSkillsDir, name, 'SKILL.md'));
-  for (const name of [...procedures, 'forma-hard-surface']) {
+  for (const name of [...procedures, ...common, 'forma-hard-surface']) {
     assert.equal(local.find(s => s.name === name)?.filePath, join(roleSkillsDir, name, 'SKILL.md'));
   }
 });
@@ -107,6 +111,35 @@ test('reconstruction guidance and the quality planner name available modeler ski
   }
   for (const name of candidates) assert.ok(names.has(name), `planner routes to unavailable skill ${name}`);
   assert.doesNotMatch(source, /patch_skill_if_needed|release_prep_if_requested/);
+});
+
+test('common modeler procedures name only skills the modeler has and defer to the specialist ones', () => {
+  const names = new Set([...item.skills ?? [], ...item.core ?? []]);
+  for (const name of ['model-production-planning', 'model-visual-review']) {
+    const content = readFileSync(join(roleSkillsDir, name, 'SKILL.md'), 'utf8');
+    assert.match(content, new RegExp(`^---\\nname: ${name}\\ndescription: .+\\n---\\n`));
+    const referenced = [...content.matchAll(/`([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`/g)].map(([, skill]) => skill).filter(skill => skill !== name);
+    for (const skill of ['reference-to-3d', 'character-modeling-process', 'mech-modeling-process', 'environment-shot-stages', 'model-delivery-checks']) {
+      assert.ok(referenced.includes(skill), `${name} must mention ${skill}`);
+    }
+    for (const skill of referenced) assert.ok(names.has(skill), `${name} routes to unavailable skill ${skill}`);
+    assert.match(content, /Do not invent a (?:triangle budget|score)/);
+    assert.doesNotMatch(content, /\b\d+\s*(?:triangles|polygons|attempts|retries|rounds)\b/i);
+  }
+});
+
+test('visual review keeps the pass conditions of the specialist reconstruction procedure', () => {
+  const reference = readFileSync(join(reconstructionDir, 'reference-to-3d', 'SKILL.md'), 'utf8');
+  assert.match(reference, /"validation_thresholds"/);
+  assert.match(reference, /pass the manifest thresholds/);
+  const review = readFileSync(join(roleSkillsDir, 'model-visual-review', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(review, /Keep every pass condition and threshold that the brief or a specialist procedure states/);
+  assert.match(review, /manifest thresholds of `reference-to-3d`/);
+  assert.match(review, /this skill never relaxes them/);
+  assert.match(review, /Only a measure that has no stated pass condition, such as silhouette overlap, is a diagnostic and not a pass mark/);
+  assert.doesNotMatch(review, /Silhouette overlap and similar measures are diagnostics/);
+  const planning = readFileSync(join(roleSkillsDir, 'model-production-planning', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(planning, /specialist procedure applies, its order, criteria and records win/);
 });
 
 test('lead and main mode route character and machine work to modeler when the role is present', () => {

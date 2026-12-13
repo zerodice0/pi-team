@@ -40,8 +40,12 @@ test('the built-in preset definitions and resolved catalog have no specialist 3D
       assert.doesNotMatch(role, specialist, `${preset}.${role}`);
     }
     assert.deepEqual(roles.modeler.core, ['blender-core', 'model-delivery-checks'], preset);
-    for (const skill of ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages', 'cinematic-camera-move']) {
+    for (const skill of ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages', 'cinematic-camera-move', 'model-production-planning', 'model-visual-review']) {
       assert.ok(roles.modeler.skills?.includes(skill), `${preset}.modeler must list ${skill}`);
+      assert.ok(!roles.modeler.core?.includes(skill), `${preset}.modeler must not make ${skill} core`);
+    }
+    for (const skill of ['model-production-planning', 'model-visual-review']) {
+      assert.match(roles.modeler.prompt ?? '', new RegExp(`read ${skill}`), `${preset}.modeler prompt must link ${skill}`);
     }
   }
 });
