@@ -6,6 +6,7 @@
     "sonnet": "anthropic/claude-sonnet-5-5",
     "haiku": "anthropic/claude-haiku-5-5",
     "astra": "openai-codex/gpt-6.3-astra",
+    "sol": "openai-codex/gpt-6.2-sol",
     "luna": "openai-codex/gpt-6-luna"
   },
   "presets": {
@@ -382,26 +383,26 @@
       "slots": {
         "lead": [
           "opus:high",
-          "astra:xhigh"
+          "sol:xhigh"
         ],
         "task": [
-          "astra:high",
+          "sol:high",
           "sonnet:high"
         ],
         "build": [
-          "astra:high",
+          "sol:high",
           "sonnet:high"
         ],
         "deep": [
           "opus:high",
-          "astra:high"
+          "sol:high"
         ],
         "scout": [
           "luna:max",
           "haiku:medium"
         ],
         "vision": [
-          "astra:high",
+          "sol:high",
           "opus:high"
         ],
         "modeler": [
@@ -410,10 +411,10 @@
         ],
         "write": [
           "opus:high",
-          "astra:high"
+          "sol:high"
         ],
         "image": [
-          "astra:medium"
+          "sol:medium"
         ]
       },
       "roles": {
@@ -424,7 +425,7 @@
     },
     "mix-astra": {
       "extends": "mix",
-      "description": "GPT-6.3 Astra lead, implementation and QA, Sonnet for task, Opus reviewers.",
+      "description": "GPT-6.3 Astra lead, Sonnet for task, Sol for implementation and QA, Opus reviewers.",
       "slots": {
         "lead": [
           "astra:high",
@@ -432,10 +433,10 @@
         ],
         "task": [
           "sonnet:high",
-          "astra:high"
+          "sol:high"
         ],
         "build": [
-          "astra:high",
+          "sol:high",
           "sonnet:high"
         ]
       }
@@ -469,10 +470,10 @@
     },
     "gemini": {
       "extends": "mix",
-      "description": "mix with a GPT-6.3 Astra lead, Gemini 4 Neon task members, and Gemini 4 Carbon specialist developers through Antigravity CLI.",
+      "description": "mix with a Sol lead, Gemini 4 Neon task members, and Gemini 4 Carbon specialist developers through Antigravity CLI.",
       "slots": {
         "lead": [
-          "astra:xhigh",
+          "sol:xhigh",
           "opus:high"
         ]
       },
@@ -565,17 +566,18 @@
     },
     "codex": {
       "extends": "base",
-      "description": "Codex only with a GPT-6.3 Astra xhigh lead and Luna build fallback.",
+      "description": "Codex only around GPT-6.2 Sol with a GPT-6.3 Astra lead.",
       "slots": {
         "lead": [
-          "astra:xhigh",
-          "astra:high"
+          "astra:high",
+          "sol:xhigh"
         ],
         "build": [
-          "astra:high",
-          "luna:high"
+          "sol:high",
+          "luna:max"
         ],
         "deep": [
+          "sol:high",
           "astra:high"
         ],
         "modeler": [
@@ -583,16 +585,18 @@
         ],
         "scout": [
           "luna:max",
-          "astra:medium"
+          "sol:medium"
         ],
         "vision": [
+          "sol:high",
           "astra:high"
         ],
         "write": [
+          "sol:high",
           "astra:high"
         ],
         "image": [
-          "astra:medium"
+          "sol:medium"
         ]
       },
       "roles": {
@@ -601,29 +605,6 @@
             "@deep"
           ]
         }
-      }
-    },
-    "codex-advanced": {
-      "extends": "codex",
-      "description": "Codex only around GPT-6.3 Astra.",
-      "slots": {
-        "lead": [
-          "astra:high",
-          "astra:xhigh"
-        ],
-        "build": [
-          "astra:high",
-          "astra:medium"
-        ],
-        "deep": [
-          "astra:high"
-        ],
-        "vision": [
-          "astra:high"
-        ],
-        "write": [
-          "astra:high"
-        ]
       }
     }
   }

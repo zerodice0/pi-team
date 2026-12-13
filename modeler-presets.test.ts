@@ -34,7 +34,7 @@ test('the built-in preset definitions and resolved catalog have no specialist 3D
 
   const { presets, problems } = presetCatalog(project);
   assert.deepEqual(problems, {});
-  assert.deepEqual(Object.keys(presets).sort(), ['advanced', 'claude', 'claude-advanced', 'codex', 'codex-advanced', 'gemini', 'mix', 'mix-astra', 'mix-gemini']);
+  assert.deepEqual(Object.keys(presets).sort(), ['advanced', 'claude', 'claude-advanced', 'codex', 'gemini', 'mix', 'mix-astra', 'mix-gemini']);
   for (const [preset, roles] of Object.entries(presets)) {
     for (const role of Object.keys(roles)) {
       assert.doesNotMatch(role, specialist, `${preset}.${role}`);
@@ -53,14 +53,17 @@ test('the built-in preset definitions and resolved catalog have no specialist 3D
 test('mixed presets prefer Astra for modeling without changing reviewer priority', () => {
   const { presets } = presetCatalog(project);
   const astra = 'openai-codex/gpt-6.3-astra:high';
+  const sol = 'openai-codex/gpt-6.2-sol:high';
   const opus = 'anthropic/claude-opus-5-5:high';
   for (const name of ['mix', 'mix-astra', 'advanced', 'mix-gemini', 'gemini']) {
     assert.deepEqual(presets[name].modeler.models, [astra, opus], name);
-    assert.deepEqual(presets[name].reviewer.models, [opus, astra], name);
+    assert.deepEqual(presets[name].reviewer.models, [opus, sol], name);
   }
-  for (const name of ['claude', 'claude-advanced', 'codex', 'codex-advanced']) {
+  for (const name of ['claude', 'claude-advanced']) {
     assert.deepEqual(presets[name].modeler.models, presets[name].reviewer.models, name);
   }
+  assert.deepEqual(presets.codex.modeler.models, [astra]);
+  assert.deepEqual(presets.codex.reviewer.models, [sol, astra]);
 });
 
 test('a retired role in the project mix override is dropped without losing the modeler override', t => {

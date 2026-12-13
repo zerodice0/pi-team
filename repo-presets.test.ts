@@ -45,37 +45,28 @@ test('built-in presets reserve experience-engine for ux-reviewer and omit the re
   }
 });
 
-test('Luna scouts use max without changing the Codex build fallback', () => {
+test('Luna candidates use max', () => {
   const luna = 'openai-codex/gpt-6-luna';
-  for (const name of ['mix', 'mix-astra', 'advanced', 'mix-gemini', 'gemini', 'codex', 'codex-advanced']) {
+  for (const name of ['mix', 'mix-astra', 'advanced', 'mix-gemini', 'gemini', 'codex']) {
     assert.equal(baseline[name].scout.models[0], `${luna}:max`, name);
   }
-  assert.equal(baseline.codex['frontend-dev'].models[1], `${luna}:high`);
+  assert.equal(baseline.codex['frontend-dev'].models[1], `${luna}:max`);
 });
 
-test('Astra replaces Sol in built-in presets without collapsing distinct effort levels', () => {
-  const astra = 'openai-codex/gpt-6.3-astra';
-  for (const [name, roles] of Object.entries(baseline)) {
-    for (const [role, { models }] of Object.entries(roles)) {
-      assert.ok(!models.some(model => model.includes('gpt-6.2-sol')), `${name}.${role}`);
-      assert.deepEqual(models, [...new Set(models)], `${name}.${role}`);
-    }
-  }
-  assert.deepEqual(baseline.codex.orchestrator.models, [`${astra}:xhigh`, `${astra}:high`]);
-  assert.deepEqual(baseline['codex-advanced'].orchestrator.models, [`${astra}:high`, `${astra}:xhigh`]);
-  assert.deepEqual(baseline['codex-advanced'].task.models, [`${astra}:high`, `${astra}:medium`]);
-  assert.deepEqual(baseline.mix.image.models, [`${astra}:medium`]);
+test('codex has an Astra lead and no separate codex-advanced preset', () => {
+  assert.equal(baseline['codex-advanced'], undefined);
+  assert.deepEqual(baseline.codex.orchestrator.models, ['openai-codex/gpt-6.3-astra:high', 'openai-codex/gpt-6.2-sol:xhigh']);
 });
 
-test('mix-astra prefers Sonnet for task and Astra for implementation and QA', () => {
+test('mix-astra prefers Sonnet for task and Sol for implementation and QA', () => {
   const roles = baseline['mix-astra'];
-  const astra = 'openai-codex/gpt-6.3-astra:high';
+  const sol = 'openai-codex/gpt-6.2-sol:high';
   const sonnet = 'anthropic/claude-sonnet-5-5:high';
-  assert.deepEqual(roles.task.models, [sonnet, astra]);
+  assert.deepEqual(roles.task.models, [sonnet, sol]);
   for (const role of ['frontend-dev', 'mobile-dev', 'game-dev', 'cloud-dev', 'qa-tester']) {
-    assert.deepEqual(roles[role].models, [astra, sonnet], role);
+    assert.deepEqual(roles[role].models, [sol, sonnet], role);
   }
-  assert.deepEqual(roles.orchestrator.models, [astra, 'anthropic/claude-opus-5-5:high']);
+  assert.deepEqual(roles.orchestrator.models, ['openai-codex/gpt-6.3-astra:high', 'anthropic/claude-opus-5-5:high']);
   for (const role of ['planner', 'reviewer']) assert.deepEqual(roles[role].models, baseline.mix[role].models);
 });
 
