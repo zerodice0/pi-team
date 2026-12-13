@@ -46,6 +46,19 @@ test('the built-in preset definitions and resolved catalog have no specialist 3D
   }
 });
 
+test('mixed presets prefer Astra for modeling without changing reviewer priority', () => {
+  const { presets } = presetCatalog(project);
+  const astra = 'openai-codex/gpt-6.3-astra:high';
+  const opus = 'anthropic/claude-opus-5-5:high';
+  for (const name of ['mix', 'mix-astra', 'advanced', 'mix-gemini', 'gemini']) {
+    assert.deepEqual(presets[name].modeler.models, [astra, opus], name);
+    assert.deepEqual(presets[name].reviewer.models, [opus, astra], name);
+  }
+  for (const name of ['claude', 'claude-advanced', 'codex', 'codex-advanced']) {
+    assert.deepEqual(presets[name].modeler.models, presets[name].reviewer.models, name);
+  }
+});
+
 test('a retired role in the project mix override is dropped without losing the modeler override', t => {
   const settings = join(project, '.pi', 'teams');
   const local = join(settings, 'presets.json');

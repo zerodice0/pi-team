@@ -90,7 +90,7 @@
         },
         "modeler": {
           "models": [
-            "@deep"
+            "@modeler"
           ],
           "description": "3D work in its own headless Blender: modeling, materials, UV and texturing, lighting, rendering, animation, reference-to-3D reconstruction and glTF/FBX export",
           "skills": [
@@ -400,6 +400,10 @@
           "astra:high",
           "opus:high"
         ],
+        "modeler": [
+          "astra:high",
+          "opus:high"
+        ],
         "write": [
           "opus:high",
           "astra:high"
@@ -524,6 +528,10 @@
           "opus:high",
           "sonnet:high"
         ],
+        "modeler": [
+          "opus:high",
+          "sonnet:high"
+        ],
         "write": [
           "opus:high",
           "sonnet:high"
@@ -564,6 +572,9 @@
           "luna:high"
         ],
         "deep": [
+          "astra:high"
+        ],
+        "modeler": [
           "astra:high"
         ],
         "scout": [

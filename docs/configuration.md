@@ -109,12 +109,12 @@ export PI_CACHE_RETENTION=long
 기본 preset은 저장소의 [`presets.default.json`](../presets.default.json)에 있습니다. 파일은 세 부분으로 이루어집니다.
 
 - **`models`:** 모델 별칭입니다. 예: `"opus": "anthropic/claude-opus-5-5"`, `"astra": "openai-codex/gpt-6.3-astra"`. 새 모델이 나오면 이 줄만 바꾸면 그 별칭을 쓰는 모든 preset에 반영됩니다.
-- **`presets.base`:** 모든 역할(스킬, MCP, 프롬프트 등)을 한 번만 정의하는 추상 preset입니다. 역할의 `models`에는 실제 모델 대신 슬롯 이름(`@lead`, `@build`, `@deep`, `@scout`, `@vision`, `@write`, `@image`)을 적습니다.
+- **`presets.base`:** 모든 역할(스킬, MCP, 프롬프트 등)을 한 번만 정의하는 추상 preset입니다. 역할의 `models`에는 실제 모델 대신 슬롯 이름(`@lead`, `@build`, `@deep`, `@scout`, `@vision`, `@modeler`, `@write`, `@image`)을 적습니다.
 - **나머지 preset:** `extends`로 상속하고, 슬롯(`slots`)과 바뀌는 역할(`roles`)만 적습니다. 역할에 `null`을 주면 그 역할을 뺍니다. 후보는 `별칭:사고수준`(예: `opus:high`)이나 `provider/model:사고수준`으로 적습니다.
 
 | preset | 팀장(orchestrator) | 구성원 | 용도 |
 |---|---|---|---|
-| `mix` | opus:high → astra:xhigh | 구현은 Codex 우선(task와 구현 역할 astra:high → sonnet:high, scout luna:max → haiku:medium), 설계·검토·문서는 Claude 우선(opus:high → astra:high) | 두 계정을 고루 쓸 때 |
+| `mix` | opus:high → astra:xhigh | 구현은 Codex 우선(task와 구현 역할 astra:high → sonnet:high, scout luna:max → haiku:medium), `modeler`는 astra:high → opus:high, 설계·검토·문서는 Claude 우선(opus:high → astra:high) | 두 계정을 고루 쓸 때 |
 | `mix-astra` | astra:high → opus:high | `task`는 sonnet:high → astra:high, 구현과 QA는 astra:high → sonnet:high, 나머지는 `mix`와 같음 | GPT-6.3 Astra에 조율·구현·QA를 맡기고 Sonnet에 일반 작업을 맡길 때 |
 | `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
 | `mix-gemini` | opus:high → astra:xhigh | `task`는 Gemini 4 Neon `high`(agy), 이미지 생성·편집을 맡는 선택 역할 `agy` 추가, 나머지는 `mix`와 같음 | 범용 구현과 이미지 생성·편집에 Antigravity CLI를 쓸 때 |
@@ -192,7 +192,7 @@ export PI_CACHE_RETENTION=long
 
 ```json
 "modeler": {
-  "models": ["@deep"],
+  "models": ["@modeler"],
   "description": "3D work in its own headless Blender",
   "core": ["blender-core", "model-delivery-checks"],
   "skills": ["blender-hardsurface-modeling", "blender-retopology-uv", "blender-asset-qa", "reference-to-3d"],
