@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { Type } from 'typebox';
 import { checkedAnswers, copyVisual, preparePage, renderDecisionPage, type Answers } from './decision-page.ts';
 import { ensureDecisionServer } from './decision-server.ts';
+import { turnDialogs } from './turn-dialogs.ts';
 import { createDecisionSetup, type TailscaleRunner } from './decision-setup.ts';
 import { decisionNamespace, expireDecision, external, formName, makeSlug, mkdir, pageDir, pruneDecisions, publicDir, readData, readOutcome, readPage, retired, retirePage, saveOutcome, savePage, serverBase, slugPattern, webUrl, writeData, type ExternalConfig, type Owner, type Pending } from './decision-store.ts';
 import { exists, locked, root } from './registry.ts';
@@ -99,6 +100,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
   const dir = options.storage ?? storage;
   const ensureServer = options.ensureServer ?? ensureDecisionServer;
   const { config, setup } = createDecisionSetup(options.configPath, options.runTailscale);
+  const dialogs = turnDialogs(pi);
   let active: { ctx: ExtensionContext; signal: AbortSignal; stop: () => void } | undefined;
   let timer: NodeJS.Timeout | undefined;
   let publishing = false;
@@ -186,6 +188,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
   pi.on('session_shutdown', () => {
     active?.stop(); active = undefined;
     clearInterval(timer); timer = undefined;
+    dialogs.release();
     display();
   });
 
@@ -213,7 +216,7 @@ export function registerDecisionSession(pi: ExtensionAPI, options: DecisionSessi
       publishing = true;
       let committed: Pending | undefined;
       try {
-        try { await setup(ctx, signal); }
+        try { await setup(ctx, signal, false, dialogs.wait); }
         catch (e) { notify(ctx, `Decision page access setup: ${String(e)}`, 'warning'); }
         verifySession();
         const transport = config();

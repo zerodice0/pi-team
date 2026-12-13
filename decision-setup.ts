@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import type { DialogWait } from './turn-dialogs.ts';
 import { decisionConfig, external, type DecisionConfig } from './decision-store.ts';
 import { errorCode, locked, mainConfigPath, pidLive, readJson, readText, updateMainConfig, writeJson } from './registry.ts';
 
@@ -98,7 +99,8 @@ export function createDecisionSetup(configPath = mainConfigPath, run = createTai
     if (rootHandler(await inspect(), rule) !== undefined) throw new Error('Tailscale did not confirm that the rule was removed.');
   };
 
-  async function setup(ctx: ExtensionContext, signal: AbortSignal, explicit = false) {
+  // waiting: set when the dialogs hold up an agent turn (publishing a page), not when /team setup opens them.
+  async function setup(ctx: ExtensionContext, signal: AbortSignal, explicit = false, waiting: DialogWait = (_title, dialog) => dialog()) {
     if (!ctx.hasUI || signal.aborted) return;
     const warn = (message: string) => ctx.ui.notify(message, 'warning');
     const dialog = { signal, timeout: 60_000 };
@@ -129,7 +131,8 @@ export function createDecisionSetup(configPath = mainConfigPath, run = createTai
         const change = external(current)
           ? 'This removes decisionPages, including publishCommand and answersUrl, from main.json for future pages.'
           : 'This removes publicUrl if set and changes a non-loopback bind to 127.0.0.1 for future pages.';
-        answer = await ctx.ui.select(`Decision pages already have remote access. ${change}`, [keep, switchToLocal], dialog);
+        const title = `Decision pages already have remote access. ${change}`;
+        answer = await waiting(title, () => ctx.ui.select(title, [keep, switchToLocal], dialog));
       } else {
         host = await dns(signal);
         if (signal.aborted) return;
@@ -138,7 +141,7 @@ export function createDecisionSetup(configPath = mainConfigPath, run = createTai
           ctx.ui.notify(`Decision pages stay local. Start Tailscale and sign in, then run ${setupCommand} to try again. To use your own proxy or tunnel instead, set decisionPages.publicUrl in ${configPath} to its URL.`, 'info');
           return;
         }
-        answer = await ctx.ui.select(setupTitle, [tailnet, local, later], dialog);
+        answer = await waiting(setupTitle, () => ctx.ui.select(setupTitle, [tailnet, local, later], dialog));
       }
       if (signal.aborted) return;
       if (answer === later) delete access.answer;
@@ -152,7 +155,8 @@ export function createDecisionSetup(configPath = mainConfigPath, run = createTai
           });
         }
         access.answer = 'local';
-        if (rule && await ctx.ui.confirm('Remove the Tailscale Serve rule added by pi-team?', `Stop forwarding ${hostPort(rule)} to ${target(rule)}.`, dialog)) {
+        const removal = 'Remove the Tailscale Serve rule added by pi-team?';
+        if (rule && await waiting(removal, () => ctx.ui.confirm(removal, `Stop forwarding ${hostPort(rule)} to ${target(rule)}.`, dialog))) {
           if (signal.aborted) return;
           try { await removeRule(rule); delete access.rule; }
           catch (e) { warn(`Decision page links will be local, but the Serve rule was not confirmed removed. ${String(e)} Run ${setupCommand} to retry.`); return; }

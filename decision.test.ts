@@ -572,6 +572,52 @@ for (const absent of ['missing', 'loggedOut'] as const) test(`Tailscale ${absent
   assert.deepEqual(savedJson(accessFile(dir)), { answer: 'local' });
 });
 
+test('publishing reports its access dialog as one Herdr blocked span; /team decision setup does not', async t => {
+  const saved = { ...process.env };
+  t.after(() => { for (const key of ['HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH']) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; } });
+  Object.assign(process.env, { HERDR_ENV: '1', HERDR_PANE_ID: 'decision-pane', HERDR_SOCKET_PATH: join(temporary(t), 'herdr.sock') });
+  const dir = temporary(t);
+  const fake = fakeTailscale();
+  let outcome: 'later' | 'throw' = 'later';
+  const select = async (title: string) => {
+    assert.equal(title, accessTitle);
+    assert.deepEqual(first.blocked, [{ active: true, label: accessTitle }]);
+    if (outcome === 'throw') throw new Error('dialog broke');
+    return later;
+  };
+  const first = accessSession(t, dir, { run: fake.run, select });
+  await first.publish(sample());
+  assert.deepEqual(first.blocked.slice(0, 2), [{ active: true, label: accessTitle }, { active: false }]);
+  await first.command('cancel');
+  first.blocked.length = 0;
+  outcome = 'throw';
+  // A failing dialog is reported as a setup warning; the publication continues and the span is closed.
+  await first.publish(sample());
+  assert.deepEqual(first.blocked.slice(0, 2), [{ active: true, label: accessTitle }, { active: false }]);
+  assert.ok(first.notices.some(note => note.includes('dialog broke')));
+  await first.command('cancel');
+
+  // The slash command waits for the user, not an agent turn.
+  first.blocked.length = 0;
+  outcome = 'later';
+  const before = first.blocked.length;
+  await first.command('setup');
+  assert.equal(first.blocked.length, before);
+  first.stop();
+
+  // The session ends while the dialog is open: the span closes then, and the late answer closes nothing.
+  const gate = Promise.withResolvers<string | undefined>();
+  const waiting = accessSession(t, temporary(t), { run: fake.run, select: () => gate.promise }, 'lead:access');
+  const publishing = waiting.publish(sample());
+  await delay(() => waiting.blocked.length === 1);
+  waiting.stop();
+  assert.deepEqual(waiting.blocked, [{ active: true, label: accessTitle }, { active: false }]);
+  waiting.blocked.push({ active: true, label: 'Next session asks' });
+  gate.resolve(later);
+  await assert.rejects(publishing, /Session stopped/);
+  assert.deepEqual(waiting.blocked.map(b => b.active), [true, false, true]);
+});
+
 test('ask later retries on the next publish, local is remembered, and setup reopens the question', async t => {
   const dir = temporary(t);
   const fake = fakeTailscale();

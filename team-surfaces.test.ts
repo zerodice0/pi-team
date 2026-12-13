@@ -518,6 +518,71 @@ test('bulk close cannot archive a team whose branch is checked out again during 
   assert.ok(getTeam(team.id));
 });
 
+test('a team_close dialog reports one Herdr blocked span, closed once however it ends', async t => {
+  const saved = { ...process.env };
+  t.after(() => { for (const key of ['HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'HERDR_BIN_PATH']) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; } });
+  const cwd = checkout('close-blocked');
+  emptyCommit(cwd);
+  closureFixture(cwd, 'blocked-single');
+  closureFixture(cwd, 'blocked-gone', true);
+  Object.assign(process.env, { HERDR_ENV: '1', HERDR_PANE_ID: 'close-pane', HERDR_SOCKET_PATH: join(temp, 'close.sock'), HERDR_BIN_PATH: join(temp, 'no-herdr') });
+  const s = session(cwd, 'close-blocked-owner', false, undefined, 'claude');
+  await installSession(s);
+  await s.emit('session_start', { reason: 'startup' });
+  const tool = s.tools.get('team_close')!;
+  const dialog = (confirm: (title: string) => Promise<boolean>) => ({ ...s.ctx, hasUI: true, ui: { ...s.ctx.ui, confirm } }) as ExtensionContext;
+  const close = (ctx: ExtensionContext, input: object = { team: 'blocked-single' }) => tool.execute('close', input, undefined, undefined, ctx);
+  const active = () => (s.blocked as { active: boolean }[]).map(b => b.active);
+  const open = (id: string) => existsSync(join(root, 'pending', `close-blocked-owner--${id}.json`));
+
+  // Refusal and cancellation both come back as false; each opens and closes one span.
+  let seen: boolean[] = [];
+  assert.match((await close(dialog(async title => { seen.push(open('blocked-single')); assert.deepEqual(s.blocked, [{ active: true, label: title }]); return false; }))).content[0].text, /Not approved/);
+  assert.deepEqual(seen, [true]);
+  assert.deepEqual(active(), [true, false]);
+  assert.match((s.blocked[0] as { label: string }).label, /Close team blocked-single\?$/);
+  assert.ok(!open('blocked-single'));
+
+  // An exception closes the span too and still releases the request record.
+  s.blocked.length = 0;
+  await assert.rejects(close(dialog(async () => { throw new Error('dialog broke'); })), /dialog broke/);
+  assert.deepEqual(active(), [true, false]);
+  assert.ok(!open('blocked-single'));
+
+  // Bulk close from the tool is a turn dialog; the same close from the slash command is not.
+  s.blocked.length = 0;
+  assert.match((await close(dialog(async () => false), { gone: true })).content[0].text, /Not approved/);
+  assert.deepEqual(active(), [true, false]);
+  assert.match((s.blocked[0] as { label: string }).label, /Close 1 gone team/);
+  s.blocked.length = 0;
+  await s.commands.get('team')!('close --gone', dialog(async () => false));
+  assert.deepEqual(s.blocked, []);
+
+  // Without a UI nothing waits for the user, so nothing is reported.
+  await assert.rejects(close(s.ctx), /needs the user's confirmation/);
+  assert.match((await close(s.ctx, { gone: true })).content[0].text, /Nothing closed/);
+  assert.deepEqual(s.blocked, []);
+
+  // The session ends with the dialog open: its span closes then, and the late answer adds nothing
+  // that could cancel a span another dialog has opened since.
+  let answer!: (ok: boolean) => void;
+  const pending = close(dialog(() => new Promise<boolean>(resolve => { answer = resolve; })));
+  await waitFor(() => s.blocked.length === 1);
+  await s.emit('session_shutdown', { reason: 'reload' });
+  assert.deepEqual(active(), [true, false]);
+  s.api.events.emit('herdr:blocked', { active: true, label: 'Next session asks' });
+  answer(true);
+  assert.match((await pending).content[0].text, /Not approved/);
+  assert.deepEqual(active(), [true, false, true]);
+  assert.ok(getTeam('blocked-single'), 'a dialog answered after shutdown does not close the team');
+
+  // Outside Herdr nothing is sent.
+  delete process.env.HERDR_ENV;
+  s.blocked.length = 0;
+  await close(dialog(async () => false));
+  assert.deepEqual(s.blocked, []);
+});
+
 test('only the main prompt gives one line of guidance on delegating worktree branches', async t => {
   const cwd = checkout('worktree-prompt');
   const { emit } = session(cwd, 'worktree-prompt-owner', true);

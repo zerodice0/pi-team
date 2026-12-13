@@ -3,6 +3,7 @@ import { Type } from 'typebox';
 import { closeNeedsLeadConfirmation, closePlan, closeTeam } from './lifecycle.ts';
 import { getTeam, isLive, getLead, requireWorktree, scopedTeams, text, type Team } from './registry.ts';
 import { asker, holdClose, releaseClose } from './requests.ts';
+import { turnDialogs } from './turn-dialogs.ts';
 import { closeFacts, closeSnapshot, goneTeams, type CloseFacts } from './team-closure.ts';
 
 export function goneNotice(cwd: string, all?: Team[]) {
@@ -18,21 +19,24 @@ export function goneNotice(cwd: string, all?: Team[]) {
 // The loader and main mode share a tool definition. A notice only adds conversation text, not tools.
 export function mainCloseTool(pi: ExtensionAPI, refresh: () => void) {
   let registered = false, mode = false, loader = false, generation = 0;
-  pi.on('session_shutdown', () => { loader = false; mode = false; generation++; });
-  async function confirm(ctx: ExtensionContext, ids: string[], flags: string, title: string, plan: string) {
+  const dialogs = turnDialogs(pi);
+  pi.on('session_shutdown', () => { loader = false; mode = false; generation++; dialogs.release(); });
+  // inTurn: the tool is waiting for the answer, so Herdr should show the pane as blocked. The slash command is not.
+  async function confirm(ctx: ExtensionContext, ids: string[], flags: string, title: string, plan: string, inTurn: boolean) {
     const who = asker(ctx.cwd);
     const sessionId = ctx.sessionManager.getSessionId();
     const at = Date.now(), started = generation;
     for (const team of ids) holdClose({ team, flags, at, sessionId, who });
     try {
-      const ok = await ctx.ui.confirm(`${who} ${title}`, plan);
+      const ask = () => ctx.ui.confirm(`${who} ${title}`, plan);
+      const ok = await (inTurn ? dialogs.wait(`${who} ${title}`, ask) : ask());
       return started === generation && ok;
     } finally {
       // If the session ends with the dialog open, its next start reports the lost request.
       if (started === generation) for (const team of ids) releaseClose(sessionId, team);
     }
   }
-  async function bulk(ctx: ExtensionContext, confirmLead = false) {
+  async function bulk(ctx: ExtensionContext, confirmLead = false, inTurn = false) {
     const { here, elsewhere } = scopedTeams(ctx.cwd);
     const local = goneTeams(here);
     const others = goneTeams(elsewhere).map(({ team }) => `${team.id}: another repository (${team.repo}); use /team close ${team.id}.`);
@@ -49,7 +53,7 @@ export function mainCloseTool(pi: ExtensionAPI, refresh: () => void) {
     const plan = [...candidates.map(c => c.plan), ...notes].join('\n\n');
     if (!ctx.hasUI) return `${plan}\n\nNothing closed: run /team close --gone in interactive Pi to confirm.`;
     const flags = ['--gone', confirmLead && '--confirm-lead'].filter(Boolean).join(' ');
-    if (!await confirm(ctx, candidates.map(c => c.id), flags, `Close ${candidates.length} gone team${candidates.length === 1 ? '' : 's'} (${flags})?`, plan)) {
+    if (!await confirm(ctx, candidates.map(c => c.id), flags, `Close ${candidates.length} gone team${candidates.length === 1 ? '' : 's'} (${flags})?`, plan, inTurn)) {
       return result(['Not approved; nothing closed.']);
     }
     const outcomes = candidates.map(({ id }) => {
@@ -67,14 +71,14 @@ export function mainCloseTool(pi: ExtensionAPI, refresh: () => void) {
         if (Boolean(p.team) === (p.gone === true)) throw new Error('Specify exactly one of team or gone: true.');
         if (!p.team) {
           if (p.confirmUnmerged || p.keepWorktree) throw new Error('With gone: true, only confirmLead is supported.');
-          return text(await bulk(ctx, p.confirmLead));
+          return text(await bulk(ctx, p.confirmLead, true));
         }
         const team = getTeam(p.team);
         if (team) requireWorktree(team, 'close');
         if (!ctx.hasUI) throw new Error(`Closing needs the user's confirmation in interactive pi. Ask the user to run /team close ${p.team}.`);
         const flags = [p.confirmLead && '--confirm-lead', p.confirmUnmerged && '--confirm-unmerged', p.keepWorktree && '--keep-worktree'].filter(Boolean).join(' ');
         const plan = closePlan(p.team, p.keepWorktree, p.confirmLead);
-        if (!await confirm(ctx, [p.team], flags, `Close team ${p.team}${flags ? ` (${flags})` : ''}?`, plan)) return text(`Not approved; team ${p.team} is still open.`);
+        if (!await confirm(ctx, [p.team], flags, `Close team ${p.team}${flags ? ` (${flags})` : ''}?`, plan, true)) return text(`Not approved; team ${p.team} is still open.`);
         const result = closeTeam(p.team, !!p.confirmLead, !!p.confirmUnmerged, !!p.keepWorktree);
         refresh();
         return text(result);
