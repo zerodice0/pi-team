@@ -47,7 +47,7 @@ test('built-in presets reserve experience-engine for ux-reviewer and omit the re
 
 test('Luna candidates use max', () => {
   const luna = 'openai-codex/gpt-6-luna';
-  for (const name of ['mix', 'mix-astra', 'advanced', 'mix-gemini', 'gemini', 'codex']) {
+  for (const name of ['mix', 'advanced', 'mix-gemini', 'gemini', 'codex']) {
     assert.equal(baseline[name].scout.models[0], `${luna}:max`, name);
   }
   assert.equal(baseline.codex['frontend-dev'].models[1], `${luna}:max`);
@@ -58,16 +58,17 @@ test('codex has an Astra lead and no separate codex-advanced preset', () => {
   assert.deepEqual(baseline.codex.orchestrator.models, ['openai-codex/gpt-6.3-astra:high', 'openai-codex/gpt-6.2-sol:xhigh']);
 });
 
-test('mix-astra prefers Sonnet for task and Sol for implementation and QA', () => {
-  const roles = baseline['mix-astra'];
+test('mix keeps Claude lead priority with Codex task and implementation members and no mix-astra preset', () => {
+  assert.equal(baseline['mix-astra'], undefined);
+  const roles = baseline.mix;
   const sol = 'openai-codex/gpt-6.2-sol:high';
   const sonnet = 'anthropic/claude-sonnet-5-5:high';
-  assert.deepEqual(roles.task.models, [sonnet, sol]);
+  assert.deepEqual(roles.orchestrator.models, ['anthropic/claude-opus-5-5:high', 'openai-codex/gpt-6.2-sol:xhigh']);
+  assert.deepEqual(roles.task.models, [sol, sonnet]);
   for (const role of ['frontend-dev', 'mobile-dev', 'game-dev', 'cloud-dev', 'qa-tester']) {
     assert.deepEqual(roles[role].models, [sol, sonnet], role);
   }
-  assert.deepEqual(roles.orchestrator.models, ['openai-codex/gpt-6.3-astra:high', 'anthropic/claude-opus-5-5:high']);
-  for (const role of ['planner', 'reviewer']) assert.deepEqual(roles[role].models, baseline.mix[role].models);
+  assert.deepEqual(roles.modeler.models, ['openai-codex/gpt-6.3-astra:high', 'anthropic/claude-opus-5-5:high']);
 });
 
 test('only UX reviewers can opt into unslop-anything and remain read-only with it installed', t => {
@@ -80,13 +81,13 @@ test('only UX reviewers can opt into unslop-anything and remain read-only with i
       assert.ok(!item.core?.includes(name) && !item.skills?.includes(name));
     }
   }
-  const ux = baseline['mix-astra']['ux-reviewer'];
+  const ux = baseline.mix['ux-reviewer'];
   assert.equal(ux.readOnly, true);
   mkdirSync(dir, { recursive: true });
   for (const state of ['missing', 'hidden', 'visible']) {
     if (state !== 'missing') writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Review a screen.\ndisable-model-invocation: ${state === 'hidden'}\n---\nFixture body.\n`);
     for (const mode of ['main', 'team'] as const) {
-      const agent = roleAgent('mix-astra', 'ux-reviewer', ux, mode);
+      const agent = roleAgent('mix', 'ux-reviewer', ux, mode);
       assert.equal(agent.skills.includes(name), state === 'visible', `${mode}.${state}`);
       assert.ok(!agent.tools.includes('bash') && !agent.tools.includes('edit'));
       assert.match(agent.systemPrompt, /Never save visits or charts/);

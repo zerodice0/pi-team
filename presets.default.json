@@ -423,24 +423,6 @@
         }
       }
     },
-    "mix-astra": {
-      "extends": "mix",
-      "description": "GPT-6.3 Astra lead, Sonnet for task, Sol for implementation and QA, Opus reviewers.",
-      "slots": {
-        "lead": [
-          "astra:high",
-          "opus:high"
-        ],
-        "task": [
-          "sonnet:high",
-          "sol:high"
-        ],
-        "build": [
-          "sol:high",
-          "sonnet:high"
-        ]
-      }
-    },
     "advanced": {
       "extends": "mix",
       "description": "mix with a Fable lead.",

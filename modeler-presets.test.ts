@@ -34,7 +34,7 @@ test('the built-in preset definitions and resolved catalog have no specialist 3D
 
   const { presets, problems } = presetCatalog(project);
   assert.deepEqual(problems, {});
-  assert.deepEqual(Object.keys(presets).sort(), ['advanced', 'claude', 'claude-advanced', 'codex', 'gemini', 'mix', 'mix-astra', 'mix-gemini']);
+  assert.deepEqual(Object.keys(presets).sort(), ['advanced', 'claude', 'claude-advanced', 'codex', 'gemini', 'mix', 'mix-gemini']);
   for (const [preset, roles] of Object.entries(presets)) {
     for (const role of Object.keys(roles)) {
       assert.doesNotMatch(role, specialist, `${preset}.${role}`);
@@ -55,7 +55,7 @@ test('mixed presets prefer Astra for modeling without changing reviewer priority
   const astra = 'openai-codex/gpt-6.3-astra:high';
   const sol = 'openai-codex/gpt-6.2-sol:high';
   const opus = 'anthropic/claude-opus-5-5:high';
-  for (const name of ['mix', 'mix-astra', 'advanced', 'mix-gemini', 'gemini']) {
+  for (const name of ['mix', 'advanced', 'mix-gemini', 'gemini']) {
     assert.deepEqual(presets[name].modeler.models, [astra, opus], name);
     assert.deepEqual(presets[name].reviewer.models, [opus, sol], name);
   }
