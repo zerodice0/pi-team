@@ -4,7 +4,7 @@
 
 ## 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, `video-edit-process`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, `video-edit-process`, `video-brief`, `code-video-production`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
 기준 이미지에서 에셋을 재현하는 `cc-blender` 묶음에는 [RobLe3/cc-blender-skill](https://github.com/RobLe3/cc-blender-skill)의 스킬 21개가 들어 있습니다. [MIT 라이선스](../role-skills/cc-blender/LICENSE)를 따릅니다. 가져온 커밋과 pi-team에 맞게 바꾼 내용은 [출처 및 갱신 안내](../role-skills/cc-blender/PROVENANCE.md)에 기록했습니다.
 
@@ -63,6 +63,14 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 [`pixel-art-procedure`](../role-skills/pixel-art-procedure/SKILL.md)는 기본 preset의 `game-dev`, `animator`, `image`에 핵심 스킬이 아닌 `skills` 항목으로 등록됩니다. `image`가 없는 `claude` 계열에서는 앞의 두 역할만 받습니다. 사용자가 픽셀 아트를 요청했을 때만 읽습니다. 작업 전에 셀 크기, 피벗과 발 기준선, 알파, 프레임 순서와 표시 시간, 실제 표시 배율을 정하고, 기존 엔진과 아틀라스 형식을 유지한 채 같은 카메라와 재생 시점에서 결과를 비교합니다.
 
 `video-editor`는 모든 기본 preset에서 `@deep` 슬롯을 쓰고, [핵심 편집 절차](../role-skills/video-edit-process/SKILL.md)와 필수 스킬 `fluent-korean`을 받습니다. `optionalSkills`에 지정한 `shorts`는 설치되어 있고 모델이 호출할 수 있을 때만 목록에 추가합니다. 없어도 핵심 절차로 편집할 수 있습니다. MCP는 사용하지 않습니다.
+
+`video-editor`는 모든 기본 preset에서 [`video-brief`](../role-skills/video-brief/SKILL.md)와 [`code-video-production`](../role-skills/code-video-production/SKILL.md)도 핵심 스킬이 아닌 `skills` 목록으로 받습니다. 핵심 편집 절차의 본문은 바꾸지 않았고, 두 스킬 모두 프롬프트에 본문이 실리지 않으므로 필요할 때 읽습니다.
+
+- `video-brief`: 참고 영상을 분석하거나 여러 역할이 샷 정보를 공유해야 할 때 읽습니다. 번들 스크립트 `probe_video.py`가 로컬 영상 파일을 `ffprobe`와 `ffmpeg`로 분석해 컷 후보, 샷마다 처음·중간·끝 프레임, 음량과 무음 구간, 재현 가능한 `shots.json`, VIDEO.md 초안을 만들고, VIDEO.md에는 샷 ID별 처음·중간·끝 프레임 이미지를 상대 경로로 삽입합니다. 무음 구간은 영상 시각과 같은 컨테이너 시간 기준으로 프레임 범위를 계산하며, 그 구간 안에 영상 프레임이 없으면 프레임 범위를 적지 않습니다. 프레임 속도 정보가 없으면 가변 프레임률 여부를 「미확인」으로 적습니다. 스크립트는 프로젝트 작업 디렉터리에서 실행합니다. `strip` 명령은 지정한 프레임 범위를 프레임 번호가 붙은 이미지와 한 장의 타일로 뽑습니다. 프레임 번호는 표시 순서로 디코드한 프레임의 0부터 시작하는 순번이고, 시각은 정수 타임스탬프와 `time_base`로 계산합니다. 컷 임계값과 무음 기준은 조정할 수 있는 출발값이며 검증된 값이 아닙니다. 결과는 새 폴더(기본값 `artifacts/video-brief/<영상 이름>/`)에만 쓰고, 이미 있는 폴더는 거부하므로 이전 결과를 덮어쓰지 않습니다. 화면 내용, 연출, 움직임 구간, 제작 방식은 `video-editor`가 프레임을 보고 판단해 채우며, 값마다 실측·검출·계산·판단·미확인 표시를 붙입니다. 분석만 요청받았다면 VIDEO.md를 보고하고 끝내며, 제작은 요청이 있을 때만 이어갑니다.
+- VIDEO.md의 공유 방식: 팀장은 참고 영상 분석이나 여러 역할이 만드는 여러 샷의 작업에서 `video-editor`가 먼저 VIDEO.md를 쓰게 하고, 그 경로와 샷 ID를 샷을 만들거나 검토하는 역할에 넘깁니다. VIDEO.md는 `video-editor`만 고치고, 다른 역할은 읽기만 한 뒤 샷 ID와 함께 결과를 보고합니다. 다른 역할의 preset에는 이 스킬을 넣지 않았습니다. 필요하면 팀장이 `team_skills`와 `member_run`의 `skills` 옵션으로 해당 구성원에게만 줍니다.
+- `code-video-production`: 샷을 코드로 만들 때 읽습니다. 유료 영상·이미지 생성 API를 호출하지 않고, ffmpeg 필터와 직접 그린 프레임으로 결정적으로 렌더링한 뒤 프레임 수와 처음·중간·끝 프레임을 참고 샷과 비교합니다. 3D, OpenToonz 2D, UI 모션 샷은 위 표의 역할이 맡으며 `video-editor`가 코드로 대신하지 않습니다. 스킬에 포함된 `example_shot.py`는 사각형이 움직이는 샷을 만들고 디코드해 프레임 수와 위치를 확인하는 예시입니다.
+
+`video-brief`의 스크립트는 외부 스킬의 코드를 가져오지 않고 새로 작성했으며, Python 3 표준 라이브러리와 `ffmpeg`, `ffprobe`만 사용합니다.
 
 납품 전에 모호한 홍보 문구가 있는지 살피는 대상은 새로 쓴 제목과 설명뿐입니다. 이 점검으로 전사문, 인용, 대사, 자막, 타이밍을 바꾸지는 않습니다.
 

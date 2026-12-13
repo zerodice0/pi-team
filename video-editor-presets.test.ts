@@ -47,7 +47,7 @@ function defaultsTool(roles: ReturnType<typeof presetCatalog>['presets'][string]
 test('all built-in presets resolve video-editor with its core and model-invocable optional skill', async () => {
   const base = defaults.presets.base.roles['video-editor'];
   assert.deepEqual(base.models, ['@deep']);
-  assert.deepEqual(base.skills, ['fluent-korean']);
+  assert.deepEqual(base.skills, ['fluent-korean', 'video-brief', 'code-video-production']);
   assert.deepEqual(base.optionalSkills, ['shorts']);
   const { presets, problems } = presetCatalog(project);
   assert.deepEqual(problems, {});
@@ -60,7 +60,8 @@ test('all built-in presets resolve video-editor with its core and model-invocabl
     const entry = skillCatalog(project).find(s => s.name === 'shorts');
     assert.equal(entry?.filePath, shorts);
     if (entry) assert.equal(entry.disableModelInvocation, state === 'hidden');
-    const expected = state === 'visible' ? ['fluent-korean', 'shorts'] : ['fluent-korean'];
+    const listed = ['fluent-korean', 'video-brief', 'code-video-production'];
+    const expected = state === 'visible' ? [...listed, 'shorts'] : listed;
     assert.equal(await tool('video-editor'),
       `video-editor default skills: ${expected.join(', ')}; core skills already in its prompt (do not list them): video-edit-process`);
     for (const [preset, roles] of Object.entries(presets)) {
@@ -124,7 +125,7 @@ test('a failed catalog scan is reused and falls back to required skill names', t
   assert.throws(() => skillCatalog(project), { code: 'ERR_INVALID_FILE_URL_PATH' });
   const catalog = roleSkillCatalog(project);
   const agent = roleAgent('mix', 'video-editor', editor, 'main', repo, catalog);
-  assert.deepEqual(agent.skills, ['fluent-korean', 'video-edit-process']);
+  assert.deepEqual(agent.skills, ['fluent-korean', 'video-brief', 'code-video-production', 'video-edit-process']);
   const failedScan = catalog();
   assert.deepEqual(failedScan, []);
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -139,6 +140,7 @@ test('lead and main mode route finished videos to video-editor only when present
     assert.ok(line);
     assert.match(line, /camera and screen recordings and rendered assets into finished videos/);
     assert.match(line, /2D animation in OpenToonz to animator, UI motion to motion-designer and 3D rendering to modeler/);
+    assert.match(line, /have video-editor write VIDEO\.md first \(it alone edits it\).*shot IDs.*shots drawn with ffmpeg filters or scripts stay with video-editor/);
     assert.ok(!routingGuide({ mix: { task: presets.mix.task } }, 'mix', prefix).includes(`${prefix}video-editor:`));
   }
 });
