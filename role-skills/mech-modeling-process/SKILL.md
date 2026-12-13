@@ -40,7 +40,7 @@ this process for mechanical sub-parts and their fit and motion.
 - Refine one assembly at a time, each starting from the blockout pivots
   and matching the hero part's level of detail. Keep each assembly in its own collection and its
   own build script, so it can be rebuilt alone.
-- Use `forma-hard-surface` for gears, keys, axles, bearings, guards, or holed plates when it suits
+- Use `sculta-hard-surface` for gears, keys, axles, bearings, guards, or holed plates when it suits
   the part and the brief allows outside tools. Finish and check the imported parts in Blender.
 - Integrate the assemblies into one scene. Compare object counts, transforms, and vertex positions
   against the saved assemblies to catch unintended changes, including changes to the hero part.

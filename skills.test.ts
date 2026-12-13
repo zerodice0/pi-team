@@ -31,7 +31,7 @@ test('modeler lists Blender procedures, parts and reconstruction skills without 
   const blenderEntry = fileURLToPath(new URL('./blender-mcp/extension.ts', import.meta.url));
   for (const mode of ['team', 'main'] as const) {
     const agent = roleAgent('mix', 'modeler', item, mode);
-    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, ...common, 'forma-hard-surface', ...reconstruction].sort());
+    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, ...common, 'sculta-hard-surface', ...reconstruction].sort());
     assert.doesNotMatch(agent.systemPrompt, /Core skill (?:reference-to-3d|atlas-uv-fitting):|~\/\.agents\/skills/);
     assert.match(agent.systemPrompt, /Core skill blender-core:[\s\S]*\|[^\n]*blender-asset-qa/);
     assert.match(agent.systemPrompt, /Core skill model-delivery-checks:/);
@@ -42,14 +42,14 @@ test('modeler lists Blender procedures, parts and reconstruction skills without 
     assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
     assert.ok(blenderTools.every(tool => agent.tools.includes(toolName(tool))));
     assert.ok(agent.memberExtensions.includes(blenderEntry));
-    for (const name of [...procedures, ...common, 'forma-hard-surface']) {
+    for (const name of [...procedures, ...common, 'sculta-hard-surface']) {
       const body = readFileSync(join(roleSkillsDir, name, 'SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
       assert.ok(!agent.systemPrompt.includes(body), `${name} must not be inlined`);
     }
   }
   const local = loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: [roleSkillsDir], includeDefaults: false }).skills;
   for (const name of collisions) assert.equal(local.find(s => s.name === name)?.filePath, join(blenderSkillsDir, name, 'SKILL.md'));
-  for (const name of [...procedures, ...common, 'forma-hard-surface']) {
+  for (const name of [...procedures, ...common, 'sculta-hard-surface']) {
     assert.equal(local.find(s => s.name === name)?.filePath, join(roleSkillsDir, name, 'SKILL.md'));
   }
 });

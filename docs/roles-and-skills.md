@@ -4,7 +4,7 @@
 
 ## 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `forma-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, `video-edit-process`, `video-brief`, `code-video-production`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `sculta-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, `video-edit-process`, `video-brief`, `code-video-production`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
 기준 이미지에서 에셋을 재현하는 `cc-blender` 묶음에는 [RobLe3/cc-blender-skill](https://github.com/RobLe3/cc-blender-skill)의 스킬 21개가 들어 있습니다. [MIT 라이선스](../role-skills/cc-blender/LICENSE)를 따릅니다. 가져온 커밋과 pi-team에 맞게 바꾼 내용은 [출처 및 갱신 안내](../role-skills/cc-blender/PROVENANCE.md)에 기록했습니다.
 
@@ -101,7 +101,7 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 
 제작 계획과 시각 비교 절차는 위의 전문 절차(`reference-to-3d`, 캐릭터, 메카, 환경)를 대체하지 않습니다. 전문 절차의 순서, 기준, 기록이 우선이며 공통 절차는 빠진 부분만 보완합니다. 같은 기록이나 렌더를 중복해서 만들지 않습니다. 예를 들어 환경 장면은 `environment-shot-stages`의 여덟 단계 렌더를 해당 단계의 비교에 그대로 씁니다. 이 두 절차는 임의의 폴리곤 한도, 고정 점수, 수정 횟수를 정하지 않습니다. 기본 preset은 `modeler`의 프롬프트에서 이 두 스킬을 읽을 시점을 안내합니다.
 
-외부 도구를 금지하지 않은 작업에서는 기어, 키, 축, 베어링, 가드, 구멍을 낸 판 같은 부품을 `forma-hard-surface`에 따라 [Forma](https://github.com/wrong-nebula/forma)(`forma-3d@0.4.5`)로 만들고 Blender에서 마무리할 수 있습니다. Forma는 GPL-3.0-or-later이므로 저장소에 포함하지 않고 외부 명령으로만 실행합니다.
+외부 도구를 금지하지 않은 작업에서는 기어, 키, 축, 베어링, 가드, 구멍을 낸 판 같은 부품을 `sculta-hard-surface`에 따라 [Sculta](https://github.com/wrong-nebula/sculta) 0.4.6(npm `sculta-3d@0.4.6`)으로 만들고 Blender에서 마무리할 수 있습니다. `sculta --version`이 `sculta 0.4.6`을 출력하면 설치본을 씁니다. 명령을 찾을 수 없거나 버전이 다르면 `npx -y sculta-3d@0.4.6`으로 실행합니다. Sculta는 GPL-3.0-or-later이므로 저장소에 포함하지 않고 외부 명령으로만 실행합니다. 캐릭터와 유기적 형태, 리깅, 애니메이션은 이전처럼 Blender에서 만듭니다.
 
 ## 팀원 전용 MCP 서버
 
