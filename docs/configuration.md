@@ -114,9 +114,9 @@ export PI_CACHE_RETENTION=long
 
 | preset | 팀장(orchestrator) | 구성원 | 용도 |
 |---|---|---|---|
-| `mix` | opus:high → sol:xhigh | 구현은 Codex 우선(task와 구현 역할 sol:high → sonnet:high, scout luna:max → haiku:medium), `modeler`는 astra:high → opus:high, 설계·검토·문서는 Claude 우선(opus:high → sol:high) | 두 계정을 고루 쓸 때 |
-| `advanced` | fable:high → opus:high | `mix`와 같음 | 더 강한 팀장이 필요할 때 |
-| `mix-gemini` | opus:high → sol:xhigh | `task`는 Gemini 4 Neon `high`(agy), 이미지 생성·편집을 맡는 선택 역할 `agy` 추가, 나머지는 `mix`와 같음 | 범용 구현과 이미지 생성·편집에 Antigravity CLI를 쓸 때 |
+| `mix` | astra:high → opus:high | 일반 작업(`task`)은 sonnet:high → sol:high, 전문 개발·QA는 sol:high → sonnet:high, 코드·보안 검토와 디자인·문서는 opus:high → sol:high, 모델링은 astra:high → opus:high, 조사는 luna:max → haiku:medium, 설계는 Fable 우선 | Codex와 Claude를 함께 쓸 때 |
+| `advanced` | fable:high → opus:high | `task`는 sol:high → sonnet:high, 나머지는 `mix`와 같음 | Fable이 조율을 맡을 때 |
+| `mix-gemini` | opus:high → sol:xhigh | `task`는 Gemini 4 Neon `high`(agy), 선택 역할 `agy`로 이미지 생성·편집, 나머지는 `mix`와 같음 | 범용 구현과 이미지 생성·편집에 Antigravity CLI를 쓸 때 |
 | `gemini` | sol:xhigh → opus:high | `task`는 Gemini 4 Neon `high`(agy), `frontend-dev`·`mobile-dev`·`game-dev`·`cloud-dev`는 Gemini 4 Carbon `high`(agy), 나머지는 `mix`와 같음 | 범용 구현과 전문 개발에 Google AI Pro를 쓸 때 |
 | `claude` | opus:high | task와 구현 역할 sonnet:high → opus:high, 설계·검토 opus:high, scout haiku, image 역할 없음 | Claude 계정만 쓸 때 |
 | `claude-advanced` | fable:xhigh → opus:xhigh | opus·sonnet, image 역할 없음 | Claude만 쓰면서 더 강한 팀이 필요할 때 |

@@ -379,15 +379,15 @@
     },
     "mix": {
       "extends": "base",
-      "description": "Claude lead and reviewers, Codex builders and task members, each falling back to the other account.",
+      "description": "Astra lead and modeler, Sonnet task members, Sol developers and QA, Opus reviewers.",
       "slots": {
         "lead": [
-          "opus:high",
-          "sol:xhigh"
+          "astra:high",
+          "opus:high"
         ],
         "task": [
-          "sol:high",
-          "sonnet:high"
+          "sonnet:high",
+          "sol:high"
         ],
         "build": [
           "sol:high",
@@ -425,17 +425,27 @@
     },
     "advanced": {
       "extends": "mix",
-      "description": "mix with a Fable lead.",
+      "description": "Fable lead, Opus reviewers, and Sol builders.",
       "slots": {
         "lead": [
           "fable:high",
           "opus:high"
+        ],
+        "task": [
+          "sol:high",
+          "sonnet:high"
         ]
       }
     },
     "mix-gemini": {
       "extends": "mix",
-      "description": "mix with Gemini 4 Neon for task members and an optional agy role for image generation and editing, both through Antigravity CLI.",
+      "description": "Opus lead and reviewers, Gemini 4 Neon task members and optional agy image generation and editing through Antigravity CLI.",
+      "slots": {
+        "lead": [
+          "opus:high",
+          "sol:xhigh"
+        ]
+      },
       "roles": {
         "task": {
           "models": [],

@@ -384,7 +384,7 @@ test('tabs keep temporary session adjustments separate from staged device edits'
   assert.match(ui.render(), /existing teams keep their captured preset/);
   assert.doesNotMatch(ui.render(), /unsaved changes/);
   assert.equal(readOverrides(scope).task.level, 'low');
-  assert.deepEqual(readHostPresetFile(), { version: 2, presets: { mix: { slots: { lead: ['opus:high', 'opus:minimal'] } } } });
+  assert.deepEqual(readHostPresetFile(), { version: 2, presets: { mix: { slots: { lead: ['astra:high', 'opus:minimal'] } } } });
   ui.key(tab, esc);
   await closed;
 });

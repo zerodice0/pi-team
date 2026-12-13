@@ -58,17 +58,25 @@ test('codex has an Astra lead and no separate codex-advanced preset', () => {
   assert.deepEqual(baseline.codex.orchestrator.models, ['openai-codex/gpt-6.3-astra:high', 'openai-codex/gpt-6.2-sol:xhigh']);
 });
 
-test('mix keeps Claude lead priority with Codex task and implementation members and no mix-astra preset', () => {
+test('mix uses Astra for coordination, Sonnet for general tasks, Sol for development and Opus for review', () => {
   assert.equal(baseline['mix-astra'], undefined);
   const roles = baseline.mix;
   const sol = 'openai-codex/gpt-6.2-sol:high';
   const sonnet = 'anthropic/claude-sonnet-5-5:high';
-  assert.deepEqual(roles.orchestrator.models, ['anthropic/claude-opus-5-5:high', 'openai-codex/gpt-6.2-sol:xhigh']);
-  assert.deepEqual(roles.task.models, [sol, sonnet]);
+  const astra = 'openai-codex/gpt-6.3-astra:high';
+  const opus = 'anthropic/claude-opus-5-5:high';
+  assert.deepEqual(roles.orchestrator.models, [astra, opus]);
+  assert.deepEqual(roles.modeler.models, [astra, opus]);
+  assert.deepEqual(roles.task.models, [sonnet, sol]);
   for (const role of ['frontend-dev', 'mobile-dev', 'game-dev', 'cloud-dev', 'qa-tester']) {
     assert.deepEqual(roles[role].models, [sol, sonnet], role);
   }
-  assert.deepEqual(roles.modeler.models, ['openai-codex/gpt-6.3-astra:high', 'anthropic/claude-opus-5-5:high']);
+  assert.deepEqual(roles.planner.models, ['anthropic/claude-fable-5-2:high', opus, sol]);
+  for (const role of ['reviewer', 'security-reviewer', 'ui-designer', 'flutter-designer', 'tech-writer']) {
+    assert.deepEqual(roles[role].models, [opus, sol], role);
+  }
+  assert.deepEqual(baseline.advanced.orchestrator.models, ['anthropic/claude-fable-5-2:high', opus]);
+  assert.deepEqual(baseline.advanced.task.models, [sol, sonnet]);
 });
 
 test('only UX reviewers can opt into unslop-anything and remain read-only with it installed', t => {
