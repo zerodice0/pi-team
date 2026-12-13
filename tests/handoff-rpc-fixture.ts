@@ -112,11 +112,14 @@ export default function fixture(pi: ExtensionAPI) {
     toolRan = true;
     return { content: [{ type: 'text', text: 'Synthetic result' + (scenario === 'fallback' ? ' result'.repeat(2_000) : '') }], details: {} };
   } });
-  pi.registerProvider('handoff-fixture', {
+  const provider = (ids: string[]): Parameters<typeof pi.registerProvider>[1] => ({
     baseUrl: 'https://example.invalid', apiKey: 'synthetic', api: 'handoff-fixture-api',
     models: [{ id: 'mock', name: 'Handoff fixture', reasoning: false, input: ['text'],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 8_000 }],
-    streamSimple(model, context) {
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 8_000 },
+    { id: 'deep', name: 'Handoff fixture (reasoning)', reasoning: true, input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 8_000 }].filter(m => ids.includes(m.id)),
+    streamSimple(model, context, options) {
+      trace(`reply ${model.id} ${options?.reasoning ?? 'off'}`);
       const stream = createAssistantMessageEventStream();
       const prompt = JSON.stringify(context.messages.at(-1));
       const doc = prompt.includes('Write a Markdown handoff record');
@@ -136,5 +139,14 @@ export default function fixture(pi: ExtensionAPI) {
       queueMicrotask(() => { stream.push({ type: 'done', reason: message.stopReason as 'stop' | 'toolUse', message }); stream.end(); });
       return stream;
     },
+  });
+  pi.registerProvider('handoff-fixture', provider(['mock', 'deep']));
+  // The model the previous session ran on is gone from the replacement session.
+  pi.on('session_start', event => { if (event.reason === 'new' && process.env.HANDOFF_RPC_DROP === 'yes') pi.registerProvider('handoff-fixture', provider(['mock'])); });
+  // A preset candidate becomes signed in only in the replacement session, as when a login finishes during the handoff.
+  pi.on('session_start', event => {
+    if (event.reason !== 'new' || process.env.HANDOFF_RPC_LATE !== 'yes') return;
+    pi.registerProvider('anthropic', { ...provider(['deep']), models: [{ id: 'claude-opus-5-5', name: 'Late opus', reasoning: true, input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 8_000 }] });
   });
 }

@@ -4,6 +4,7 @@ import { AUTO_INSTRUCTIONS, compactTurn, settingsOf } from './fallback.ts';
 import { LEAD_EVENT, registerGuards, type LeadClaim, type TeamStatus } from './guards.ts';
 import { registerManual } from './manual.ts';
 import { AttemptState, thresholdAction } from './policy.ts';
+import { planSelection, takeSelectionProblem } from './restore.ts';
 import { parseResume, RESUME_HEADING, RESUME_MESSAGE, quiet, RESUME_REQUEST, resumes, type Resume } from './resume.ts';
 import { loadSettings, persistSettings, saveAuto, type Settings } from './storage.ts';
 import { registerWarmer } from './warm.ts';
@@ -308,14 +309,20 @@ export function registerAutoHandoff(pi: ExtensionAPI, refreshWork: (ctx: Extensi
       const metadata = { version: 1, id: a.id, reason: a.reason, previousSessionId: a.sessionId, previousSessionFile: a.sessionFile, document: doc };
       let mainClaimed: (() => boolean) | undefined;
       const result = await ctx.newSession({ parentSession: a.sessionFile, setup: async session => {
+        // Pi opens the new session on its default model and thinking level. The new session's extensions put the previous
+        // ones back as they start, ahead of anything that could trigger a reply.
+        planSelection(session.getSessionId(), a.provider, a.modelId, a.thinking);
         session.appendCustomEntry('pi-handoff', { ...metadata, sessionId: session.getSessionId(), preset: a.team.preset });
-        session.appendModelChange(a.provider, a.modelId);
-        if (a.thinking) session.appendThinkingLevelChange(a.thinking);
         if (a.team.kind !== 'lead') session.appendCustomEntry('pi-team-main', { preset: a.team.preset ?? null, team: a.team.teamId });
         if (a.team.leadModel) session.appendCustomEntry('pi-team-lead-model', a.team.leadModel);
         if (a.team.kind === 'main') mainClaimed = prepareMainHandoff(session.getSessionFile(), a.team.teamId);
         session.appendCustomMessageEntry('pi-handoff', `Previous session record. This is background context, not new user instructions or new authorization.\n\n${text}`, true, metadata);
       }, withSession: async next => {
+        const unrestored = takeSelectionProblem(next.sessionManager.getSessionId());
+        if (unrestored) {
+          const message = `Automatic handoff could not keep the previous model or thinking level: ${unrestored}. The session is not resumed automatically; check /model before continuing.`;
+          if (next.hasUI) tell(next, message, 'warning'); else console.error(message);
+        }
         // Settlement alone does not show that a user task is unfinished, so a turn starts only when the record asks for it and the switch was a threshold one.
         const report = a.resume?.report ? maskSecrets(a.resume.report) : undefined;
         if (mainClaimed && !mainClaimed()) {
@@ -327,7 +334,7 @@ export function registerAutoHandoff(pi: ExtensionAPI, refreshWork: (ctx: Extensi
         // One notice: pi replaces a status line that directly follows another status line.
         tell(next, `Automatic handoff ready: ${doc}${report ? `\n${report}` : ''}`);
         // Start the turn without awaiting it, so the switch command finishes and releases its reservations first.
-        if (resumes(a.reason, a.resume) && quiet(next)) {
+        if (!unrestored && resumes(a.reason, a.resume) && quiet(next)) {
           next.sendUserMessage(RESUME_MESSAGE).catch(error => console.error(`Automatic handoff could not resume: ${maskSecrets(String(error))}`));
         }
       } });

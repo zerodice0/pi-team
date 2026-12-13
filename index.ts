@@ -28,6 +28,7 @@ import { registerLeadRoute } from './lead-route.ts';
 import { leadCompaction } from './compact.ts';
 import { handoffClaimed, registerHandoffStatus } from './handoff.ts';
 import { registerAutoHandoff } from './handoff/auto.ts';
+import { registerSelectionRestore } from './handoff/restore.ts';
 import { asker, lostCloses } from './requests.ts';
 import { goneNotice, mainCloseTool, registerCloseNotices } from './close-actions.ts';
 import { goneTeams } from './team-closure.ts';
@@ -355,6 +356,8 @@ interface Wiring { agy: AgySupport; team?: Team; configCwd: string; presets: Ret
   sender: () => Address | undefined; refresh: () => void; panel: ReturnType<typeof teamPanel> }
 export default async function piTeam(pi: ExtensionAPI) {
   if (isMemberProcess()) return; // The required child extension owns member mode.
+  // First, so an automatic handoff's model is back before any session_start handler below can start a reply.
+  registerSelectionRestore(pi);
   const argv = process.argv.slice(2);
   if (standaloneRetro(argv)) {
     // A one-shot read-only export must not create a main team or prune records at startup.
@@ -567,8 +570,9 @@ async function wireLead(pi: ExtensionAPI, team: Team, w: Wiring) {
     const work = runs.blockers();
     const noRun = !members(team.id).some(isLive) && !work.activeRuns;
     const clear = noRun && !work.undeliveredResults && leadDecision.handoffClear(ctx) && handoffMail(action);
-    const leadLevel = level();
-    const model = ctx.model && leadLevel ? { model: `${ctx.model.provider}/${ctx.model.id}`, level: ctx.thinkingLevel ?? leadLevel } : undefined;
+    // The level the lead actually runs on counts even when it never picked a model (no signed-in candidate at start).
+    const leadLevel = ctx.thinkingLevel ?? level();
+    const model = ctx.model && leadLevel ? { model: `${ctx.model.provider}/${ctx.model.id}`, level: leadLevel } : undefined;
     return { kind: 'lead', clear, noRun, leadModel: model };
   });
   pi.on('session_start', () => { try { syncHerdrLabel(getTeam(team.id) ?? team); } catch { /* display only */ } });
