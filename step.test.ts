@@ -1,3 +1,4 @@
+import './test-isolation.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { displayedTask, isRevivalNotice, maskSecrets, memberStep, summarizeStep, taskLabel } from './step.ts';

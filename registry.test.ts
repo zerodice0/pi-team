@@ -1,3 +1,4 @@
+import './test-isolation.ts';
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';

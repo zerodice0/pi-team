@@ -125,7 +125,7 @@ MIT
 
 ## Tests
 
-Node 테스트는 격리된 홈과 agent 디렉터리에서 실행합니다. 테스트 preload는 호스트 agent 디렉터리를 거부합니다. RPC 테스트는 시나리오마다 임시 홈과 agent 디렉터리, 별도 Pi 프로세스, 합성 모델을 사용합니다. API 키는 필요하지 않습니다.
+Node 테스트는 격리된 홈과 agent 디렉터리에서 실행합니다. 테스트 preload는 호스트 agent 디렉터리를 거부합니다. 모든 `*.test.ts`는 첫 줄에서 `test-isolation.ts`를 불러와, `node --test x.test.ts`처럼 직접 실행해도 HOME이나 agent 디렉터리가 임시 디렉터리 밖이면 테스트 본문과 준비 코드가 실행되기 전에 멈춥니다. 직접 돌릴 때는 `npm test -- x.test.ts`를 쓰세요. RPC 테스트는 시나리오마다 임시 홈과 agent 디렉터리, 별도 Pi 프로세스, 합성 모델을 사용합니다. API 키는 필요하지 않습니다.
 
 `npm test`는 아래 절차 가운데 Node 테스트 부분을 한 번에 실행합니다. 임시 홈과 agent 디렉터리를 만들고 Herdr 환경 변수와 pi-team 구성원 환경 변수를 비운 채 `test-preload.ts`와 함께 `*.test.ts` 전체를 돌린 뒤 임시 디렉터리를 지웁니다. 인자를 붙이면 `node --test`에 그대로 전달합니다(예: `npm test -- team-surfaces.test.ts`). 타입 검사는 `npm run typecheck`입니다. `npm test`는 `tests/handoff-rpc.py`를 실행하지 않으므로 이 스크립트는 따로 돌립니다.
 

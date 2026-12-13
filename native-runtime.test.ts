@@ -1,3 +1,4 @@
+import './test-isolation.ts';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';

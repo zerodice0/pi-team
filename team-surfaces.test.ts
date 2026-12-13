@@ -1,3 +1,4 @@
+import './test-isolation.ts';
 import { fileURLToPath } from 'node:url';
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';

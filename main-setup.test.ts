@@ -1,3 +1,4 @@
+import './test-isolation.ts';
 import { assertTempRegistry } from './test-agent-dir.ts';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';

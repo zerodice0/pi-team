@@ -1,3 +1,4 @@
+import './test-isolation.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { minComparableUses, skillHitLines, skillHitSummary, skillHits, skillSearchFrom, type SkillSearchRecord } from './skill-hits.ts';

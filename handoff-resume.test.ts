@@ -1,3 +1,4 @@
+import './test-isolation.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseResume, quiet, RESUME_MESSAGE, RESUME_REQUEST, resumes } from './handoff/resume.ts';

@@ -32,3 +32,15 @@ export function assertTempRegistry(root: string, expectedAgentDir: string) {
   assertTempAgentDir(dirname(root), expectedAgentDir);
   assertTempAgentDir(root);
 }
+
+// Tests must run with both HOME and the agent directory beneath the system temp directory (npm test does this).
+export function assertIsolatedTestEnvironment(agentDir: string) {
+  const home = canonical(resolve(homedir()));
+  if (!inside(realpathSync(tmpdir()), home)) {
+    throw new Error(`pi-team tests refuse to run with a non-temporary home directory: ${homedir()}. Run them with \`npm test\` (optionally \`npm test -- <file>.test.ts\`), which sets an isolated HOME and PI_CODING_AGENT_DIR.`);
+  }
+  try { assertTempRegistry(join(agentDir, 'teams'), agentDir); }
+  catch (err) {
+    throw new Error(`${(err as Error).message} Run the tests with \`npm test\` (optionally \`npm test -- <file>.test.ts\`), which sets an isolated HOME and PI_CODING_AGENT_DIR.`);
+  }
+}

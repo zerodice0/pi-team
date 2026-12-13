@@ -1,3 +1,4 @@
+import './test-isolation.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mainLeadLive, mainPruneReason, mainRecord, mainTeamId, processIdentity } from './main-team.ts';
