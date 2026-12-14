@@ -92,14 +92,28 @@ export function registerTeamSkills(pi: ExtensionAPI, roles: Record<string, Role>
 // A lead that reads, builds or checks by itself pays for its whole context on every call: on
 // 2026-11-26 a lead with a 250k context ran bash 247 times, 78% of its cost. Small work is the lead's
 // own, but a burst of calls means a job has outgrown it; say so once in a while. Shown to the user too.
-function watchDirectWork(pi: ExtensionAPI) {
+// The main session in main mode pays the same way and gets the same count; without `active` the watcher
+// always counts (a lead). With it, calls count only while it returns true, and `reset` (a mode or
+// preset change) or a different session starts a fresh count, so work from before is never carried over.
+function watchDirectWork(pi: ExtensionAPI, options: { active?: () => boolean } = {}) {
   const limit = Number(process.env.PI_TEAM_LEAD_DIRECT_WARN ?? 10);
-  if (!(limit > 0)) return;
+  const noop = { reset() {} };
+  if (!(limit > 0)) return noop;
   const window = 10 * 60_000;
   const quiet = 30 * 60_000;
+  const main = !!options.active;
   let calls: { at: number; tool: string }[] = [];
   let warnedAt = 0;
+  let session: string | undefined;
   const timed = new Map<string, unknown>();
+  const reset = () => { calls = []; warnedAt = 0; timed.clear(); };
+  // False when this call must not count: not in the watched mode, or the session changed since the last count.
+  const counting = (ctx: ExtensionContext) => {
+    const id = ctx.sessionManager.getSessionId();
+    if (session !== id) { session = id; reset(); }
+    if (options.active && !options.active()) { reset(); return false; }
+    return true;
+  };
   const count = (tool: string, ctx: ExtensionContext) => {
     const now = Date.now();
     calls = [...calls.filter(c => now - c.at < window), { at: now, tool }];
@@ -107,19 +121,25 @@ function watchDirectWork(pi: ExtensionAPI) {
     warnedAt = now;
     const counts = calls.reduce<Record<string, number>>((m, c) => (m[c.tool] = (m[c.tool] ?? 0) + 1, m), {});
     const tokens = ctx.getContextUsage()?.tokens;
+    const advice = main
+      ? 'That is past small work: delegate it with member_run to the role whose field fits, with what you found so far (paths, findings, what failed), or resume the member that did the last round, and work from its summary. Builds, long-running tests, device runs and long logs always go to a member. Quick one-off questions and edits stay yours.'
+      : 'That is past small work: brief the member whose field fits with what you found so far (paths, findings, what failed), or resume the member that did the last round, and work from its summary. Builds, long-running tests, device runs and long logs always go to a member.';
     pi.sendMessage({ customType: 'pi-team-lean', display: true, details: { counts },
-      content: `pi-team: you ran ${calls.length} tool calls yourself in the last 10 minutes (${Object.entries(counts).map(([t, n]) => `${t} ${n}`).join(', ')})${tokens ? ` with a ${Math.round(tokens / 1000)}k-token context that every call re-reads` : ''}. That is past small work: brief the member whose field fits with what you found so far (paths, findings, what failed), or resume the member that did the last round, and work from its summary. Builds, long-running tests, device runs and long logs always go to a member.` },
+      content: `pi-team: you ran ${calls.length} tool calls yourself in the last 10 minutes (${Object.entries(counts).map(([t, n]) => `${t} ${n}`).join(', ')})${tokens ? ` with a ${Math.round(tokens / 1000)}k-token context that every call re-reads` : ''}. ${advice}` },
     { deliverAs: 'steer' });
     calls = [];
   };
+  pi.on('session_start', (_event, ctx) => { session = ctx.sessionManager.getSessionId(); reset(); });
   pi.on('tool_execution_start', (e, ctx) => {
+    if (!counting(ctx)) return;
     if (directWork(e.toolName, e.args)) count(e.toolName, ctx);
     else if (leadCheckMayRunLong(e.toolName, e.args)) timed.set(e.toolCallId, e.args);
   });
   pi.on('tool_execution_end', (e, ctx) => {
-    if (timed.has(e.toolCallId) && e.durationMs !== undefined && directWork(e.toolName, timed.get(e.toolCallId), e.durationMs)) count(e.toolName, ctx);
+    if (timed.has(e.toolCallId) && counting(ctx) && e.durationMs !== undefined && directWork(e.toolName, timed.get(e.toolCallId), e.durationMs)) count(e.toolName, ctx);
     timed.delete(e.toolCallId);
   });
+  return { reset };
 }
 function teamStatus(ctx: ExtensionContext, select?: string) {
   const closing = ({ closing }: ReturnType<typeof status>) => closing && { close: closing.kind, closeReason: closing.reason };
@@ -395,9 +415,11 @@ export default async function piTeam(pi: ExtensionAPI) {
   const panel = teamPanel(pi, team?.id);
   memberViewer(pi, { team: () => team?.id ?? main?.owner()?.team });
   const sender = () => main?.owner();
+  // A plain session's main mode counts its own direct work like a lead does; `main` is read lazily, once events flow.
+  const direct = team ? undefined : watchDirectWork(pi, { active: () => !!main?.preset() });
   const mainMail = targets ? mainMailTools(pi, sender) : undefined;
   const mainClose = targets ? mainCloseTool(pi, refresh) : undefined;
-  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, on => { mainMail.mode(on); mainClose?.mode(on); }, refresh);
+  const main: ReturnType<typeof mainMode> | undefined = mainMail && mainMode(pi, () => presetCatalog(configCwd), configCwd, on => { mainMail.mode(on); mainClose?.mode(on); direct?.reset(); }, refresh);
   const wiring: Wiring = { agy, team, configCwd, presets, targets, main, mainMail, mainClose, sender, refresh, panel };
   // Only one of these applies. Their session_start handlers run in registration order, after the widget's and main mode's above and before anything registered below.
   if (team) lead = await wireLead(pi, team, wiring); else wireMain(pi, wiring);
