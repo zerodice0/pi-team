@@ -68,10 +68,10 @@ export function endRun(team: string, runId: string, how: Ending): Promise<void> 
     if (!await signal('SIGTERM')) { await record(team, runId, how, false); return; }
     await sleep(killTiming.killGraceMs);
     if (await signal('SIGKILL')) {
-      // SIGKILL cannot be caught; the process is gone within moments.
+      // A zombie can report 'unknown' until reaped. Keep yielding so record() can confirm 'gone'.
       for (let i = 0; i < 40; i++) {
         const status = readStatus(team, runId);
-        if (await checkProcess(status?.pid, status?.identity) !== 'same') break;
+        if (await checkProcess(status?.pid, status?.identity) === 'gone') break;
         await sleep(50);
       }
     }
