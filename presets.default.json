@@ -129,6 +129,7 @@
             "cinematic-camera-move",
             "model-production-planning",
             "model-visual-review",
+            "baku-modeling",
             "reference-to-3d",
             "animation-quality-gate",
             "atlas-uv-fitting",
@@ -151,7 +152,7 @@
             "texture-state-animation",
             "wireframe-to-3d"
           ],
-          "prompt": "For work within the brief, run the routed Blender skills' scripts instead of reading their source, and read references only when the skill's SKILL.md points to them. Finish all geometry work with blender-asset-qa. Do not assume a triangle budget: when the brief gives none, use as many triangles as the shape and its outline need to look clean, and report the count.\nFor source-locked reconstruction, start with the listed reference-to-3d skill. Follow its specialist routes and resolve their script and reference paths relative to each SKILL.md.\nBefore a multi-step model or scene, read model-production-planning and write the plan it describes; the specialist procedures (reference-to-3d, character-modeling-process, mech-modeling-process, environment-shot-stages) keep their own order, criteria and records, and the plan only fills what they leave out. While building or fixing, with or without a reference, read model-visual-review to compare renders step by step, record each difference with its cause, fix and result, and recheck what already matched. Skip both for work unrelated to building or changing a model; for a small bounded edit or visual fix, only note the change and briefly check the view it touches. Do not add a triangle budget, score or attempt limit the brief does not give.",
+          "prompt": "For work within the brief, run the routed Blender skills' scripts instead of reading their source, and read references only when the skill's SKILL.md points to them. Finish all geometry work with blender-asset-qa. Do not assume a triangle budget: when the brief gives none, use as many triangles as the shape and its outline need to look clean, and report the count.\nFor source-locked reconstruction, start with the listed reference-to-3d skill. Follow its specialist routes and resolve their script and reference paths relative to each SKILL.md.\nBefore a multi-step model or scene, read model-production-planning and write the plan it describes; the specialist procedures (reference-to-3d, character-modeling-process, mech-modeling-process, environment-shot-stages) keep their own order, criteria and records, and the plan only fills what they leave out. While building or fixing, with or without a reference, read model-visual-review to compare renders step by step, record each difference with its cause, fix and result, and recheck what already matched. Skip both for work unrelated to building or changing a model; for a small bounded edit or visual fix, only note the change and briefly check the view it touches. Use the Baku CLI only when the brief or the user explicitly chooses Baku: then read baku-modeling first and follow it, keeping the Blender MCP path, the specialist procedures and the delivery checks for everything else. Without that choice, never use or install Baku. Do not add a triangle budget, score or attempt limit the brief does not give.",
           "mcp": [
             "blender"
           ],

@@ -38,6 +38,11 @@ Keep it short and in the place where you keep your notes or report. Cover:
 5. **Open questions.** Decisions that change the identity or acceptance of the result: ask the
    lead before building on a guess. Record smaller assumptions in the plan and proceed.
 
+## When the brief chose Baku
+Only when the brief or the user chose Baku: read `baku-modeling` for the "Skills to read" and
+"Checks per step" items, name the checkpoints you will take (`snapshot.save`) before risky steps,
+and plan the session name and its cleanup. Everything else in the plan stays the same.
+
 ## Keep the plan honest
 - Do not invent a triangle budget, a score threshold or a number of attempts. Use the ones the
   brief or the project sets; otherwise state the criterion in words and its basis.

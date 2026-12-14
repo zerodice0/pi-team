@@ -43,6 +43,13 @@ you will make; the result after the change, from the same view.
 If a later step reveals a base problem, return to the step that caused it and redo the steps after
 it. Do not paint over it.
 
+## When the brief chose Baku
+Only when the brief or the user chose Baku (`baku-modeling`): make the same comparison with its
+tools. `render.frame` with a `reference` shows the render, the reference and their difference, and
+`camera.project` with `exact` and `occlusion` gives each named part's pixel bounds and what hides
+it, for the same views. Their numbers are diagnostics: they say where to look and catch a
+regression, and the pass conditions stay the ones above. Nothing else in this skill changes.
+
 ## Recheck after a fix
 - Re-render the same view and compare again with the reference.
 - Recheck what already matched: earlier landmarks, bounds, stage renders and the other views the

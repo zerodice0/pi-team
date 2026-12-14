@@ -4,7 +4,7 @@
 
 ## 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `sculta-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, `video-edit-process`, `video-brief`, `code-video-production`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `sculta-hard-surface`, `baku-modeling`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, `video-edit-process`, `video-brief`, `code-video-production`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
 
 기준 이미지에서 에셋을 재현하는 `cc-blender` 묶음에는 [RobLe3/cc-blender-skill](https://github.com/RobLe3/cc-blender-skill)의 스킬 21개가 들어 있습니다. [MIT 라이선스](../role-skills/cc-blender/LICENSE)를 따릅니다. 가져온 커밋과 pi-team에 맞게 바꾼 내용은 [출처 및 갱신 안내](../role-skills/cc-blender/PROVENANCE.md)에 기록했습니다.
 
@@ -102,6 +102,20 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 제작 계획과 시각 비교 절차는 위의 전문 절차(`reference-to-3d`, 캐릭터, 메카, 환경)를 대체하지 않습니다. 전문 절차의 순서, 기준, 기록이 우선이며 공통 절차는 빠진 부분만 보완합니다. 같은 기록이나 렌더를 중복해서 만들지 않습니다. 예를 들어 환경 장면은 `environment-shot-stages`의 여덟 단계 렌더를 해당 단계의 비교에 그대로 씁니다. 이 두 절차는 임의의 폴리곤 한도, 고정 점수, 수정 횟수를 정하지 않습니다. 기본 preset은 `modeler`의 프롬프트에서 이 두 스킬을 읽을 시점을 안내합니다.
 
 외부 도구를 금지하지 않은 작업에서는 기어, 키, 축, 베어링, 가드, 구멍을 낸 판 같은 부품을 `sculta-hard-surface`에 따라 [Sculta](https://github.com/wrong-nebula/sculta) 0.4.6(npm `sculta-3d@0.4.6`)으로 만들고 Blender에서 마무리할 수 있습니다. `sculta --version`이 `sculta 0.4.6`을 출력하면 설치본을 씁니다. 명령을 찾을 수 없거나 버전이 다르면 `npx -y sculta-3d@0.4.6`으로 실행합니다. Sculta는 GPL-3.0-or-later이므로 저장소에 포함하지 않고 외부 명령으로만 실행합니다. 캐릭터와 유기적 형태, 리깅, 애니메이션은 이전처럼 Blender에서 만듭니다.
+
+### 공식 Baku 선택 연동 (`baku-modeling`)
+
+`modeler`는 Baku의 공식 CLI(`ba`)로도 제작할 수 있습니다. 새 역할이나 새 MCP 서버를 만들지 않고, 기존 `modeler`에 `baku-modeling` 스킬 하나만 더했습니다. 브리프나 사용자가 Baku를 명시했을 때만 씁니다. 명시하지 않으면 지금처럼 Blender MCP와 `blender -b`로 작업하고 Baku를 설치하거나 실행하지 않습니다. Baku를 골랐는데 실행할 수 없으면 조용히 Blender MCP로 바꾸지 않고, 설치도 하지 않고, 멈춰서 보고합니다.
+
+- **선택 방법:** 브리프에 "Baku로 제작한다"를 적고, 필요하면 실행 파일(래퍼 가능), 설치된 공식 스킬 경로, 세션 이름을 함께 적습니다. 실행 파일은 브리프의 경로, 없으면 `PATH`의 `ba` 순서로 찾습니다. 공식 스킬은 브리프의 경로, 없으면 `ba` 실제 경로 옆의 표준 설치 위치(`../skills/baku/SKILL.md`), 없으면 `ba guide` 순서로 읽습니다.
+- **분담:** 제작, 렌더, 내보내기는 Baku 세션이 맡습니다. 기존 역할, `blender-core`, Blender MCP, 원화 전문 절차, `qa_check.py`, `audit_asset.py`, GLB 재수입 검증은 그대로이고, 저장한 파일을 대상으로 `blender -b`에서 실행합니다.
+- **원화 비교와 형상 분석:** `render.frame`의 `reference`로 원화와 렌더, 차이 패널을 한 번에 보고, `camera.project`(`exact`, `occlusion`)로 부품별 화면 좌표와 가림을 잽니다. 이 값들은 어디를 볼지 알려 주는 진단 정보입니다. 합격 기준은 브리프와 전문 절차가 정한 기준 그대로이고, 새 수치 기준을 만들지 않습니다.
+- **편집 실패 복구:** 스크립트는 기본으로 실패하면 되돌려집니다(`details.rolled_back`). 위험한 단계 전에 `snapshot.save`로 확인한 상태를 남기고, 실패 뒤에는 `snapshot.diff`로 되돌림을 확인하며, 이미 맞던 부분이 바뀌면 `snapshot.restore`로 복원합니다.
+- **세션 격리와 정리:** 작업마다 고유한 세션 이름을 쓰고 모든 호출에 `--session`을 붙입니다. 성공, 실패, 취소와 관계없이 자기 세션만 저장한 뒤 `session.shutdown`으로 끝내고 `ba daemon list`에서 사라졌는지 확인합니다. 다른 세션은 건드리지 않습니다.
+- **출력 한계:** 반환값이 32 KiB를 넘으면 `result`가 `null`이 되므로 `result_file`을 읽고, 큰 출력은 파일로 받습니다. 종료 코드를 가리는 파이프는 쓰지 않습니다.
+- **라이선스:** Baku는 GNU GPL v3이므로 저장소와 산출물에 소스나 공식 스킬을 복사하지 않고 외부 명령으로만 실행합니다.
+
+`model-production-planning`과 `model-visual-review`에는 "브리프가 Baku를 골랐을 때만" 읽는 짧은 절이 있고, 기존 내용은 바뀌지 않았습니다.
 
 ## 팀원 전용 MCP 서버
 

@@ -26,13 +26,14 @@ const reconstruction = [
 test('modeler lists Blender procedures, parts and reconstruction skills without inlining them', () => {
   const procedures = ['character-modeling-process', 'mech-modeling-process', 'environment-shot-stages', 'cinematic-camera-move'];
   const common = ['model-production-planning', 'model-visual-review'];
+  const optionalTools = ['sculta-hard-surface', 'baku-modeling'];
   const bundled = readdirSync(blenderSkillsDir).filter(name => name !== 'blender-core');
   assert.equal(bundled.length, 27);
   assert.deepEqual(item.core, ['blender-core', 'model-delivery-checks']);
   const blenderEntry = fileURLToPath(new URL('./blender-mcp/extension.ts', import.meta.url));
   for (const mode of ['team', 'main'] as const) {
     const agent = roleAgent('mix', 'modeler', item, mode);
-    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, ...common, 'sculta-hard-surface', ...reconstruction].sort());
+    assert.deepEqual([...agent.skills].sort(), [...bundled, ...procedures, ...common, ...optionalTools, ...reconstruction].sort());
     assert.doesNotMatch(agent.systemPrompt, /Core skill (?:reference-to-3d|atlas-uv-fitting):|~\/\.agents\/skills/);
     assert.match(agent.systemPrompt, /Core skill blender-core:[\s\S]*\|[^\n]*blender-asset-qa/);
     assert.match(agent.systemPrompt, /Core skill model-delivery-checks:/);
@@ -43,16 +44,54 @@ test('modeler lists Blender procedures, parts and reconstruction skills without 
     assert.ok(agent.systemPrompt.includes(`Use ${blenderSkillsDir} for <skills_dir>`));
     assert.ok(blenderTools.every(tool => agent.tools.includes(toolName(tool))));
     assert.ok(agent.memberExtensions.includes(blenderEntry));
-    for (const name of [...procedures, ...common, 'sculta-hard-surface']) {
+    for (const name of [...procedures, ...common, ...optionalTools]) {
       const body = readFileSync(join(roleSkillsDir, name, 'SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
       assert.ok(!agent.systemPrompt.includes(body), `${name} must not be inlined`);
     }
   }
   const local = loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: [roleSkillsDir], includeDefaults: false }).skills;
   for (const name of collisions) assert.equal(local.find(s => s.name === name)?.filePath, join(blenderSkillsDir, name, 'SKILL.md'));
-  for (const name of [...procedures, ...common, 'sculta-hard-surface']) {
+  for (const name of [...procedures, ...common, ...optionalTools]) {
     assert.equal(local.find(s => s.name === name)?.filePath, join(roleSkillsDir, name, 'SKILL.md'));
   }
+});
+
+test('baku-modeling is an explicit-choice path with a runnable procedure and no diagnostic pass marks', () => {
+  const path = join(roleSkillsDir, 'baku-modeling', 'SKILL.md');
+  const content = readFileSync(path, 'utf8');
+  const text = content.replace(/\s+/g, ' ');
+  assert.match(content, /^---\nname: baku-modeling\ndescription: .+\n---\n/);
+  assert.match(text, /Use it only when the brief or the user names Baku/);
+  assert.match(text, /Do not install or update Baku, and do not quietly fall back to Blender MCP/);
+  assert.match(text, /the path the brief gives \(a wrapper is fine\), else `ba` on `PATH`/);
+  assert.match(text, /else the standard install layout `<install>\/skills\/baku\/SKILL\.md`[\s\S]*else `ba guide`/);
+  assert.match(text, /Read that whole `SKILL\.md`[\s\S]*read it again/);
+  for (const command of ['camera.project', 'snapshot.save', 'snapshot.diff', 'snapshot.restore', 'scene.overlaps', 'session.shutdown', 'daemon list', 'job.cancel', 'asset.export', 'scene.validate']) {
+    assert.ok(content.includes(command), `baku-modeling must cover ${command}`);
+  }
+  assert.match(text, /exact: true,[\s\S]*occlusion: true,/);
+  assert.match(text, /`summary\.added`, `changed` and `removed` as 0/);
+  assert.match(text, /`reference\.guide`[\s\S]*never a pass mark/);
+  assert.match(text, /Confirm `rolled_back: true`[\s\S]*retry only when `retryable` is true/);
+  assert.match(text, /Never run `daemon stop --all`, `daemon restart` or `session\.shutdown` on any other name/);
+  assert.match(text, /`result` is `null` above 32 KiB: read `result_file`/);
+  assert.match(text, /`blender -b` with `qa_check\.py` and `audit_asset\.py`/);
+  assert.doesNotMatch(content, /\/home\/|\.cache\/|baku-trial|baku-recheck|kidori/i);
+  assert.doesNotMatch(content, /\b\d+\s*(?:triangles|polygons|attempts|retries|rounds|px|pixels)\b/i);
+  assert.doesNotMatch(content, /\b(?:edge_overlap|mae8|rms_px)\s*(?:[<>]=?|=)\s*\d/);
+  const names = new Set([...item.skills ?? [], ...item.core ?? []]);
+  const routed = [...content.matchAll(/`((?:blender|model|reference|character|mech|environment)-[a-z0-9-]+)`/g)].map(([, skill]) => skill);
+  assert.ok(routed.includes('blender-asset-qa') && routed.includes('model-delivery-checks') && routed.includes('model-visual-review'));
+  for (const skill of routed) assert.ok(names.has(skill), `baku-modeling routes to unavailable skill ${skill}`);
+  for (const name of ['model-production-planning', 'model-visual-review']) {
+    const common = readFileSync(join(roleSkillsDir, name, 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    assert.match(common, /## When the brief chose Baku Only when the brief or the user chose Baku/, name);
+    assert.match(common, /baku-modeling/, name);
+  }
+  const prompt = item.prompt ?? '';
+  assert.match(prompt, /Use the Baku CLI only when the brief or the user explicitly chooses Baku: then read baku-modeling first/);
+  assert.match(prompt, /Without that choice, never use or install Baku/);
+  assert.deepEqual(item.mcp, ['blender']);
 });
 
 test('only the built-in modeler gets the reconstruction bundle and resolves it without host skills', t => {
