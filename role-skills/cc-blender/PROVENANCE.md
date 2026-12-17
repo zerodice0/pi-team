@@ -71,6 +71,14 @@ no longer cite recipe numbers from excluded skills. The standalone installation
 notes are labelled as not applicable to pi-team. `blender-uv-texturing` now
 advertises source-locked texture fitting, not general unwrap, baking or setup.
 
+`multiview_fit_report.py` and `landmark_fit_report.py` were tightened so a model cannot pass by omission.
+The fit report applies the 3% front and 5% other size limits and the 1.5% centre limit with integer arithmetic,
+fails empty masks and size mismatches (upstream resized the render), treats a missing template or render as a
+missing view, adds `--require-views`, and moves its comparison into `measure()`; its schema is `v2` with
+`pass_bbox_center` and `pass_bbox_size`, and `fit-repair-optimizer`'s queue reads the new `pass`. The landmark
+report rejects an empty source, duplicates and non-finite values, and its comparison is a reusable `compare()`.
+`model-delivery-checks/scripts/reference_checks.py` calls both.
+
 To update, compare the new upstream revision to these paths before replacing
 files. Keep the MIT notice, reapply the local routing changes, and update the
 `modeler` skill list and its tests if the dependency set changes.

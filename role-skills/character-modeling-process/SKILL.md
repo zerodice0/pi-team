@@ -31,6 +31,12 @@ and their fit and motion.
   pixels at the comparison size (or as a fraction of character height). Use the brief's tolerance
   if given; otherwise state the tolerance and its basis before comparing. Flag occluded landmarks
   and use the agreed priority view for conflicts, without hiding the errors in other views.
+- A projected center may be inside the head. For GLB reconstruction, use the registered part masks
+  to set `visible_parts` in the delivery spec before modeling. Check each eye separately in oblique
+  views, the beak or muzzle's vertical extent in front and horizontal extent in profile, and both
+  feet wherever the drawing shows them. Measure only visible pixels of each named mesh. Do not
+  count a separate outline as part of the fill. If a feature is painted onto another mesh, check
+  the actual color render instead and state that the object check does not isolate that feature.
 
 ## 3. Build and correct the bare body first
 - Block out the bare body and identity features. Keep separate parts editable. Render side by side

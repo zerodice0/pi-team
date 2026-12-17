@@ -38,7 +38,7 @@ Bbox and IoU are too coarse for final mascot/logo matching. This skill turns nam
 
 ## Script
 
-- `scripts/landmark_fit_report.py` compares two named-landmark JSON files and emits repair deltas.
+- `scripts/landmark_fit_report.py` compares two named-landmark JSON files and emits repair deltas (product minus source). An empty source, a duplicate or unnamed landmark, a landmark missing from the product, a non-finite value or a distance over tolerance cannot pass. A source landmark may carry its own `tolerance_px`; `x`,`y` or `xy` is accepted. Landmarks only in the product are listed as `extra_product` and do not fail.
 
 
 ## Landmark JSON schema

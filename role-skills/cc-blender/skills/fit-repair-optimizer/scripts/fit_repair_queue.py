@@ -30,10 +30,13 @@ def main():
             if abs(side_ratio-top_ratio) > 0.25:
                 conflict={'side_depth_height_ratio':side_ratio,'top_depth_width_ratio':top_ratio,'difference':abs(side_ratio-top_ratio)}
                 q.append(item('R0-source-conflict','0-source-conflict',['side','top'],'Orthographic depth ratios conflict',conflict,'Choose canonical policy before final rigid-model fitting: front+side, front+top, or corrected templates.','project decision / reference manifest','sequential-root',[], 'canonical_policy_recorded'))
+    # Required views with no comparison at all (missing template/render) are failures, not skips.
+    for v in fit.get('summary',{}).get('missing_views',[]):
+        q.append(item(f'R2-{v}-missing-view','2-geometry-fit',[v],'Required view has no template/render comparison',{'missing_view':v},f'Provide the {v} template and a flat silhouette render, then rerun multiview_fit_report.py.','validation inputs','validation', [], f'{v} present in the fit report and passing'))
     # Geometry failures
     for v, rep in views.items():
-        if not rep.get('pass_bbox_center_1p5pct', False) or not rep.get('pass_bbox_size_5pct', False):
-            q.append(item(f'R2-{v}-bbox','2-geometry-fit',[v],'View bbox center/size does not pass',{'center_drift_px':rep.get('bbox_center_drift_px'),'size_ratio':rep.get('bbox_size_ratio'),'reference_bbox':rep.get('reference_bbox'),'render_bbox':rep.get('render_bbox')},f'Adjust {v}-affecting recipe parameters only after source-conflict gate. Prefer geometry/depth parameters over camera tricks.','Blender recipe/object transforms','geometry', ['R0-source-conflict'] if conflict else [], f'{v} pass_bbox_center_1p5pct && pass_bbox_size_5pct'))
+        if not rep.get('pass', False):
+            q.append(item(f'R2-{v}-bbox','2-geometry-fit',[v],'View bbox center/size does not pass' if not rep.get('errors') else 'View could not be compared: '+'; '.join(rep['errors']),{'center_drift_px':rep.get('bbox_center_drift_px'),'size_ratio':rep.get('bbox_size_ratio'),'reference_bbox':rep.get('reference_bbox'),'render_bbox':rep.get('render_bbox'),'errors':rep.get('errors')},f'Adjust {v}-affecting recipe parameters only after source-conflict gate. Prefer geometry/depth parameters over camera tricks.','Blender recipe/object transforms','geometry', ['R0-source-conflict'] if conflict else [], f'{v} pass (bbox center and size within tolerance, no errors)'))
     if tex:
         # Pick iter06 if present else first.
         for key, data in tex.items():

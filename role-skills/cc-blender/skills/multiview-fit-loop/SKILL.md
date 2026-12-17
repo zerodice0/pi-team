@@ -34,8 +34,9 @@ Before forcing adjustments, check whether the supplied orthographic templates ar
 ## Hard gates
 
 - all required views have validation reports and overlays;
-- bbox center drift <= 1.5% of image width;
-- bbox size drift <= 3% for front, <= 5% for side/top/back first-pass depth;
+- bbox center drift <= 1.5% of the image width (x) and height (y);
+- bbox size drift <= 3% for the `front` view, <= 5% for every other view;
+- a view with an empty mask, a size mismatch or a missing template/render fails; the required view set passes only when every required view passes;
 - structural part count exact;
 - texture UV regions still valid after geometry changes.
 
@@ -45,7 +46,8 @@ For annotated wireframes, choose a template mask mode that isolates the intended
 
 ## Scripts
 
-- `scripts/multiview_fit_report.py` compares view pairs and writes JSON + overlays.
+- `scripts/multiview_fit_report.py` compares view pairs and writes JSON + overlays. Each view reports its own `pass` with signed (render minus reference) bbox edge deltas, IoU and pixel deltas as diagnostics; `summary` judges the required set. Required views default to every view given a template or render; use `--require-views front,side,back,top` to demand more. Report schema `v2` renames `pass_bbox_size_5pct` to `pass_bbox_size`, `pass_bbox_center_1p5pct` to `pass_bbox_center` and the summary flags likewise. The exit code stays 0 when a view fails, so read `summary`.
+- `model-delivery-checks/scripts/reference_checks.py` runs the same comparison, plus landmarks, for every view of a source lock.
 
 ## Adjustment rule
 
