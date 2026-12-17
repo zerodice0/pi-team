@@ -38,6 +38,19 @@ Keep it short and in the place where you keep your notes or report. Cover:
 5. **Open questions.** Decisions that change the identity or acceptance of the result: ask the
    lead before building on a guess. Record smaller assumptions in the plan and proceed.
 
+## A character or mascot with a drawing
+Only for a new or changed character whose drawing or coloured sheet exists; for props, scenes and
+work with no drawing, skip this section and do not invent the material it asks for. Before the
+first build step, add a part plan to the plan: for each part whose reading depends on its form
+(toes, crest, face, feet and ground contact, outline), its governing view, its solid structure and
+how it joins its neighbours, the mesh that will be measured, and how it will be checked. The part
+rows and the choice between its own mesh and a host mesh are in `character-modeling-process`
+(section 1). Then prepare the white part masks and crops and write the `detail_review` regions of
+the delivery spec, so they are locked together with the rest of it; the field is defined once, in
+`model-delivery-checks` (step 7, "Detail review"). Plan, under "Checks per step", the zoomed
+comparison, the extra viewpoints and the winner choice from `model-visual-review`, and a manual
+final review of every region.
+
 ## When the brief chose Baku
 Only when the brief or the user chose Baku: read `baku-modeling` for the "Skills to read" and
 "Checks per step" items, name the checkpoints you will take (`snapshot.save`) before risky steps,

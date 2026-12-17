@@ -27,6 +27,15 @@ Reads the scene and the GLB itself and trusts no image or number from the modele
     pixel extent of the visible pixels, a hidden part measures 0). An object without a mesh in the GLB is an error
     and has no entry. A material that is not opaque (alphaMode BLEND/MASK, transmission) cannot be measured: when
     such an object is measured or shows in front anywhere, the view gets an error and no visible_parts at all.
+  * with spec["detail_review"] (regions [{name, view, objects, ...}], validated elsewhere) detail_render.py renders the
+    re-imported meshes WITHOUT spec["outline_parts"] as shape-only clay images (no colour, no texture) into
+    <out>/detail/: the default camera of every view a region names, the camera of views[0] turned to eight middle
+    azimuths (mid_0..mid_7: azimuth + 22.5 + 45 * i, elevation 0) and above/below (elevation +45/-45), and a
+    white/black mask per region of its objects' visible pixels (depth separated, real neighbours kept, before any crop).
+    inspection["detail"] = {"views": {view: {"clay"}}, "extra": {key: {"azimuth_deg", "elevation_deg", "clay",
+    "areas": {object: visible pixels}}}, "regions": {region: {"mask"}}}, absolute png paths, full resolution. A missing
+    region object, a clay render without any pixel, non-finite vertices or a non-opaque material that is measured or in
+    front are errors (a hidden object is area 0, only a warning for a whole region); see detail_render.py.
 Pixel coordinates have the origin at the top-left corner of the image; ortho_scale spans the longer side.
 A broken input or an unexpected failure raises (non-zero exit); findings that make the delivery fail are in "errors".
 A collection with geometry no check covers (curves, text, collection instances) is an error.
@@ -48,6 +57,7 @@ QA_DIR = os.path.join(HERE, "..", "..", "blender-skills", "skills", "blender-ass
 for folder in (HERE, QA_DIR):
     sys.path.insert(0, os.path.normpath(folder))
 import audit_asset  # noqa: E402
+import detail_render  # noqa: E402
 import qa_check  # noqa: E402
 import visibility  # noqa: E402
 from visible_spec import PART_METRICS, validate_visible_parts  # noqa: E402
@@ -352,22 +362,28 @@ def inspect(spec, glb, out):
         warnings += [f"pose: {text}" for text in poses["warnings"]]
 
     measured = {}
-    if spec.get("views") and isinstance(imported, dict):  # nothing is measured from the scene instead of the GLB
+    if (spec.get("views") or spec.get("detail_review")) and isinstance(imported, dict):  # nothing is measured from the scene instead of the GLB
         if not imported:
             errors.append("views cannot be measured: the GLB holds no mesh")
         else:
-            views, unsupported = {}, {}
-            os.makedirs(os.path.join(out, "masks"), exist_ok=True)
-            if any("visible_parts" in view for view in spec["views"]):
+            unsupported = {}
+            if spec.get("detail_review") or any("visible_parts" in view for view in spec.get("views", [])):
                 try:
                     unsupported = audit_asset.non_opaque_nodes(glb)
                 except (OSError, ValueError, KeyError, IndexError, TypeError, struct.error) as error:
                     unsupported = {"(the GLB materials)": [f"cannot be read ({error})"]}
-            for view in spec["views"]:
-                measured[view["name"]], views[view["name"]] = _measure_view(view, imported, unsupported, out, errors)
-                if views[view["name"]]["touches_border"]:
-                    warnings.append(f"view {view['name']}: the silhouette touches the image border")
-            details["views"] = views
+            if spec.get("views"):
+                views = {}
+                os.makedirs(os.path.join(out, "masks"), exist_ok=True)
+                for view in spec["views"]:
+                    measured[view["name"]], views[view["name"]] = _measure_view(view, imported, unsupported, out, errors)
+                    if views[view["name"]]["touches_border"]:
+                        warnings.append(f"view {view['name']}: the silhouette touches the image border")
+                details["views"] = views
+            if spec.get("detail_review"):
+                detail = detail_render.render_detail(imported, unsupported, spec, out, errors, warnings)
+                if detail is not None:
+                    details["detail"] = detail
     return {"errors": errors, "warnings": warnings, "measured": measured, **details}
 
 

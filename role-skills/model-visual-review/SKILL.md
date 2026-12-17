@@ -34,6 +34,35 @@ Use the same camera, framing and scale for the model and the reference or earlie
 5. **Lighting and atmosphere:** light direction, colour, shadows, reflections, fog, post-processing.
 Skip steps the task does not have, and say so.
 
+## Part detail with a drawing (characters and mascots)
+Only when a coloured drawing exists and the character has a part plan or `detail_review` regions
+(`model-delivery-checks` step 7 defines the field, `character-modeling-process` the part plan).
+Without a drawing, do not make up detail to compare; use the other steps.
+1. **Zoomed comparison.** For each part, crop the same region from three renders of the same view
+   and put them side by side at the same scale: the coloured drawing, the exported GLB with its
+   colours, and the same GLB as plain clay (one neutral material, the outline shells removed, no
+   paint). Add the difference picture. Judge the clay picture first: a shape that only reads right
+   with the outline or the colour on is not accepted. Use the pictures the delivery gate wrote
+   under `attempt-NNN/detail/` when they exist; otherwise make them from the exported GLB, not from
+   the working scene.
+2. **Manual review of what numbers miss.** Look at ground contact, the outline (continuity,
+   thickness, gaps), toes and similar counted parts (count, separation, how they join), the crest and
+   the face. Record the verdict per part with the image file.
+3. **Extra viewpoints.** Beyond the main eight directions, look at the eight midpoints between
+   neighbouring directions, and at 45 degrees above and 45 degrees below. The gate's sheet and
+   `inspection.detail.extra` cover part of this; render the directions it lacks from the same
+   exported GLB with the same framing, and say which you did. Check that no part collapses, floats,
+   crosses another or loses the form it had in the main views.
+4. **Choose the winner and keep the veto.** When there are several candidates (your alternatives,
+   or an automatic repair result), compare them part by part from the same views and keep the one
+   that is better where the drawing says it matters. A candidate that makes any part worse is
+   rejected even if the total or another part improves; ties and unclear cases stay with the
+   earlier accepted one. The visual review overrides the numbers: a candidate whose numbers pass
+   but whose picture shows a broken part is rejected. State which candidate won and why, per part.
+5. **Rechecks never hide a regression.** A manual re-run keeps your files as they are; if a part
+   got worse, say so, do not report it as passed, and restore the last good pair or fix the part
+   (see `model-delivery-checks`).
+
 ## Record each difference
 For every difference you act on, add one row to the specialist record when there is one;
 otherwise add it to your existing work notes or report. Keep:

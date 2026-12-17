@@ -14,6 +14,14 @@ re-verifies the lock before and after every measurement, measures the real BLEND
 inspect_delivery.py, checks the views with reference_checks.py, and writes OUT/report.json. Each
 attempt keeps its files in OUT/attempt-NNN/ (inspection.json, reference.json, attempt.json). Running
 again with the same OUT adds an attempt and compares it with the earlier ones.
+spec.detail_review (optional; contract in detail_spec.py) names regions that are checked closely: the lock validates it
+strictly (absolute image and mask paths, PNGs of the view's full size, crop, objects that are no outline shell, numbers),
+records the hash of every region picture and asks detail_checks.validate_reference(region) about its contents. A run calls
+detail_checks.check_details(spec, inspection["detail"], ATTEMPT/detail) and stores the report as reference["detail"]; a result
+that is missing, inconsistent or not measured is never a pass. Every measurement of the same --out (a repair or a change by hand) is
+also compared with the best earlier values and with the first measurement: a worse contour distance, IoU or lobe count, a region
+that passed and fails now, or an object that vanished from an in-between, top or bottom view is a failure of that attempt. A
+check-only run (no --repair) never replaces the files.
 With --repair (an absolute path, and --max-repairs N, which is required) the executable is called as
 [EXE, failure report, BLEND, GLB] without a shell after a failed attempt; the result is measured
 again. --repair-mesh (instead of --repair; also needs --max-repairs) runs repair_mesh.py in Blender as
@@ -52,6 +60,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import candidate_selection  # noqa: E402
+import detail_spec  # noqa: E402
 from visible_spec import PART_METRICS, validate_visible_parts  # noqa: E402
 INSPECT = HERE / "inspect_delivery.py"
 REPAIR_MESH = HERE / "repair_mesh.py"
@@ -63,7 +72,7 @@ VISIBLE_KEYS = PART_METRICS
 LANDMARK_REQUIRED = {"name", "object", "xy", "tolerance_px"}
 LANDMARK_KEYS = LANDMARK_REQUIRED | {"anchor"}
 ANCHORS = ("center", "left", "right")
-SPEC_KEYS = {"collection", "views", "poses", "budget", "open_parts", "outline_parts", "required_objects"}
+SPEC_KEYS = {"collection", "views", "poses", "budget", "open_parts", "outline_parts", "required_objects", "detail_review"}
 MAX_REPAIRS, DEFAULT_TIMEOUT = 10, 1800
 EXIT = {"passed": 0, "failed": 1, "stalled": 1, "unchanged": 1, "limit": 1, "regressed": 1, "unrepairable": 1}  # others: 2
 
@@ -243,7 +252,39 @@ def normalize_spec(spec_path):
         total += check_view(view, i, spec_path, refs)
     if views and total == 0:
         raise GateError("spec.views: at least one view needs a landmark; omit views for a model without a reference")
-    return spec, refs, spec_path
+    if "detail_review" in spec:
+        try:
+            detail_refs = detail_spec.normalize(spec, spec_path.parent, png_size, sha256_file)
+        except ValueError as err:
+            raise GateError(str(err)) from err
+        problems = detail_lock_problems(spec, detail_refs)
+        if problems:
+            raise GateError("; ".join(problems))
+        return spec, refs, spec_path, detail_refs
+    return spec, refs, spec_path, None
+
+
+_VALIDATED = set()  # region pictures already accepted by detail_checks.validate_reference in this process
+
+
+def detail_lock_problems(spec, recorded):
+    """The locked detail pictures against disk, then their contents through detail_checks.validate_reference(region);
+    called only when something is locked, so a model without detail_review never needs detail_checks."""
+    problems = detail_spec.verify_locked(spec, recorded, png_size, sha256_file)
+    if problems or not spec.get("detail_review"):
+        return problems
+    try:
+        import detail_checks
+        for region in detail_spec.regions(spec):
+            key = (sha256_json(region), recorded[region["name"]]["image"]["sha256"], recorded[region["name"]]["mask"]["sha256"])
+            if key not in _VALIDATED:
+                detail_checks.validate_reference(region)
+                _VALIDATED.add(key)
+    except ValueError as err:
+        problems.append(f"detail reference rejected: {err}")
+    except (ImportError, AttributeError, OSError) as err:
+        problems.append(f"detail_checks.validate_reference is not usable: {err!r}")
+    return problems
 
 
 def verify_lock(path, pinned=None):
@@ -278,20 +319,25 @@ def verify_lock(path, pinned=None):
             problems.append(f"reference {name} changed: {file}")
         elif name in views and (views[name].get("reference") != ref["path"] or [views[name].get("width"), views[name].get("height")] != list(png_size(file))):
             problems.append(f"reference {name} size or path no longer matches the locked view")
+    problems += detail_lock_problems(spec, lock.get("detail_references"))
     if problems:
         raise LockError(problems)
     return lock, sha
 
 
 def cmd_lock(args):
-    spec, refs, spec_path = normalize_spec(args.spec)
+    spec, refs, spec_path, detail_refs = normalize_spec(args.spec)
     doc = {"schema": SCHEMA, "created_utc": now(), "source": {"path": str(spec_path), "sha256": sha256_file(spec_path)},
            "spec_sha256": sha256_json(spec), "spec": spec, "references": refs}
+    if detail_refs:
+        doc["detail_references"] = detail_refs
     lock = Path(args.lock).resolve()
     if lock.exists():
         old, sha = verify_lock(lock)  # also fails when the source spec file changed or went missing
         changes = [f"spec.{k} changed" for k in sorted(SPEC_KEYS) if old["spec"].get(k) != spec.get(k)]
         changes += [f"reference {n} changed" for n in sorted(refs) if old["references"].get(n) != refs[n]]
+        if old.get("detail_references") != doc.get("detail_references"):
+            changes.append("detail references changed")
         if changes:
             raise LockError(["lock exists and differs, not overwritten: " + ", ".join(changes)])
         state = "unchanged"
@@ -354,7 +400,47 @@ def verify_visible_parts(spec, measured, ref):
                                 f"the lock's ranges say pass={ok} for {values}")
 
 
-def measure(ctx, att, directory, spec):
+def history_checks(attempts):
+    """(index, checks) of the earlier attempts whose files were kept: not a repair that was rejected and restored, and not a
+    change by hand that was rejected for a detail regression (it would lower the bar for the next one)."""
+    return [(a["index"], a["checks"]) for a in attempts
+            if a.get("status") in ("failed", "passed") and isinstance(a.get("checks"), dict)
+            and not (a.get("judgment") and a["judgment"].get("decision") != "adopt")
+            and not a.get("detail_history")]  # a measurement that was itself rejected for its detail regression is no reference
+
+
+def run_detail(spec, found, directory):
+    """Measure spec.detail_review through detail_checks and verify what came back; GateError when it cannot be trusted.
+    Returns None when the inspection itself failed before it could render the regions (its errors say why)."""
+    detail = found.get("detail")
+    if not isinstance(detail, dict):
+        if found["errors"]:
+            return None
+        raise GateError("inspection.json has no detail measurement although spec.detail_review is set")
+    exists = Path.is_file
+    try:
+        detail_spec.verify_extra(spec, detail, directory, exists)
+        import detail_checks
+        out = directory / "detail"
+        out.mkdir(exist_ok=True)
+        report = detail_checks.check_details(spec, detail, out)
+        detail_spec.verify_report(spec, report, directory, exists)
+    except ValueError as err:
+        raise GateError(f"detail: {err}") from err
+    return report
+
+
+def detail_history(att, attempts):
+    """Errors for a detail measurement that is worse than the best earlier one or than the first one of this --out."""
+    prior = history_checks(attempts)
+    found = candidate_selection.detail_regressions([checks for _, checks in prior], att["checks"])
+    if not found:
+        return []
+    att["detail_history"] = {"first_attempt": prior[0][0], "compared_with_attempts": [i for i, _ in prior], "regressions": found}
+    return [f"detail regression against the {e['against']} measurement: {e['label']}: {e['reason']}" for e in found]
+
+
+def measure(ctx, att, directory, spec, attempts=()):
     """Fill att with the measurement of the files as they are now; raise on anything untrustworthy."""
     spec_json = directory / "spec.json"
     write_json(spec_json, spec)
@@ -385,11 +471,25 @@ def measure(ctx, att, directory, spec):
             raise GateError("reference_checks.check_views did not return a dict")
         write_json(directory / "reference.json", ref)
         verify_visible_parts(spec, found["measured"], ref)
-        att["reference"] = ref
         errors += [f"reference: {e}" for e in list_of_str(ref.get("errors"), "reference errors")]
         warnings += [f"reference: {w}" for w in list_of_str(ref.get("warnings"), "reference warnings")]
+        if spec.get("detail_review"):
+            detail = run_detail(spec, found, directory)
+            if detail is None:
+                errors.append("detail: not measured, the inspection stopped before it rendered the regions (see the inspection errors)")
+            else:
+                ref["detail"] = detail
+                errors += [f"detail: {e}" for e in detail["errors"]]
+                warnings += [f"detail: {w}" for w in detail["warnings"]]
+                write_json(directory / "reference.json", ref)  # with the detail report
+        att["reference"] = ref
+    elif spec.get("detail_review"):
+        raise GateError("spec.detail_review needs spec.views")
     verify_lock(ctx.lock, ctx.pinned)  # the inputs must not move while measuring
     att["checks"] = candidate_selection.extract(spec, found, att.get("reference"), errors)
+    if spec.get("detail_review"):
+        errors += detail_history(att, attempts)
+        att["checks"]["kinds"] = sorted({candidate_selection.normalize(e) for e in errors})
     att.update(errors=errors, warnings=warnings, signature=sha256_json(sorted(errors)), status="failed" if errors else "passed")
 
 
@@ -405,7 +505,7 @@ def attempt(ctx, attempts, after=None):
         if same and (same["blend_sha256"], same["glb_sha256"]) == (att["blend_sha256"], att["glb_sha256"]):
             att.update(status="unchanged", same_as=same["index"], errors=same["errors"], signature=same["signature"])
         else:
-            measure(ctx, att, directory, lock["spec"])
+            measure(ctx, att, directory, lock["spec"], attempts)
     except LockError as err:
         att.update(status="lock_error", errors=err.problems)
     except (GateError, OSError, ValueError, ImportError, subprocess.SubprocessError) as err:  # not measured is never a pass

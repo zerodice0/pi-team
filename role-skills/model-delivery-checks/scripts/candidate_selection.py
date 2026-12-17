@@ -21,6 +21,12 @@ grid, because a mask edge moves by whole pixels and a smaller change is rounding
     the IoU that one pixel along the whole outline is worth.
   * visible part width and height: 1 px; area: the part's bbox outline 2 * (width + height), one pixel along it.
   * counts (QA defects): exact, no noise.
+spec.detail_review adds per region (all with detail: keys): the region's pass flag, the outer-contour distance in pixels
+(1 px of noise), the IoU shortfall (the pixel noise of the crop), the lobe-count error (exact) and, per object of every
+region, whether it is visible at all from each in-between view (mid_0..mid_7), from above and from below; an object that
+was seen with 2 px or more and shows 0 px now is a regression that no other improvement covers (1 px to 0 is raster noise,
+2 px to 1 px is not a loss, and becoming visible is no improvement). detail_regressions() also compares
+a new measurement with the best values of the earlier kept attempts and with the first one, for a manual re-run.
 A value that crosses its locked limit is a regression whatever its size. The smallest deterioration that is
 rejected is therefore a pass that fails, any increase of a QA defect count, or a measured value that is worse
 by more than the noise above (for a landmark: more than 1 px).
@@ -29,6 +35,7 @@ import math
 import re
 
 PIXEL = 1.0
+VANISH_FROM = 2  # a part seen with 1 px that now shows 0 is raster noise; 2 px or more that is now 0 is gone
 VISIBLE_KEYS = ("area_px", "width_px", "height_px")
 # QA metrics whose increase is a defect; each is a count from qa_check, compared exactly.
 DEFECTS = ("nonmanifold_edges", "wire_edges", "boundary_edges", "loose_verts", "degenerate_faces", "zero_length_edges",
@@ -41,9 +48,12 @@ POLICY = {
                  "a failure kind that was absent before (numbers in a message do not make a new kind; message counts are not compared)",
                  "a measured value worse by more than the noise, also while it stays inside its limit "
                  "(landmark distance, bbox centre drift, bbox size error, IoU, failing visible part ranges)",
-                 "any increase of a QA defect count, a missing UV map, a measured item that vanished"],
+                 "any increase of a QA defect count, a missing UV map, a measured item that vanished",
+                 "detail_review: a region that passed fails now, its contour distance (or IoU, lobe-count error) worse by more than the noise, "
+                 "an object that was visible from an in-between, top or bottom view and is gone"],
     "adopted_when": "nothing is rejected and a failing item passes, a whole failure kind is gone, or a failing value improves by more than the noise",
-    "compared_with": "the candidate the repair started from, and the first measured candidate of the run",
+    "compared_with": "the candidate the repair started from, and the first measured candidate of the run; "
+                     "the detail_review measurements also with the best of every earlier kept candidate, and also without any repair",
 }
 NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
@@ -113,6 +123,42 @@ def _visible_items(name, view_spec, found, items):
                     f"view {name} visible {wanted['object']} {key} (allowed {low}..{high})", outside, outline if key == "area_px" else PIXEL, outside == 0)
 
 
+def _detail_items(spec, inspection, reference, items):
+    review = spec.get("detail_review")
+    if not isinstance(review, dict):
+        return
+    report = reference.get("detail") if isinstance(reference, dict) else None
+    rows = report.get("regions") if isinstance(report, dict) else None
+    for region in review.get("regions") or []:
+        name, row = region["name"], (rows or {}).get(region["name"])
+        if not isinstance(row, dict):
+            continue
+        passed = row.get("pass") is True
+        items[f"detail:{name}"] = _item(f"detail region {name}", 0 if passed else 1, 0, passed, "count")
+        if _number(row.get("contour_px")):
+            # Recovering the lobe count must not hide a worse contour in the same region.
+            items[f"detail:{name}:contour"] = {**_item(f"detail region {name} contour distance", row["contour_px"], PIXEL, True), "better": True}
+        crop = region.get("crop")
+        iou = row.get("iou")
+        if _number(iou) and isinstance(crop, list) and len(crop) == 4 and crop[2] > 0 and crop[3] > 0:
+            area = row.get("mask_px_reference")  # the reference mask's pixels, as detail_checks reports them
+            area = area if _number(area) and area > 0 else crop[2] * crop[3]  # the crop bounds the region from above
+            floor = region.get("min_iou")
+            items[f"detail:{name}:iou"] = {**_item(f"detail region {name} IoU shortfall", 1 - iou, 2 * (crop[2] + crop[3]) / area,
+                                                   floor is None or iou >= floor, "fraction"), "better": True}
+        if isinstance(region.get("lobes"), dict) and _count(row.get("lobes")):
+            error = abs(row["lobes"] - region["lobes"]["count"])
+            items[f"detail:{name}:lobes"] = _item(f"detail region {name} lobe count error (wanted {region['lobes']['count']})", error, 0, error == 0, "count")
+    extra = ((inspection or {}).get("detail") or {}).get("extra") if isinstance(inspection, dict) else None
+    objects = {o: None for region in review.get("regions") or [] for o in region.get("objects") or []}
+    for key, row in (extra or {}).items():
+        areas = row.get("areas") if isinstance(row, dict) else None
+        for obj in objects:
+            if isinstance(areas, dict) and _count(areas.get(obj)):
+                # the visible pixels; compare() treats them only as "vanished" (>= 2 px before, 0 now), see VANISH_FROM
+                items[f"detail:view:{key}:{obj}"] = {**_item(f"detail object {obj} visible in {key}", areas[obj], 0, True), "vanish": True}
+
+
 def extract(spec, inspection, reference, errors):
     """The comparable form of one measured attempt: {"kinds": [failure kinds], "items": {key: {...}}}.
     An item is one measured quantity with a pass flag and a value that is smaller when it is better."""
@@ -129,6 +175,7 @@ def extract(spec, inspection, reference, errors):
                 items[f"landmark:{name}:{mark}"] = _item(f"landmark {name}/{mark}", row["distance_px"], PIXEL, row.get("pass") is True)
         _silhouette_items(name, specs[name], found, items)
         _visible_items(name, specs[name], found, items)
+    _detail_items(spec, inspection, reference, items)
     return {"kinds": sorted({normalize(e) for e in errors}), "items": items}
 
 
@@ -145,6 +192,10 @@ def compare(old, new):
         if after is None:
             regressions.append(_entry(key, label, before["value"], None, "was measured before and is not measured now"))
             continue
+        if before.get("vanish"):  # a visible-pixel count: only a part that was really there and is gone is a regression
+            if before["value"] >= VANISH_FROM and after["value"] == 0:
+                regressions.append(_entry(key, label, before["value"], 0, f"seen with {before['value']:g} px before, gone now (0 px)"))
+            continue
         delta = after["value"] - before["value"]
         noise = max(before["noise"], after["noise"])
         unit = before["unit"]
@@ -156,7 +207,7 @@ def compare(old, new):
             where = "while it still passes" if after["pass"] else "while it still fails"
             regressions.append(_entry(key, label, before["value"], after["value"],
                                       f"worse by {delta:.4g} {unit} ({before['value']} -> {after['value']}), more than the {noise:.4g} {unit} of measurement noise, {where}"))
-        elif delta < -noise and not after["pass"]:
+        elif delta < -noise and (not after["pass"] or after.get("better")):  # "better": a diagnostic that is wanted smaller anyway
             improvements.append(_entry(key, label, before["value"], after["value"], f"closer by {-delta:.4g} {unit}"))
     for kind in new["kinds"]:
         if kind not in old["kinds"]:
@@ -179,3 +230,39 @@ def decide(base, new, origin=None):
         regressions += [{**e, "against": "origin"} for e in compare(origin, new)[0] if (e["item"], e["label"]) not in seen]
     decision = "regressed" if regressions else "adopt" if improvements else "stalled"
     return {"decision": decision, "regressions": regressions, "improvements": improvements}
+
+
+def _detail_only(checks):
+    return {"kinds": [], "items": {k: v for k, v in (checks.get("items") or {}).items() if k.startswith("detail:")}}
+
+
+def _best(prior):
+    """The best value every detail item ever had in `prior`; it passed when it passed in any of them."""
+    best = {}
+    for checks in prior:
+        for key, item in _detail_only(checks)["items"].items():
+            old = best.get(key)
+            if old is None:
+                best[key] = dict(item)
+            elif item.get("vanish"):
+                best[key] = {**old, "value": max(old["value"], item["value"])}  # the most that was ever seen
+            else:
+                best[key] = {**old, "value": min(old["value"], item["value"]), "noise": max(old["noise"], item["noise"]),
+                             "pass": old["pass"] or item["pass"]}
+    return {"kinds": [], "items": best}
+
+
+def detail_regressions(prior, new):
+    """Detail measurements of `new` that are worse than the first of `prior` or than their best values in `prior`
+    (a list of the checks of earlier kept attempts, oldest first). Only detail: items count; every entry says
+    against "first" or "best". Meant for any measurement of the same --out, a repair or a manual change alike."""
+    if not prior:
+        return []
+    current = _detail_only(new)
+    found, seen = [], set()
+    for label, base in (("first", _detail_only(prior[0])), ("best", _best(prior))):
+        for entry in compare(base, current)[0]:
+            if entry["item"] not in seen:
+                seen.add(entry["item"])
+                found.append({**entry, "against": label})
+    return found

@@ -286,7 +286,7 @@ test('a reused --out refuses attempts recorded under another lock', { skip }, ()
 const scripts = join(dir, 'scripts');
 mkdirSync(scripts);
 const real = join(import.meta.dirname, 'role-skills', 'model-delivery-checks', 'scripts');
-for (const name of ['delivery_gate.py', 'candidate_selection.py', 'visible_spec.py']) copyFileSync(join(real, name), join(scripts, name));
+for (const name of ['delivery_gate.py', 'candidate_selection.py', 'visible_spec.py', 'detail_spec.py']) copyFileSync(join(real, name), join(scripts, name));
 writeFileSync(join(scripts, 'repair_mesh.py'), '# stand-in: the fake Blender emulates the repair\n');
 // check_views as the contract describes it, computed from the numbers the fake Blender "measured".
 writeFileSync(join(scripts, 'reference_checks.py'), `
@@ -348,8 +348,64 @@ state = json.load(open(args[args.index('--disable-autoexec') + 1]))
 out = args[args.index('--out') + 1]
 if state.get('crash'):
     sys.exit(1)
-json.dump({'errors': state.get('errors', []), 'warnings': [], 'measured': state.get('measured', {}),
-           'qa': {'objects': state.get('qa', {}), 'errors': [], 'warnings': []}}, open(out + '/inspection.json', 'w'))
+result = {'errors': state.get('errors', []), 'warnings': [], 'measured': state.get('measured', {}),
+          'qa': {'objects': state.get('qa', {}), 'errors': [], 'warnings': []}}
+if 'detail' in state:
+    detail = state['detail']
+    if detail is not None:
+        detail = dict(detail)
+        extra = {}
+        for key, row in (detail.get('extra') or {}).items():
+            path = out + '/' + key + '.png'
+            open(path, 'w').write('x')
+            extra[key] = dict(row, clay=path)
+        detail['extra'] = extra
+    result['detail'] = detail
+json.dump(result, open(out + '/inspection.json', 'w'))
+`);
+// detail_checks as its contract describes it: the "blender" measured iou / contour / lobes per region, the stand-in judges them.
+writeFileSync(join(scripts, 'detail_checks.py'), `
+import os
+
+
+def validate_reference(region):
+    if region["mask"].endswith("empty.png"):
+        raise ValueError("the reference mask of region %s is empty" % region["name"])
+
+
+def check_details(spec, detail, out):
+    out = str(out)
+    os.makedirs(out, exist_ok=True)
+    result = {"regions": {}, "errors": [], "warnings": []}
+    for region in spec["detail_review"]["regions"]:
+        m = detail["regions"][region["name"]]
+        errors = []
+        floor, want = region.get("min_iou"), region.get("lobes")
+        if m.get("unmeasured"):
+            path = os.path.join(out, region["name"] + "-comparison.png")
+            open(path, "w").write("x")
+            errors = ["measured mask is empty: the part is switched off, hidden or not rendered"]
+            result["regions"][region["name"]] = {"measured": False, "iou": 0.0, "contour_px": 70.7, "pass": False, "comparison": path, "errors": errors}
+            result["errors"] += ["region %s: %s" % (region["name"], e) for e in errors]
+            continue
+        if floor is not None and m["iou"] < floor:
+            errors.append("IoU %.2f is below %s" % (m["iou"], floor))
+        if want and m.get("lobes") != want["count"]:
+            errors.append("%s lobes found, %s wanted" % (m.get("lobes"), want["count"]))
+        path = os.path.join(out, region["name"] + "-comparison.png")
+        open(path, "w").write("x")
+        passed = (not errors) or region["name"] in detail.get("lie", [])
+        row = {"iou": m["iou"], "contour_px": m["contour"], "pass": passed and not m.get("silent"), "comparison": path, "errors": errors}
+        if "lobes" in m:
+            row["lobes"] = m["lobes"]
+        result["regions"][region["name"]] = row
+        if not m.get("silent"):
+            result["errors"] += ["region %s: %s" % (region["name"], e) for e in errors]
+    sheet = os.path.join(out, "sheet.png")
+    open(sheet, "w").write("x")
+    result["sheet"] = sheet
+    result["pass"] = not result["errors"]
+    return result
 `);
 chmodSync(rich, 0o755);
 function jscript(name: string) {
@@ -681,4 +737,332 @@ print(json.dumps(out))
     counts: 'stalled', gone: 'adopt', new: 'regressed', vanish: 'regressed', edge: 'stalled', over: 'regressed',
     bigger_noise: 'stalled', closer: 'adopt', pass_gain: 'adopt', lost: 'regressed', worse_failing: 'regressed',
   });
+});
+
+// ---- spec.detail_review: strict lock, measured detail report, and no regression that another improvement can hide
+const EXTRA_KEYS = [...Array.from({ length: 8 }, (_, i) => `mid_${i}`), 'above', 'below'];
+const extras = (areas: Record<string, number> = { Foot: 40 }) => Object.fromEntries(EXTRA_KEYS.map((k, i) => [k,
+  { azimuth_deg: k === 'above' || k === 'below' ? 0 : 22.5 + 45 * i, elevation_deg: k === 'above' ? 45 : k === 'below' ? -45 : 0, areas }]));
+const toes = (contour = 3, iou = 0.9, lobes = 3, more: object = {}) => ({ iou, contour, lobes, ...more });
+const det = (o: Record<string, unknown> = {}) => ({ regions: { toes: toes() }, extra: extras(), ...o });
+const baseRegion = { name: 'toes', view: 'side', structure: 'three toes joined to the ankle', objects: ['Foot'], image: 'color.png', mask: 'toes.png',
+  crop: [10, 10, 50, 50], lobes: { edge: 'bottom', count: 3, min_depth_px: 2 } };
+function dspec(f: Case, region: object = {}, extra: Record<string, unknown> = {}, review?: unknown) {
+  const root = join(f.spec, '..');
+  png(join(root, 'color.png'), 100, 100);
+  png(join(root, 'toes.png'), 100, 100);
+  writeFileSync(f.spec, JSON.stringify({ collection: 'Asset', views: [view('side', { landmarks: [mark('Beak'), mark('Tail', 20, 20)] })],
+    detail_review: review ?? { regions: [{ ...baseRegion, ...region }] }, ...extra }));
+}
+function dsetup(blend: object, region: object = {}, extra: Record<string, unknown> = {}) {
+  const f = fixture(JSON.stringify(blend));
+  png(f.ref, 100, 100);
+  dspec(f, region, extra);
+  const r = box(['lock', '--spec', f.spec, '--lock', f.lock]);
+  assert.equal(r.code, 0, r.err);
+  return f;
+}
+const dstate = (beak: number, tail: number, detail: unknown, more: Record<string, unknown> = {}) => state(beak, tail, { detail, ...more });
+const attempts = (f: Case) => report(f).attempts;
+
+test('detail_review is validated strictly by the lock and the lock keeps the pictures', { skip }, () => {
+  const bad: [object, Record<string, unknown>, RegExp][] = [
+    [{ extra_key: 1 }, {}, /unknown keys \[.extra_key.\]/],
+    [{ name: '../toes' }, {}, /name must match/],
+    [{ name: 'sheet' }, {}, /used by the detail output/],
+    [{ view: 'nope' }, {}, /not one of the spec views/],
+    [{ structure: '  ' }, {}, /structure must be a non-empty string/],
+    [{ objects: [] }, {}, /empty value/],
+    [{ objects: ['Foot', 'Foot'] }, {}, /lists a mesh twice/],
+    [{ objects: ['FootOutline'] }, { outline_parts: ['FootOutline'] }, /outline shells/],
+    [{ image: 'nope.png' }, {}, /image missing/],
+    [{ mask: 'color.png' }, {}, /image and mask must be different/],
+    [{ crop: [10, 10, 50] }, {}, /crop must be \[x, y, w, h\]/],
+    [{ crop: [10.5, 10, 50, 50] }, {}, /crop must be an integer/],
+    [{ crop: [true, 10, 50, 50] }, {}, /crop must be an integer/],
+    [{ crop: [10, 10, 0, 50] }, {}, /empty or lies outside/],
+    [{ crop: [60, 10, 50, 50] }, {}, /empty or lies outside/],
+    [{ lobes: { edge: 'middle', count: 3 } }, {}, /lobes.edge must be one of/],
+    [{ lobes: { edge: 'top', count: 0 } }, {}, /lobes.count must be an integer >= 1/],
+    [{ lobes: { edge: 'top', count: 2.5 } }, {}, /lobes.count must be an integer/],
+    [{ lobes: { edge: 'top' } }, {}, /lobes missing keys \[.count.\]/],
+    [{ lobes: { edge: 'top', count: 2, depth: 1 } }, {}, /unknown keys \[.depth.\]/],
+    [{ min_iou: 0 }, {}, /min_iou must be in \(0, 1\]/],
+    [{ min_iou: 1.5 }, {}, /min_iou must be in \(0, 1\]/],
+    [{ min_iou: '0.8' }, {}, /min_iou must be a finite number/],
+    [{ mask: 'empty.png' }, {}, /detail reference rejected: the reference mask of region toes is empty/],
+  ];
+  for (const [region, extra, message] of bad) {
+    const f = fixture('0');
+    png(f.ref, 100, 100);
+    png(join(f.spec, '..', 'empty.png'), 100, 100);
+    dspec(f, region, extra);
+    const r = box(['lock', '--spec', f.spec, '--lock', f.lock]);
+    assert.equal(r.code, 2, JSON.stringify(region));
+    assert.match(r.err, message, JSON.stringify(region));
+    assert.equal(existsSync(f.lock), false);
+  }
+  const nan = fixture('0');
+  png(nan.ref, 100, 100);
+  dspec(nan, { min_iou: 0.5 });
+  writeFileSync(nan.spec, text(nan.spec).replace('"min_iou":0.5', '"min_iou":NaN'));
+  assert.match(box(['lock', '--spec', nan.spec, '--lock', nan.lock]).err, /min_iou must be a finite number/);
+  // the picture sizes, the review keys, regions, duplicate names and shared masks
+  for (const [mutate, message] of [
+    [(f: Case) => png(join(f.spec, '..', 'color.png'), 100, 99), /image is 100x99, view side is 100x100/],
+    [(f: Case) => png(join(f.spec, '..', 'toes.png'), 99, 100), /mask is 99x100, view side is 100x100/],
+  ] as const) {
+    const f = fixture('0');
+    png(f.ref, 100, 100);
+    dspec(f);
+    mutate(f);
+    assert.match(box(['lock', '--spec', f.spec, '--lock', f.lock]).err, message);
+  }
+  for (const [review, extra, message] of [
+    [{ regions: [Object.fromEntries(Object.entries(baseRegion).filter(([k]) => k !== 'structure'))] }, {}, /missing keys \[.structure.\]/],
+    [{ regions: [baseRegion], more: 1 }, {}, /unknown keys \[.more.\]/],
+    [{ regions: [] }, {}, /empty value/],
+    [{ regions: [baseRegion, { ...baseRegion, name: 'TOES', mask: 'second.png' }] }, {}, /duplicate region name TOES/],
+    [{ regions: [baseRegion, { ...baseRegion, name: 'heel' }] }, {}, /mask .* is already another region's mask/],
+  ] as const) {
+    const f = fixture('0');
+    png(f.ref, 100, 100);
+    dspec(f, {}, extra, review);
+    png(join(f.spec, '..', 'second.png'), 100, 100);
+    assert.match(box(['lock', '--spec', f.spec, '--lock', f.lock]).err, message);
+  }
+  const noViews = fixture('0');
+  png(join(noViews.spec, '..', 'color.png'), 100, 100);
+  writeFileSync(noViews.spec, JSON.stringify({ collection: 'Asset', detail_review: { regions: [baseRegion] } }));
+  assert.match(box(['lock', '--spec', noViews.spec, '--lock', noViews.lock]).err, /needs spec.views/);
+
+  const f = dsetup(dstate(1, 1, det()));
+  const locked = JSON.parse(text(f.lock));
+  const root = join(f.spec, '..');
+  assert.equal(locked.spec.detail_review.regions[0].image, join(root, 'color.png'));
+  assert.equal(locked.spec.detail_review.regions[0].mask, join(root, 'toes.png'));
+  assert.deepEqual(Object.keys(locked.detail_references), ['toes']);
+  assert.match(locked.detail_references.toes.mask.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(box(['lock', '--spec', f.spec, '--lock', f.lock]).json.state, 'unchanged');
+  const before = text(f.lock);
+  dspec(f, { min_iou: 0.7 });  // a locked region is not changed afterwards
+  const moved = box(['lock', '--spec', f.spec, '--lock', f.lock]);
+  assert.equal(moved.code, 2);
+  assert.match(moved.err, /source spec changed|spec.detail_review changed/);
+  assert.equal(text(f.lock), before);
+  // a picture changed or deleted after the lock is a lock error, never a pass
+  for (const [name, mutate] of [
+    ['mask', (p: string) => writeFileSync(p, Buffer.concat([readFileSync(p), Buffer.from('x')]))],
+    ['mask', (p: string) => rmSync(p)],
+    ['image', (p: string) => png(p, 100, 99)],
+  ] as const) {
+    const g = dsetup(dstate(1, 1, det()));
+    mutate(join(g.spec, '..', name === 'mask' ? 'toes.png' : 'color.png'));
+    const r = go(g);
+    assert.equal(r.json.status, 'lock_error');
+    assert.equal(r.code, 2);
+    assert.match(r.json.reason, new RegExp(`detail toes ${name} (changed|missing)`));
+  }
+});
+
+test('a detail report is checked against the lock, and a result that is missing is never a pass', { skip }, () => {
+  const ok = dsetup(dstate(1, 1, det()), { min_iou: 0.8 });
+  const passed = go(ok);
+  assert.equal(passed.json.status, 'passed', passed.json.reason);
+  const rep = report(ok);
+  assert.equal(rep.reference.detail.regions.toes.contour_px, 3);
+  assert.equal(rep.reference.detail.regions.toes.lobes, 3);
+  assert.ok(existsSync(rep.reference.detail.sheet));
+  assert.equal(rep.attempts[0].checks.items['detail:toes:contour'].value, 3);
+  assert.equal(rep.attempts[0].checks.items['detail:view:mid_3:Foot'].value, 40);
+  assert.equal(JSON.parse(text(join(ok.out, 'attempt-000', 'reference.json'))).detail.regions.toes.iou, 0.9);
+
+  // a failing region is a failure of the run with the region's own messages
+  const low = dsetup(dstate(1, 1, det({ regions: { toes: toes(3, 0.7, 2) } })), { min_iou: 0.8 });
+  const failed = go(low);
+  assert.equal(failed.json.status, 'failed');
+  assert.deepEqual(report(low).errors.filter((e: string) => e.startsWith('detail:')),
+    ['detail: region toes: IoU 0.70 is below 0.8', 'detail: region toes: 2 lobes found, 3 wanted']);
+
+  const cases: [string, Record<string, unknown>, RegExp, string][] = [
+    ['no extra view', { extra: Object.fromEntries(Object.entries(extras()).filter(([k]) => k !== 'mid_3')) }, /inspection.detail.extra has no \[.mid_3.\]/, 'tool_error'],
+    ['no extra at all', { extra: undefined }, /inspection.detail.extra has no/, 'tool_error'],
+    ['object missing', { extra: extras({ Other: 3 }) }, /areas has no measurement for \[.Foot.\]/, 'tool_error'],
+    ['fractional area', { extra: extras({ Foot: 2.5 }) }, /areas\[Foot\] must be an integer/, 'tool_error'],
+    ['above is below', { extra: { ...extras(), above: { ...extras().above, elevation_deg: -5 } } }, /is not above the model/, 'tool_error'],
+    ['pass although a floor is missed', { regions: { toes: toes(3, 0.7, 3) }, lie: ['toes'] }, /reports pass although/, 'tool_error'],
+    ['failure without a message', { regions: { toes: toes(3, 0.9, 3, { silent: true }) } }, /failed region but no error message/, 'tool_error'],
+    ['iou outside 0..1', { regions: { toes: toes(3, 1.5) } }, /iou 1.5 is not in 0..1/, 'tool_error'],
+    ['negative contour', { regions: { toes: toes(-1) } }, /contour_px must not be negative/, 'tool_error'],
+    ['no lobes measured', { regions: { toes: { iou: 0.9, contour: 3 } } }, /lobes must be an integer/, 'tool_error'],
+  ];
+  for (const [name, patch, message, status] of cases) {
+    const f = dsetup(dstate(1, 1, { ...det(), ...patch }), { min_iou: 0.8 });
+    const r = go(f);
+    assert.equal(r.json.status, status, name);
+    assert.match(r.json.reason, message, name);
+    assert.equal(r.code, 2, name);
+  }
+  // the inspection could not render the regions: its errors stand, the detail is reported as not measured, and it is no pass
+  const stopped = dsetup(dstate(1, 1, null, { errors: ['detail region toes: object Foot has no measured mesh in the GLB'] }));
+  const r = go(stopped);
+  assert.equal(r.json.status, 'failed');
+  assert.match(report(stopped).errors.join('\n'), /detail: not measured/);
+  assert.equal(report(stopped).reference.detail, undefined);
+  const silent = dsetup(dstate(1, 1, null));
+  assert.match(go(silent).json.reason, /no detail measurement/);
+  // without detail_review nothing of this is needed, not even detail_checks
+  const plain = setup(state(1, 1));
+  assert.equal(go(plain).json.status, 'passed');
+  assert.equal(report(plain).reference.detail, undefined);
+});
+
+test('a repair that fixes a landmark but worsens the detail is rejected and the original comes back', { skip }, () => {
+  const hiddenMid = { ...extras(), mid_3: { ...extras().mid_3, areas: { Foot: 0 } } };
+  const cases: [string, unknown, unknown, string, RegExp | null, Record<string, unknown>?][] = [
+    ['contour +2 px', det(), det({ regions: { toes: toes(5) } }), 'regressed', /detail region toes contour distance/],
+    ['contour +1 px is noise', det(), det({ regions: { toes: toes(4) } }), 'passed', null],
+    ['an object vanishes from mid_3', det(), det({ extra: hiddenMid }), 'regressed', /Foot visible in mid_3.*gone now/],
+    ['a lobe count error grows', det({ regions: { toes: toes(3, 0.9, 2) } }), det({ regions: { toes: toes(3, 0.9, 1) } }), 'regressed', /lobe count error/],
+    ['a lobe count error is fixed', det({ regions: { toes: toes(3, 0.9, 2) } }), det(), 'passed', null],
+    ['fixing the toes cannot hide a worse contour', det({ regions: { toes: toes(3, 0.9, 2) } }), det({ regions: { toes: toes(5) } }), 'regressed', /detail region toes contour distance/],
+    ['a region that passed fails', det(), det({ regions: { toes: toes(3, 0.7) } }), 'regressed', /detail region toes/, { min_iou: 0.8 }],
+    ['IoU worse by more than the crop outline', det(), det({ regions: { toes: toes(3, 0.8) } }), 'regressed', /IoU shortfall/],
+  ];
+  for (const [name, before, after, status, message, region] of cases) {
+    const original = { ...dstate(1.5, 9, before), next: dstate(1.5, 4, after) };
+    const f = dsetup(original, region ?? {});
+    const r = go(f, '--repair', advance, '--max-repairs', '2');
+    assert.equal(r.json.status, status === 'passed' ? 'passed' : 'regressed', name);
+    if (message) {
+      sameJson(f.blend, original);  // the original pair is back
+      assert.match(JSON.stringify(attempts(f)[1].judgment.regressions), message, name);
+      assert.equal(report(f).selection.selected_attempt, 0, name);
+    } else {
+      assert.equal(report(f).selection.selected_attempt, 1, name);
+    }
+  }
+  // 1 px to 0 is raster noise, 2 px to 1 px is no loss; 2 px to 0 is
+  for (const [seen, now, status] of [[1, 0, 'passed'], [2, 1, 'passed'], [2, 0, 'regressed']] as const) {
+    const area = (n: number) => ({ ...extras(), below: { ...extras().below, areas: { Foot: n } } });
+    const f = dsetup({ ...dstate(1.5, 9, det({ extra: area(seen) })), next: dstate(1.5, 4, det({ extra: area(now) })) });
+    assert.equal(go(f, '--repair', advance, '--max-repairs', '2').json.status, status, `${seen} -> ${now}`);
+  }
+  // an object that becomes visible is no improvement by itself: the repair stays `stalled`
+  const gain = dsetup({ ...dstate(1.5, 9, det({ extra: extras({ Foot: 0 }) })), next: dstate(1.5, 9, det()) });
+  assert.equal(go(gain, '--repair', advance, '--max-repairs', '2').json.status, 'stalled');
+  // contour 5 -> 1 is clearly closer and adopted
+  const closer = dsetup({ ...dstate(1.5, 9, det({ regions: { toes: toes(5) } })), next: dstate(1.5, 8, det({ regions: { toes: toes(1) } })) });
+  assert.equal(go(closer, '--repair', advance, '--max-repairs', '1').json.status, 'limit');
+  assert.equal(report(closer).selection.selected_attempt, 1);
+});
+
+test('a change by hand under the same --out is compared with the best and the first detail measurement and never passes a regression', { skip }, () => {
+  const at = (contour: number, tail: number, more: Record<string, unknown> = {}) => dstate(1.5, tail, det({ regions: { toes: toes(contour) } }), more);
+  const f = dsetup(at(5, 9));
+  assert.equal(go(f).json.status, 'failed');
+  writeFileSync(f.blend, JSON.stringify(at(2, 8)));  // better contour, the landmark still fails (another distance)
+  assert.equal(go(f).json.status, 'failed');
+  assert.equal(attempts(f)[1].detail_history, undefined);
+  const worse = at(4, 4);  // the landmark is fixed, but the contour is worse than the best (2) although better than the first (5)
+  writeFileSync(f.blend, JSON.stringify(worse));
+  const r = go(f);
+  assert.equal(r.json.status, 'failed');
+  assert.equal(r.code, 1);
+  const a2 = attempts(f)[2];
+  assert.match(a2.errors.join('\n'), /detail regression against the best measurement: detail region toes contour distance/);
+  assert.equal(a2.detail_history.first_attempt, 0);
+  assert.equal(report(f).ok, false);
+  sameJson(f.blend, worse);  // a check without --repair never replaces the files
+  writeFileSync(f.blend, JSON.stringify(at(2, 4)));
+  assert.equal(go(f).json.status, 'passed');
+  // the first measurement counts as well: it passed, the next one has a worse contour
+  const g = dsetup(at(3, 1));
+  assert.equal(go(g).json.status, 'passed');
+  writeFileSync(g.blend, JSON.stringify(at(5, 1)));
+  const h = go(g);
+  assert.equal(h.json.status, 'failed');
+  assert.match(attempts(g)[1].errors.join('\n'), /detail regression against the first measurement/);
+  // a part that vanished from a middle view is caught by hand as well
+  writeFileSync(g.blend, JSON.stringify(dstate(1.5, 1, det({ extra: { ...extras(), mid_5: { ...extras().mid_5, areas: { Foot: 0 } } } }))));
+  assert.match(go(g).json.reason, /fix the listed errors/);
+  assert.match(attempts(g)[2].errors.join('\n'), /Foot visible in mid_5/);
+  // a change by hand that was rejected for its detail regression is no best value for the next one
+  const rejected = dsetup(at(5, 9));
+  assert.equal(go(rejected).json.status, 'failed');
+  const lost = dstate(1.5, 4, det({ regions: { toes: toes(1) }, extra: { ...extras(), mid_5: { ...extras().mid_5, areas: { Foot: 0 } } } }));
+  writeFileSync(rejected.blend, JSON.stringify(lost));
+  assert.equal(go(rejected).json.status, 'failed');
+  assert.ok(attempts(rejected)[1].detail_history.regressions.every((e: { against: string; item: string }) => e.against === 'best' || e.against === 'first'));
+  assert.deepEqual(attempts(rejected)[1].detail_history.regressions.map((e: { item: string }) => e.item), ['detail:view:mid_5:Foot']);
+  writeFileSync(rejected.blend, JSON.stringify(at(3, 4)));  // contour 3 is worse than the rejected 1 but better than the kept 5
+  assert.equal(go(rejected).json.status, 'passed');
+  // a rejected repair is not a best value: it was restored and is no part of the delivered files
+  const s = dsetup({ ...at(5, 9), next: at(1, 9, { measured: { side: { distance: { Beak: 4.5, Tail: 9 }, visible_parts: {} } } }) });
+  assert.equal(go(s, '--repair', advance, '--max-repairs', '1').json.status, 'regressed');
+  writeFileSync(s.blend, JSON.stringify(at(3, 4)));
+  assert.equal(go(s).json.status, 'passed');
+});
+
+test('candidate_selection judges detail values: one pixel of noise, the first and the best, vanishing parts', { skip }, () => {
+  const code = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scripts)})
+import candidate_selection as c
+spec = {"detail_review": {"regions": [{"name": "toes", "objects": ["Foot"], "crop": [0, 0, 50, 50], "lobes": {"edge": "top", "count": 3}}]}}
+def checks(contour=3, iou=0.9, lobes=3, ok=True, seen=None):
+    areas = {"Foot": 40 if seen is None else seen}
+    extra = {k: {"areas": areas} for k in ["mid_%d" % i for i in range(8)] + ["above", "below"]}
+    row = {"iou": iou, "contour_px": contour, "lobes": lobes, "pass": ok}
+    return c.extract(spec, {"detail": {"extra": extra}}, {"detail": {"regions": {"toes": row}}}, [])
+def verdict(old, new):
+    return c.decide(old, new)["decision"]
+out = {
+  "keys": sorted(checks()["items"])[:5],
+  "noise": verdict(checks(3), checks(4)),
+  "over": verdict(checks(3), checks(4.5)),
+  "closer": verdict(checks(5, ok=False), checks(3, ok=False)),
+  "fail": verdict(checks(3), checks(3, ok=False)),
+  "lobes": verdict(checks(lobes=2, ok=False), checks(lobes=1, ok=False)),
+  "vanish": verdict(checks(seen=2), checks(seen=0)),
+  "noise_pixel": verdict(checks(seen=1), checks(seen=0)),
+  "shrunk": verdict(checks(seen=2), checks(seen=1)),
+  "appear": verdict(checks(seen=0), checks(seen=9)),
+  "none": c.detail_regressions([], checks()),
+  "first": [e["against"] for e in c.detail_regressions([checks(3)], checks(5))],
+  "best": [(e["against"], e["item"]) for e in c.detail_regressions([checks(5), checks(2)], checks(4))],
+  "best_ok": c.detail_regressions([checks(5), checks(2)], checks(2)),
+  "peak": [e["item"] for e in c.detail_regressions([checks(seen=9), checks(seen=0)], checks(seen=0))][:1],
+}
+print(json.dumps(out))
+`;
+  const r = spawnSync('python3', ['-c', code], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), {
+    keys: ['detail:toes', 'detail:toes:contour', 'detail:toes:iou', 'detail:toes:lobes', 'detail:view:above:Foot'],
+    noise: 'stalled', over: 'regressed', closer: 'adopt', fail: 'regressed', lobes: 'regressed', vanish: 'regressed', noise_pixel: 'stalled',
+    shrunk: 'stalled', appear: 'stalled', none: [], first: ['first'], best: [['best', 'detail:toes:contour']], best_ok: [],
+    peak: ['detail:view:mid_0:Foot'],
+  });
+});
+
+test('an empty measured region is a failure with its own errors, not a tool error, and the repair loop goes on', { skip }, () => {
+  const gone = det({ regions: { toes: { iou: 0, contour: 70.7, unmeasured: true } } });
+  const f = dsetup(dstate(1, 1, gone));
+  const r = go(f);
+  assert.equal(r.json.status, 'failed');
+  assert.equal(r.code, 1);
+  assert.match(report(f).errors.join('\n'), /detail: region toes: measured mask is empty/);
+  assert.equal(report(f).reference.detail.regions.toes.measured, false);
+  // a repair that empties a region is rejected and the original comes back; it does not stop as tool_error
+  const original = { ...dstate(1.5, 9, det()), next: dstate(1.5, 4, gone) };
+  const g = dsetup(original);
+  const bad = go(g, '--repair', advance, '--max-repairs', '2');
+  assert.equal(bad.json.status, 'regressed');
+  assert.equal(bad.code, 1);
+  sameJson(g.blend, original);
+  assert.match(JSON.stringify(attempts(g)[1].judgment.regressions), /detail region toes/);
+  // an unmeasured region that is measured after the repair is an improvement
+  const fixed = dsetup({ ...dstate(1.5, 4, gone), next: dstate(1.5, 4, det()) });
+  assert.equal(go(fixed, '--repair', advance, '--max-repairs', '1').json.status, 'passed');
 });

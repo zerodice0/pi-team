@@ -22,6 +22,20 @@ and their fit and motion.
 - Write a checklist of identity features, including counts, profiles, and placement. For a written
   sheet without drawings, turn its requirements into a view-by-view checklist and ask the lead
   about unresolved identity decisions. Mark inferred or unseen details instead of claiming a match.
+- **Plan each part's solid structure before modeling.** Required for a new or changed character
+  whenever a drawing or coloured sheet of it exists. For every part whose reading depends on its form (toes, crest, face and
+  eyes, feet and ground contact, outline), write a row: the part and the view that governs it; its
+  solid structure and how it joins its neighbours (for example "three toes as lobes of one foot
+  block, joined to the ankle, soles on one plane"); the object that will be measured; and how it
+  will be verified (mask and crop, lobe count, `visible_parts`, a manual check). Choose the object
+  so the check can measure it: give a part its own mesh when it must be measured alone (an eye's
+  visible size); when splitting would break the form (toes that are part of one foot surface), name
+  the whole mesh: its full-mesh mask is what gets locked, the protrusion count along the outer
+  contour (`lobes`) is measured, and the internal boundary of the part is a manual review. Do not
+  split a mesh only to have a name, and do not claim an object check isolates a part that is
+  painted onto another mesh. Without a drawing, do not make up a part plan from imagined detail:
+  work from the written sheet and mark what is inferred. A one-line change to an accepted character needs only the rows
+  it touches.
 
 ## 2. Set up repeatable comparisons
 - Segment each supplied drawing into part masks, including the face marks, appendages, and outline
@@ -31,6 +45,11 @@ and their fit and motion.
   pixels at the comparison size (or as a fraction of character height). Use the brief's tolerance
   if given; otherwise state the tolerance and its basis before comparing. Flag occluded landmarks
   and use the agreed priority view for conflicts, without hiding the errors in other views.
+- **Register one mask and crop per planned part.** Make a white-on-black mask of the same pixel size
+  as the coloured drawing for each part in the plan, and choose the crop that frames it, before
+  modeling. These become `detail_review` regions in the delivery spec and are locked with it; the
+  field, its example and its outputs are described only in `model-delivery-checks` (step 7, "Detail
+  review"). Do not change a locked mask or crop to fit the model.
 - A projected center may be inside the head. For GLB reconstruction, use the registered part masks
   to set `visible_parts` in the delivery spec before modeling. Check each eye separately in oblique
   views, the beak or muzzle's vertical extent in front and horizontal extent in profile, and both
@@ -43,6 +62,11 @@ and their fit and motion.
   with the reference at each estimated camera elevation, then inspect the level views. Check all
   identity features from every direction where they should be visible, including three-quarter
   views; record unexpected visibility or occlusion. Silhouette IoU is diagnostic, not a pass mark.
+- After each correction round, compare each planned part at the enlarged crop in three renders: the
+  coloured drawing, the exported GLB with its colours, and the same GLB as plain clay with the
+  outline shells removed (the shape without outline or paint). Follow `model-visual-review` for the
+  zoomed comparison, the extra viewpoints and the winner choice. A form that only looks right under
+  the outline or colour is not accepted.
 - Repair the measured landmarks to the stated tolerance in their governing views. Adjust one part
   per correction round. Save before/after renders and numbers; show unchanged parts did not move
   using equivalent landmarks, bounds or evaluated geometry and transforms.
@@ -71,5 +95,7 @@ and their fit and motion.
 ## 6. Deliver evidence with the asset
 - Follow `model-delivery-checks` for export and audit. Report the view-priority table, camera
   settings, landmark deltas, known differences, and export counts with the comparison renders. For
+  a character with a drawing, add the part plan, the `detail` comparison and sheet files, and your
+  manual verdict for each part (see `model-delivery-checks`). For
   loops, include pose and frame sheets, normal-speed clips, and seam measurements. Say which checks
   were not run, including any viewer or motion checks that could not be verified.

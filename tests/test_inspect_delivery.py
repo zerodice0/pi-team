@@ -37,7 +37,9 @@ else:
 
     sys.path.insert(0, str(SCRIPTS))
     import audit_asset
+    import detail_render
     import inspect_delivery as inspect_delivery_module
+    import visibility
 
     inspect = inspect_delivery_module.inspect
     WORK = tempfile.mkdtemp(prefix="inspect-delivery-")
@@ -354,6 +356,203 @@ else:
         assert all(text.startswith("qa: Eye:") and "scale" in text for text in result["errors"]), result["errors"]  # qa objects to it, not the render
         eye = result["measured"]["front"]["visible_parts"]["Eye"]
         assert 24 <= eye["width_px"] <= 34 and eye["area_px"] > 400, eye
+
+    def read_png(path):
+        """(height, width, 3) for an RGB png, (height, width) for a grayscale one; filter 0 rows only."""
+        with open(path, "rb") as file:
+            data = file.read()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height = struct.unpack(">II", data[16:24])
+        kind = data[25]
+        assert kind in (0, 2) and data[24] == 8, (kind, data[24])
+        pos, idat = 8, b""
+        while pos < len(data):
+            size, tag = struct.unpack(">I4s", data[pos:pos + 8])
+            if tag == b"IDAT":
+                idat += data[pos + 8:pos + 8 + size]
+            pos += 12 + size
+        step = 3 if kind == 2 else 1
+        raw = np.frombuffer(zlib.decompress(idat), np.uint8).reshape(height, 1 + width * step)
+        assert not raw[:, 0].any()
+        body = raw[:, 1:]
+        return body.reshape(height, width, 3) if kind == 2 else body
+
+    def region(name, objects, view="front"):
+        return {"name": name, "view": view, "structure": "s", "objects": objects, "image": "i.png",
+                "mask": "m.png", "crop": [0, 0, 10, 10]}
+
+    def detail_spec(regions, **more):
+        return {"views": [FRONT], "detail_review": {"regions": regions}, **more}
+
+    def only_detail(items):
+        return [item for item in items if item.startswith("detail_review")]
+
+    def case_detail_clay_masks_and_extra_views():
+        build_vis()
+        names = ("Body", "Eye", "Tail")
+        spec = detail_spec([region("body", ["Body"]), region("eye", ["Eye"]), region("tail", ["Tail"])])
+        spec["views"] = [{**FRONT, "visible_parts": parts_spec(*names)}]
+        result = run(spec, export("det"), "det")
+        assert result["errors"] == [], result["errors"]
+        detail = result["detail"]
+        assert set(detail) == {"views", "extra", "regions"} and set(detail["views"]) == {"front"}, detail
+        assert set(detail["extra"]) == {*(f"mid_{i}" for i in range(8)), "above", "below"}
+        assert set(detail["regions"]) == {"body", "eye", "tail"}
+        root = os.path.join(WORK, "det", "detail")
+        paths = [detail["views"]["front"]["clay"], *(v["clay"] for v in detail["extra"].values()),
+                 *(v["mask"] for v in detail["regions"].values())]
+        assert all(os.path.isabs(p) and p.startswith(root + os.sep) for p in paths), paths
+        for path in paths[:-3]:
+            assert read_png(path).shape == (480, 440), path
+        for path in paths[-3:]:
+            assert read_png(path).shape == (480, 440), path
+        # the camera of views[0] turned around: eight middle azimuths at elevation 0, then above and below
+        for i in range(8):
+            extra = detail["extra"][f"mid_{i}"]
+            assert extra["azimuth_deg"] == 22.5 + 45 * i and extra["elevation_deg"] == 0, extra
+        assert detail["extra"]["above"]["azimuth_deg"] == detail["extra"]["below"]["azimuth_deg"] == 0
+        assert (detail["extra"]["above"]["elevation_deg"], detail["extra"]["below"]["elevation_deg"]) == (45, -45)
+        for extra in detail["extra"].values():
+            assert set(extra["areas"]) == set(names) and all(type(v) is int for v in extra["areas"].values()), extra
+        assert detail["extra"]["mid_3"]["areas"]["Tail"] > 300 and detail["extra"]["mid_3"]["areas"]["Eye"] == 0
+        assert detail["extra"]["mid_0"]["areas"]["Eye"] > 300
+        # clay: grey, no colour, a background apart from the surface, and a shaded sphere instead of a flat silhouette
+        grey = read_png(detail["views"]["front"]["clay"])
+        body = read_png(detail["regions"]["body"]["mask"]) == 255
+        assert not grey[0, 0] and grey[body].min() >= detail_render.SURFACE_MIN, (grey[0, 0], grey[body].min())
+        assert len(np.unique(grey[body])) > 40, len(np.unique(grey[body]))
+        eye = read_png(detail["regions"]["eye"]["mask"]) == 255
+        rows, cols = np.mgrid[0:480, 0:440]
+        upper_left = body & ~eye & (rows < 200) & (cols < 180)  # the key light comes from the upper left
+        lower_right = body & ~eye & (rows > 280) & (cols > 260)
+        assert upper_left.sum() > 2000 and lower_right.sum() > 2000
+        assert grey[upper_left].mean() > grey[lower_right].mean() + 20, (grey[upper_left].mean(), grey[lower_right].mean())
+        # masks are the visible pixels of visible_parts; a part wholly behind the body has an empty mask and only a warning
+        front = result["measured"]["front"]["visible_parts"]
+        for key, name in (("body", "Body"), ("eye", "Eye")):
+            assert int((read_png(detail["regions"][key]["mask"]) == 255).sum()) == front[name]["area_px"], key
+        assert not (read_png(detail["regions"]["tail"]["mask"]) == 255).any()
+        assert has(result["warnings"], "detail_review region tail: no object of it is visible in view front"), result["warnings"]
+        assert not has(result["warnings"], "region body") and not has(result["warnings"], "region eye")
+        assert set(read_png(detail["regions"]["eye"]["mask"]).ravel().tolist()) == {0, 255}
+
+    def case_detail_leaves_outline_parts_out():
+        build_vis(shell="double")  # a double-sided inverted shell would hide the body behind its near side
+        spec = detail_spec([region("body", ["Body"])], outline_parts=["Outline"])
+        result = run(spec, export("dol"), "dol")
+        assert only_detail(result["errors"]) == [], result["errors"]
+        body = read_png(result["detail"]["regions"]["body"]["mask"]) == 255
+        assert body.sum() > 40000, body.sum()
+        shaded = read_png(result["detail"]["views"]["front"]["clay"])
+        extra = read_png(result["detail"]["extra"]["mid_2"]["clay"])
+        assert "Outline" not in result["detail"]["extra"]["mid_2"]["areas"]
+        build_vis()  # the same asset without any shell renders the same pixels
+        plain = run(detail_spec([region("body", ["Body"])]), export("dnoshell"), "dnoshell")
+        assert (read_png(plain["detail"]["views"]["front"]["clay"]) == shaded).all()
+        assert (read_png(plain["detail"]["extra"]["mid_2"]["clay"]) == extra).all()
+        build_vis(shell="double")  # without outline_parts the shell is a real mesh that covers the body
+        hidden = run(detail_spec([region("body", ["Body"])]), export("dol2"), "dol2")
+        assert not (read_png(hidden["detail"]["regions"]["body"]["mask"]) == 255).any()
+        assert has(hidden["warnings"], "detail_review region body: no object of it is visible"), hidden["warnings"]
+
+    def case_detail_missing_region_objects_are_errors():
+        build_vis(shell="double")
+        spec = detail_spec([region("body", ["Body"]), region("ghost", ["Body", "Ghost"]), region("rim", ["Outline"]),
+                            region("side", ["Body"], view="side")], outline_parts=["Outline"])
+        result = run(spec, export("dghost"), "dghost")
+        assert has(result["errors"], "detail_review region ghost: object Ghost has no measured mesh in the GLB"), result["errors"]
+        assert has(result["errors"], "detail_review region rim: object Outline is an outline part, not a real mesh"), result["errors"]
+        assert has(result["errors"], "detail_review region side: view side is not in spec.views"), result["errors"]
+        assert list(result["detail"]["regions"]) == ["body"], result["detail"]
+        assert all("Ghost" not in e["areas"] for e in result["detail"]["extra"].values())
+        assert not has(only_detail(result["errors"]), "region body")
+
+    def case_detail_refuses_non_opaque_and_empty_renders():
+        build_vis(alpha=("Peek",))
+        glb = export("dalpha")
+        named = run(detail_spec([region("peek", ["Peek"])]), glb, "dalpha1")
+        assert has(named["errors"], "detail_review: Peek uses material 'PeekMat' (alphaMode BLEND); its visible area cannot be measured"), named["errors"]
+        assert "detail" not in named and not os.path.exists(os.path.join(WORK, "dalpha1", "detail"))
+        front = run(detail_spec([region("body", ["Body"])]), glb, "dalpha2")  # the peek shows beside the body
+        assert has(front["errors"], "Peek uses material 'PeekMat' (alphaMode BLEND) and shows in front"), front["errors"]
+        assert "detail" not in front and not os.path.exists(os.path.join(WORK, "dalpha2", "detail"))  # nothing staged is left
+        build_vis(alpha=("Tail",))  # hidden in the front view, but it shows in the middle views from behind
+        behind = run(detail_spec([region("body", ["Body"])]), export("dalpha3"), "dalpha3")
+        assert has(behind["errors"], "Tail uses material 'TailMat' (alphaMode BLEND) and shows in front"), behind["errors"]
+        assert "detail" not in behind and not os.path.exists(os.path.join(WORK, "dalpha3", "detail"))  # nothing staged is left
+        build_vis()
+        off = {**FRONT, "center": [10, 0, 0.5]}  # nothing of the asset is inside the frame
+        empty = run({"views": [off], "detail_review": {"regions": [region("body", ["Body"])]}}, export("dempty"), "dempty")
+        assert has(empty["errors"], "detail_review: the clay render of view front is empty"), empty["errors"]
+        assert "detail" not in empty and not os.path.exists(os.path.join(WORK, "dempty", "detail"))
+        nothing = run({"detail_review": {"regions": [region("body", ["Body"])]}}, export("dempty"), "dnoview")
+        assert has(nothing["errors"], "detail_review: needs spec.views"), nothing["errors"]
+
+    def case_detail_nonfinite_vertices_measure_nothing():
+        view = {**FRONT, "center": [0, 0, 0.5]}
+        verts = np.array([[0, 0, 0], [1, 0, 0], [np.nan, 0, 1]], float)
+        geometry = {"Body": (verts, np.array([[0, 1, 2]]))}
+        errors, warnings = [], []
+        found = detail_render.render_detail(geometry, {}, {"views": [view], "detail_review": {"regions": [region("a", ["Body"])]}},
+                                            os.path.join(WORK, "nan"), errors, warnings)
+        assert found is None and has(errors, "non-finite"), errors
+        assert not os.path.exists(os.path.join(WORK, "nan"))
+
+    def case_render_buffers_match_render_ids_and_give_normals():
+        view = {"azimuth_deg": 0, "elevation_deg": 0, "center": [0.5, 0, 0.5], "ortho_scale": 2.0, "width": 100, "height": 100}
+        flat = (np.array([[0, 0, 0], [1, 0, 0], [0, 0, 1]], float), np.array([[0, 1, 2]]), None)  # counter-clockwise from -Y
+        tilt = (np.array([[0, 0, 0], [1, 0, 0], [0, -1, 1]], float), np.array([[0, 1, 2]]), None)  # its top leans to the camera
+        for parts, expected in (([flat], (0, 0, 1)), ([tilt], (0, -2 ** -0.5, 2 ** -0.5))):
+            ids, depth, normal = visibility.render_buffers(parts, view)
+            assert (ids == visibility.render_ids(parts, view)).all() and ids.any()
+            shown = ids > 0
+            assert np.allclose(normal[shown], expected, atol=1e-6) and not normal[~shown].any()
+            assert np.isfinite(depth[shown]).all() and np.isneginf(depth[~shown]).all()
+        # winding: culled when single-sided and seen from behind, otherwise drawn and turned towards the camera
+        reverse = (flat[0], flat[1][:, ::-1], np.array([True]))
+        assert not visibility.render_buffers([reverse], view)[0].any()
+        ids, _depth, normal = visibility.render_buffers([(flat[0], flat[1][:, ::-1], np.array([False]))], view)
+        assert ids.any() and np.allclose(normal[ids > 0], (0, 0, 1), atol=1e-6)
+        # the nearer of two overlapping triangles owns the pixel and its normal
+        far = (np.array([[-1, 1, -1], [3, 1, -1], [-1, 1, 3]], float), np.array([[0, 1, 2]]), None)
+        ids, _depth, normal = visibility.render_buffers([far, tilt], view)
+        assert (ids == 2).any() and np.allclose(normal[ids == 2], (0, -2 ** -0.5, 2 ** -0.5), atol=1e-6)
+        assert np.allclose(normal[ids == 1], (0, 0, 1), atol=1e-6)
+        # a mesh that misses the frame, and no triangle at all
+        ids, depth, normal = visibility.render_buffers([(flat[0] + [50, 0, 0], flat[1], None)], view)
+        assert not ids.any() and not normal.any() and np.isneginf(depth).all()
+        assert not visibility.render_buffers([(flat[0], np.zeros((0, 3), int), None)], view)[0].any()
+
+    def case_clay_shading_edge_cases():
+        view = {"azimuth_deg": 0, "elevation_deg": 0, "center": [0.5, 0, 0.5], "ortho_scale": 2.0, "width": 100, "height": 100}
+        # an empty frame is all background
+        ids, depth, normal = visibility.render_buffers([], view)
+        assert not detail_render.shade(ids, depth, normal, view).any()
+        # a wall of a nearer plate next to a farther one: the far surface next to the step is darker than away from it
+        far = (np.array([[-1, 1, -1], [3, 1, -1], [3, 1, 3], [-1, 1, 3]], float), np.array([[0, 1, 2], [0, 2, 3]]), None)
+        near = (np.array([[0, -1, 0], [1, -1, 0], [1, -1, 1], [0, -1, 1]], float), np.array([[0, 1, 2], [0, 2, 3]]), None)
+        ids, depth, normal = visibility.render_buffers([far, near], view)
+        image = detail_render.shade(ids, depth, normal, view)
+        assert image.shape == (100, 100) and image.dtype == np.uint8
+        assert (image[ids > 0] >= detail_render.SURFACE_MIN).all() and not image[ids == 0].any()
+        plate_row = ids[50] == 2  # the near plate, 50 px wide, in the middle of the row
+        assert plate_row.sum() == 50, plate_row.sum()
+        beside, away = image[50, 24], image[50, 5]  # far pixels one px outside the plate, and in the open
+        assert ids[50, 24] == 1 and ids[50, 5] == 1 and beside < away, (beside, away)
+        # one pixel wide image and tiny frames do not break the box filter
+        tiny = {**view, "width": 1, "height": 1, "ortho_scale": 4.0}
+        ids, depth, normal = visibility.render_buffers([far], tiny)
+        assert detail_render.shade(ids, depth, normal, tiny).shape == (1, 1)
+
+    def case_extra_views_follow_the_first_camera():
+        base = {"name": "v", "azimuth_deg": 350, "elevation_deg": 20, "center": [1, 2, 3], "ortho_scale": 4.5, "width": 64, "height": 32}
+        views = dict(detail_render.extra_views(base))
+        assert list(views) == [*(f"mid_{i}" for i in range(8)), "above", "below"]
+        assert views["mid_0"]["azimuth_deg"] == 372.5 and views["mid_7"]["azimuth_deg"] == 350 + 22.5 + 315
+        assert all(views[f"mid_{i}"]["elevation_deg"] == 0 for i in range(8))
+        assert (views["above"]["azimuth_deg"], views["above"]["elevation_deg"]) == (350, 45)
+        assert (views["below"]["azimuth_deg"], views["below"]["elevation_deg"]) == (350, -45)
+        assert all(v[k] == base[k] for v in views.values() for k in ("center", "ortho_scale", "width", "height"))
 
     def case_bad_specs_raise():
         for index, change in enumerate(({"views": [{**VIEW, "name": "a b"}]}, {"views": [VIEW, {**VIEW, "name": "FRONT"}]},
