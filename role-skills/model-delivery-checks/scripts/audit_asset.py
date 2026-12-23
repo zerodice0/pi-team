@@ -166,6 +166,21 @@ def evaluated_geometry(obj, depsgraph):
     return Geometry(co.reshape(-1, 3).astype(np.float64) @ matrix[:3, :3].T + matrix[:3, 3], tris, culled[slot])
 
 
+def _rejoin_split_skins(imported):
+    """Give a skinned mesh its node name back.
+
+    When a skinned node also has animated shape key weights, Blender's importer leaves an empty with the
+    node's name and puts the mesh on a new child of the armature, named after the glTF mesh."""
+    empties = {obj.name: obj for obj in imported if obj.type == "EMPTY" and not obj.children}
+    for mesh in imported:
+        if mesh.type != "MESH" or not mesh.parent or mesh.parent.type != "ARMATURE":
+            continue
+        stem, dot, number = mesh.name.rpartition(".")
+        if dot and number.isdigit() and stem in empties:
+            bpy.data.objects.remove(empties.pop(stem), do_unlink=True)
+            mesh.name = stem
+
+
 def reimport_glb(path):
     """Import the GLB once and return {object name: evaluated_geometry} of its meshes; the import is removed again.
 
@@ -181,6 +196,7 @@ def reimport_glb(path):
             bpy.ops.import_scene.gltf(filepath=path, disable_bone_shape=True)
         except RuntimeError as error:
             raise ReimportError(str(error).strip()) from error
+        _rejoin_split_skins([obj for obj in bpy.data.objects if obj not in before])
         bpy.context.view_layer.update()
         depsgraph = bpy.context.evaluated_depsgraph_get()
         return {obj.name: evaluated_geometry(obj, depsgraph) for obj in bpy.data.objects

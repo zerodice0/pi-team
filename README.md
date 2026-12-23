@@ -6,7 +6,7 @@
 
 - pi 1.6 이상이 필요합니다. worktree 팀은 Git 저장소에서 만듭니다.
 - [Herdr](https://herdr.dev)는 선택 사항입니다. Herdr 안에서 실행하면 팀마다 workspace를 만들고 팀장을 띄우며, Herdr 밖에서는 worktree만 만들고 팀장 실행 명령을 안내합니다.
-- 일부 역할은 외부 프로그램(Blender, OpenToonz, REA 등)이 필요합니다. 자세한 내용은 [역할과 스킬](docs/roles-and-skills.md)에 있습니다.
+- 일부 역할은 외부 프로그램(Baku, Blender, OpenToonz, REA 등)이 필요합니다. 자세한 내용은 [역할과 스킬](docs/roles-and-skills.md)에 있습니다.
 - 읽기 전용 검토 도구와 `/team ops`는 이 저장소의 Rust 프로그램(`tools/`)을 씁니다. [Rust 툴체인](https://rustup.rs)(`cargo`)이 있으면 처음 필요할 때 `cargo build --release`로 자동 빌드하고, 없거나 빌드가 실패하면 그 도구만 꺼진 채로 나머지 기능은 그대로 동작합니다. [검토 도구와 운영 명령](docs/roles-and-skills.md#읽기-전용-검토-도구와-운영-명령)
 
 ```sh

@@ -31,10 +31,12 @@ Keep it short and in the place where you keep your notes or report. Cover:
    detail, then materials and textures, then lighting and render. Follow the specialist order
    where one exists. Name where an existing step already produces a render or record that you
    will reuse instead of making another.
-3. **Skills to read.** The Blender, specialist and delivery skills this job needs, in order of use.
+3. **Skills to read.** List `baku-modeling` and the specialist and delivery skills this job needs,
+   in order of use.
 4. **Checks per step.** For each step, what you compare, from which view or camera, and against
-   what (the reference, the brief or the previous step). Use `model-visual-review` for the
-   comparisons and its difference record. Plan the delivery checks from `model-delivery-checks`.
+   what (the reference, the brief or the previous step). Use `baku-modeling` for the Baku checks
+   and `model-visual-review` for the comparisons and its difference record. Plan the delivery
+   checks from `model-delivery-checks`.
 5. **Open questions.** Decisions that change the identity or acceptance of the result: ask the
    lead before building on a guess. Record smaller assumptions in the plan and proceed.
 
@@ -51,10 +53,9 @@ the delivery spec, so they are locked together with the rest of it; the field is
 comparison, the extra viewpoints and the winner choice from `model-visual-review`, and a manual
 final review of every region.
 
-## When the brief chose Baku
-Only when the brief or the user chose Baku: read `baku-modeling` for the "Skills to read" and
-"Checks per step" items, name the checkpoints you will take (`snapshot.save`) before risky steps,
-and plan the session name and its cleanup. Everything else in the plan stays the same.
+## Working in Baku
+Use `baku-modeling` for the "Skills to read" and "Checks per step" items. Choose the session name
+and plan its cleanup. Name the `snapshot.save` checkpoint you will take before each risky step.
 
 ## Keep the plan honest
 - Do not invent a triangle budget, a score threshold or a number of attempts. Use the ones the

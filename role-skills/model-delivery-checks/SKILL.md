@@ -1,6 +1,6 @@
 ---
 name: model-delivery-checks
-description: "Delivery checks for game assets after Blender geometry QA: triangle budget, missing image files, and GLB re-import, dimensions, triangle count and required extensions; plus the external delivery gate that every GLB delivery runs. Use before reporting a 3D export as done."
+description: "Delivery checks for game assets after geometry QA: triangle budget, missing image files, and GLB re-import, dimensions, triangle count and required extensions; plus the external delivery gate that every GLB delivery runs. Use before reporting a 3D export as done."
 ---
 
 # Delivery checks for 3D game assets
@@ -16,18 +16,21 @@ numbers here.
    triangle budget is given, do not invent one and never borrow one from another project: build
    with as many triangles as the shape and its outline need to look clean, run the audit without
    `--budget`, and report the count.
-2. **Run geometry QA first.** Follow `blender-asset-qa`: run `qa_check.py` on the asset meshes
-   together, fix the errors, re-run until it passes, and do the visual check. Use that skill for
-   mesh defects, including coplanar faces, detached parts, normals, topology, scale and UVs.
+2. **Run geometry QA first.** Use `ba`: run `scene.validate` and check the asset meshes with
+   `scene.lint`, `mesh.inspect` and `scene.overlaps` (see `baku-modeling`, “Checks, save and export”).
+   Check for coplanar faces, detached parts and problems with normals, topology, scale or UVs.
+   Fix errors, re-run the checks until they pass, and do the visual check.
 3. **Export and audit the delivery.** Put the exportable objects in one asset collection. Put render
-   helpers (floor, cameras, lights) in a separate collection and keep them out of the GLB. Export
-   only the asset collection and pass its name as `--collection`, so the audit compares with
-   the export rather than the whole view layer. A separate WARN lists meshes left outside it.
+   helpers (floor, cameras, lights) in a separate collection and keep them out of the GLB. In `ba`,
+   save the `.blend` with `session.save` and pass only the asset collection's object names as
+   `objects` to `asset.export`. Pass the collection name as `--collection` to the audit, so it
+   compares with the export rather than the whole scene. A separate WARN lists meshes left outside it.
    `scripts/audit_asset.py` checks evaluated triangle count against the budget and looks for missing
    image files. It reads the GLB counts and extensions, re-imports the file and compares its dimensions
    (within 1 mm) and triangle count with the asset collection.
-   - Shell: `blender -b --disable-autoexec "<scene.blend>" --python "<skill folder>/scripts/audit_asset.py" -- --budget <n> --collection "<asset collection>" --glb "<file.glb>"`
-   - Inside a running Blender: `import runpy; report = runpy.run_path("<skill folder>/scripts/audit_asset.py")["audit"](glb="<file.glb>", budget=<n>, collection="<asset collection>")`
+   The audit shell command and `scripts/delivery_gate.py` each start their own headless Blender to
+   inspect the saved files. Run the inspections and read their reports; build and fix the asset only in `ba`.
+   - Shell (headless inspection): `blender -b --disable-autoexec "<scene.blend>" --python "<skill folder>/scripts/audit_asset.py" -- --budget <n> --collection "<asset collection>" --glb "<file.glb>"`
    Fix every FAIL and run the audit again. Explain the remaining WARNs. Name `extensionsRequired`
    in your report; extensions such as Meshopt, Draco and KTX2 need a decoder in the target runtime.
    For a GLB that is the final delivery, step 7 runs this audit and `qa_check.py` again from outside; do not
@@ -43,8 +46,8 @@ numbers here.
 6. **PBR materials only.** Metallic is 0 or 1 except where two materials meet; base colour is
    neither pure black nor pure white. Skip this for hand-painted or unlit looks.
 7. **Delivery gate: every GLB delivery.** Before you report a GLB as delivered, run
-   `scripts/delivery_gate.py` on the saved BLEND and the exported GLB. It runs outside your Blender
-   session, re-measures the real files in a fresh headless Blender and trusts none of your renders or
+   `scripts/delivery_gate.py` on the saved BLEND and the exported GLB. It runs outside your Baku session,
+   re-measures the real files in its own fresh headless Blender and trusts none of your renders or
    numbers. Its inspection already includes geometry QA and the GLB audit of step 3. Other formats (FBX,
    OBJ, USD and so on) are not covered; check them with steps 2 and 3. An ordinary GLB needs only
    `{"collection": "<asset collection>"}` in its spec (plus `budget` when the brief gives one): the gate
@@ -100,7 +103,7 @@ numbers here.
        `min_depth_px`; use it only for a feature that is countable on the outer contour. Optional
        `min_iou` per region: add it only when the user gave a floor. Lock once; never edit the
        regions, masks or crops afterwards to make a run pass.
-     - **What the gate measures.** From the exported GLB (not your Blender scene) it removes the
+     - **What the gate measures.** From the exported GLB (not your Baku scene) it removes the
        outline shells and the colours, renders plain clay from each region's camera, and compares the
        clay region with its mask: boundary error, plus the lobe count and `min_iou` when you set them.
        It writes an enlarged comparison (reference, clay, difference) and a sheet of extra viewpoints.
@@ -158,6 +161,8 @@ numbers here.
      `regressed` means the earlier pair was restored; `unrepairable` means failures remain
      outside the built-in repair's scope. Verify `selection.selected_attempt` and `selection.in_sync`
      before continuing. On a restore or sync error, recover from the preserved files and recheck.
+     If a repair changed the saved `.blend`, reopen the selected `.blend` in `ba` with `session.open`
+     before further editing.
    - The GLB is delivered only when `status` is `passed`. For any other status report the status, the
      reason and the failing errors; never call it done, and never delete a report to hide a failure.
 

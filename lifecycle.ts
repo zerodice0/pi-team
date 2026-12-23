@@ -137,7 +137,7 @@ export const delegatedReportGuide = '- When work chains several delegated steps,
 const balance = [
   'Do small work yourself and delegate the rest. Your context is re-read on every turn, so keep it for the user and for decisions:',
   '- Do it yourself when it is small: answering from what you know, reading one or two known files, an edit of a few lines in a file you already know, a git or file command with short output.',
-  '- Delegate by field: when a member\'s description or skills cover the field of the work (for example 3D or Blender, 2D animation in OpenToonz, Flutter, Android or Kotlin, iOS or Swift, web UI, browser checks, images, security, reverse engineering), give it to that member. You do not carry those skills; the member does. The exception is an edit of a few lines in a file you already know.',
+  '- Delegate by field: when a member\'s description or skills cover the field of the work (for example 3D modeling, 2D animation in OpenToonz, Flutter, Android or Kotlin, iOS or Swift, web UI, browser checks, images, security, reverse engineering), give it to that member. You do not carry those skills; the member does. The exception is an edit of a few lines in a file you already know.',
   delegateCommandsGuide,
   '- Always delegate builds, tests, device or simulator runs, browser captures and long logs, even a single command: their output stays in your context. Review and verification go to reviewer, qa-tester or vision.',
   reviewDepthGuide,
@@ -204,7 +204,7 @@ const routes: [role: string, line: string][] = [
   ['qa-tester', 'qa-tester: to run and check a web UI in a browser.'],
   ['vision', 'vision: to read screenshots and design images; do not open the same images yourself.'],
   ['ux-reviewer', 'ux-reviewer: start a fresh member to evaluate game design; do not have the game-dev that implemented it evaluate its own work.'],
-  ['modeler', 'modeler: for 3D work in Blender, including characters, machines, props, environments, materials, rigging, animation, rendering and export.'],
+  ['modeler', 'modeler: for 3D work in Baku, including characters, machines, props, environments, materials, rigging, animation, rendering and export.'],
   ['video-editor', 'video-editor: to assemble camera and screen recordings and rendered assets into finished videos, including cuts, audio cleanup, captions and vertical shorts. Route 2D animation in OpenToonz to animator, UI motion to motion-designer and 3D rendering to modeler; give their output to video-editor for the final edit. For a reference video to analyse or a video made of several shots by several roles, have video-editor write VIDEO.md first (it alone edits it), then pass its path and the shot IDs to the roles that make or review shots; shots drawn with ffmpeg filters or scripts stay with video-editor.'],
   ['art-reviewer', 'art-reviewer: before you report art, compositing or motion output (renders, sprites, animation clips) as done. Give it the artifacts, the references and the acceptance criteria; for motion, a strip of every frame and a clip at normal speed, since a still cannot show motion. vision only reads UI captures and designs.'],
 ];

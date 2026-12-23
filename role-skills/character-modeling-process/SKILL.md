@@ -58,10 +58,11 @@ and their fit and motion.
   the actual color render instead and state that the object check does not isolate that feature.
 
 ## 3. Build and correct the bare body first
-- Block out the bare body and identity features. Keep separate parts editable. Render side by side
-  with the reference at each estimated camera elevation, then inspect the level views. Check all
-  identity features from every direction where they should be visible, including three-quarter
-  views; record unexpected visibility or occlusion. Silhouette IoU is diagnostic, not a pass mark.
+- Block out the bare body and identity features. Keep separate parts editable. Follow
+  `baku-modeling` → "Building" and "Comparing with a reference" to render alongside the reference
+  at each estimated camera elevation, then inspect the level views. Check all identity features
+  from every direction where they should be visible, including three-quarter views; record
+  unexpected visibility or occlusion. Silhouette IoU is diagnostic, not a pass mark.
 - After each correction round, compare each planned part at the enlarged crop in three renders: the
   coloured drawing, the exported GLB with its colours, and the same GLB as plain clay with the
   outline shells removed (the shape without outline or paint). Follow `model-visual-review` for the
@@ -78,19 +79,21 @@ and their fit and motion.
   underlying body and identity measurements are unchanged. Keep a clean copy of each accepted stage.
 - Make colors, eyes, cheek marks, drawn shadow shapes, and outlines real exportable asset data.
   Use mesh, vertex colors, baked textures, and glTF-supported materials as appropriate. Do not rely
-  on Blender-only nodes, Freestyle, or Line Art to supply any required look. Reopen the export and
-  confirm the look in a plain web GLB viewer, not just in Blender.
+  on renderer-only shader nodes, line effects or post-processing for any required look. Reopen the
+  export and confirm the look in a plain web GLB viewer, not just in Baku.
 
 ## 5. Rig and animate after static acceptance
 - Rig only after the lead accepts the static model or, when the brief covers both stages, after
-  verifying that the model meets the brief's static acceptance criteria. Follow the brief's rigid
-  and bending regions: lock rigid pieces to their controls, deform only where called for, and make
-  outlines follow the same deformation as their surfaces. Check pose extremes for gaps, clipping,
-  and broken outlines.
-- Make the first and last evaluated frames of each loop match, including bone transforms and shape
-  keys. Inspect the seam and neighboring frames at playback speed for pops or hitches. Check the
-  motion and silhouette in several directions; do not let non-human appendages read as human arms
-  when the design calls for fins, wings, or another distinct form.
+  verifying that the model meets the brief's static acceptance criteria. Use `ba guide rig` for
+  bones, skinning and poses, and `ba guide scene` for the timeline and keys. Lock rigid pieces to
+  their controls, skin only the bending regions called for, and make outlines follow the same
+  deformation as their surfaces. Check pose extremes for gaps, clipping, and broken outlines.
+- Make the first and last evaluated frames of each loop match, including bone transforms and any
+  shape keys. The native rigging guide does not document authoring arbitrary shape-key animation;
+  report that to the lead if the brief requires it and the native workflow cannot supply it.
+  Inspect the seam and neighboring frames at playback speed for pops or hitches. Check the motion
+  and silhouette in several directions; do not let non-human appendages read as human arms when
+  the design calls for fins, wings, or another distinct form.
 
 ## 6. Deliver evidence with the asset
 - Follow `model-delivery-checks` for export and audit. Report the view-priority table, camera

@@ -4,7 +4,7 @@
 
 ## 역할 전용 스킬 (`role-skills/`)
 
-pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `sculta-hard-surface`, `baku-modeling`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, `video-edit-process`, `video-brief`, `code-video-production`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다.
+pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `sculta-hard-surface`, `baku-modeling`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, `video-edit-process`, `video-brief`, `code-video-production`, `motion-vocabulary`, `game-randomness`, `game-hud-feedback`, `pixel-art-procedure`, `web-game-playtest`와 함께 [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)의 스킬 28개를 배포합니다. 이 묶음은 2026년 11월 27일의 커밋 `ab601e2`에서 가져왔으며, 스크립트와 참고 문서까지 수정 없이 포함합니다. [MIT 라이선스](../role-skills/blender-skills/LICENSE)를 따르며 Blender 5.2 이상이 필요합니다. 업데이트할 때는 [출처 및 갱신 안내](../role-skills/blender-skills/PROVENANCE.md)에 따라 새 커밋에서 `skills/`와 `LICENSE`를 다시 가져와 교체합니다. 기본 `modeler`의 스킬 목록에는 이 묶음이 들어가지 않습니다. 납품 검사 실행기가 이 묶음의 `blender-asset-qa/scripts/qa_check.py`를 불러오고, 호스트나 저장소 preset에서 이 스킬들을 역할에 지정할 수 있으므로 계속 배포합니다.
 
 기준 이미지에서 에셋을 재현하는 `cc-blender` 묶음에는 [RobLe3/cc-blender-skill](https://github.com/RobLe3/cc-blender-skill)의 스킬 21개가 들어 있습니다. [MIT 라이선스](../role-skills/cc-blender/LICENSE)를 따릅니다. 가져온 커밋과 pi-team에 맞게 바꾼 내용은 [출처 및 갱신 안내](../role-skills/cc-blender/PROVENANCE.md)에 기록했습니다.
 
@@ -41,7 +41,7 @@ pi-team은 `opentoonz-native-animation`, `model-delivery-checks`, `sculta-hard-s
 |---|---|
 | `animator` | OpenToonz에서 2D 애니메이션을 만듭니다. |
 | `motion-designer` | UI의 애니메이션과 전환을 설계하고 다듬습니다. |
-| `modeler` | Blender에서 모델링, 재질, UV, 리깅, 애니메이션, 3D 렌더와 내보내기를 맡습니다. |
+| `modeler` | Baku에서 모델링, 재질, UV, 리깅, 애니메이션, 3D 렌더와 내보내기를 맡습니다. |
 | `video-editor` | 카메라·화면 녹화와 다른 역할의 산출물을 완성 영상으로 편집합니다. 음성을 전사하고, 대본을 기준으로 컷을 정리하고, 오디오와 자막을 다듬습니다. 세로 숏폼 제작, 인코딩, 게시 전 검사도 맡습니다. |
 
 모든 기본 preset에서 `motion-designer`, `ui-designer`, `flutter-designer`, `frontend-dev`, `mobile-dev`, `game-dev`는 [`motion-vocabulary`](../role-skills/motion-vocabulary/SKILL.md)를 `skills` 목록으로 받습니다. 핵심 스킬이 아니므로 모션을 설계하거나 바꿀 때 읽습니다. 어떤 모션을 어떤 값으로 적용했는지, 사용자가 무엇을 느끼고 예상하도록 설계했는지, 모션 줄이기 설정에서는 어떻게 동작하는지 표에 적어 보고합니다.
@@ -84,15 +84,15 @@ npx skills add Justin-sky/experience-engine-skill -g -s experience-engine
 
 ## `modeler`의 3D 작업 절차
 
-`modeler`는 구성원마다 전용 헤드리스 Blender를 사용합니다. `blender-core`에서 작업에 맞는 스킬과 스크립트를 찾고, 메시를 작업한 뒤에는 `blender-asset-qa`로 검사합니다. 납품 전에는 `model-delivery-checks`에 따라 내보낸 컬렉션의 삼각형 수와 누락된 이미지 파일을 확인합니다. GLB를 다시 불러 크기와 삼각형 수를 비교하고 필수 확장도 보고합니다.
+`modeler`는 Baku의 CLI(`ba`)로 작업합니다. 제작, 렌더, 원화 비교, 내보내기는 핵심 스킬 [`baku-modeling`](../role-skills/baku-modeling/SKILL.md)에 따라 자기 Baku 세션에서 하고, 작업 중의 형상 검사도 `ba`로 합니다. 자세한 내용은 [Baku 작업 방식](#baku-작업-방식-baku-modeling)에 있습니다. 납품 전에는 `model-delivery-checks`에 따라 내보낸 컬렉션의 삼각형 수와 누락된 이미지 파일을 확인합니다. GLB를 다시 불러 크기와 삼각형 수를 비교하고 필수 확장도 보고합니다.
 
-GLB를 납품할 때는 [납품 검사 절차](../role-skills/model-delivery-checks/SKILL.md)에 따라 의뢰자가 제작 전에 검사 기준을 고정하고, 독립 실행기가 `.blend`와 `.glb`를 직접 검사합니다. 원화 재현 작업은 시점별 카메라와 마스크, 측정할 특징점과 허용 오차를 먼저 정합니다. 움직이는 모델은 기준 자세와 검사할 자세, 서로 관통하면 안 되는 부품과 변형 허용 범위를 지정합니다. 필수 검사를 생략했거나 기준이 바뀌었다면 합격으로 처리하지 않습니다.
+GLB를 납품할 때는 [납품 검사 절차](../role-skills/model-delivery-checks/SKILL.md)에 따라 의뢰자가 제작 전에 검사 기준을 고정하고, 독립 실행기가 `.blend`와 `.glb`를 직접 검사합니다. 이 실행기(`delivery_gate.py`)와 감사 스크립트(`audit_asset.py`)는 저장된 `.blend`와 내보낸 파일을 검사하려고 자체 헤드리스 Blender를 시작합니다. `modeler`는 명령을 실행하고 보고서를 읽기만 하며, 이 Blender로 모델을 만들거나 고치지 않습니다. 따라서 GLB 납품을 검사하는 기기에는 Baku와 별도로 Blender가 설치되어 있어야 합니다. 원화 재현 작업은 시점별 카메라와 마스크, 측정할 특징점과 허용 오차를 먼저 정합니다. 움직이는 모델은 기준 자세와 검사할 자세, 서로 관통하면 안 되는 부품과 변형 허용 범위를 지정합니다. 필수 검사를 생략했거나 기준이 바뀌었다면 합격으로 처리하지 않습니다.
 
 예를 들어 눈의 중심 좌표가 원화와 일치해도 실제 화면에서는 부리에 가려질 수 있습니다. 이런 경우에는 원화에서 각 눈이 보이는 면적과 부리의 길이, 양발의 너비를 시점별로 재서 `visible_parts`에 허용 범위를 지정합니다. 검사기는 GLB에서 다른 부위에 가려진 픽셀을 제외하고 측정합니다. 텍스처로 그린 눈처럼 메시 이름으로 분리할 수 없는 특징은 실제 렌더에서 따로 확인합니다.
 
 자동 교정을 요청한 경우 정적 메시에서 누락된 UV 맵과 고립된 정점에는 `--repair-mesh`를, 별도 수정 프로그램이 필요한 경우에는 `--repair`를 사용합니다. 두 경우 모두 `--max-repairs`로 횟수를 지정합니다. 실행기는 교정 전후의 파일과 측정값을 보존합니다. 실패 건수가 줄어도 다른 특징점의 오차가 1픽셀을 넘게 늘거나 합격했던 항목이 불합격으로 바뀌면 이전 후보를 복원합니다. `report.json`의 `selection`에서 선택한 후보와 이유를 확인합니다. 수치 검사를 통과하더라도 캐릭터의 인상이나 동작의 자연스러움은 실제 출력물로 따로 판단합니다.
 
-기준 이미지나 여러 방향의 도면으로 에셋을 재현할 때는 [`reference-to-3d`](../role-skills/cc-blender/skills/reference-to-3d/SKILL.md)부터 읽습니다. 이 스킬은 기준 자료 분석, 뷰 정합, 윤곽을 따른 메시 제작, 아틀라스 UV 맞춤과 검증에 필요한 스킬을 안내합니다. [`cc-blender`의 재현 스킬](../role-skills/cc-blender/PROVENANCE.md)은 기본 preset에서 `modeler`의 `skills` 목록에만 들어가며, 핵심 스킬처럼 프롬프트에 본문을 넣지 않습니다. pi-team과 함께 갱신되므로 호스트에 같은 스킬을 따로 설치할 필요가 없습니다. 이미지 분석 스크립트에는 스킬에 명시한 로컬 Python 패키지가 필요합니다.
+기준 이미지나 여러 방향의 도면으로 에셋을 재현할 때는 [`reference-to-3d`](../role-skills/cc-blender/skills/reference-to-3d/SKILL.md)부터 읽습니다. 이 스킬은 기준 자료 분석, 뷰 정합, 윤곽을 따른 메시 제작, 아틀라스 UV 맞춤과 검증에 필요한 스킬을 안내합니다. [`cc-blender`의 재현 스킬](../role-skills/cc-blender/PROVENANCE.md)은 기본 preset에서 `modeler`의 `skills` 목록에만 들어가며, 핵심 스킬처럼 프롬프트에 본문을 넣지 않습니다. pi-team과 함께 갱신되므로 호스트에 같은 스킬을 따로 설치할 필요가 없습니다. 스킬 본문에는 Blender와 bpy를 쓰는 단계가 나오지만, `modeler`는 절차의 순서, 기준, 기록을 유지하면서 그 단계를 `ba`로 수행하고 bpy 스크립트는 실행하지 않습니다. 이미지 분석 스크립트는 호스트의 Python에서 그대로 실행하며, 스킬에 명시한 로컬 Python 패키지가 필요합니다.
 
 다음 여섯 절차는 핵심 스킬이 아니라 `skills` 목록에 있으므로 작업에 해당할 때 읽습니다.
 
@@ -107,7 +107,7 @@ GLB를 납품할 때는 [납품 검사 절차](../role-skills/model-delivery-che
 
 제작 계획과 시각 비교 절차는 위의 전문 절차(`reference-to-3d`, 캐릭터, 메카, 환경)를 대체하지 않습니다. 전문 절차의 순서, 기준, 기록이 우선이며 공통 절차는 빠진 부분만 보완합니다. 같은 기록이나 렌더를 중복해서 만들지 않습니다. 예를 들어 환경 장면은 `environment-shot-stages`의 여덟 단계 렌더를 해당 단계의 비교에 그대로 씁니다. 이 두 절차는 임의의 폴리곤 한도, 고정 점수, 수정 횟수를 정하지 않습니다. 기본 preset은 `modeler`의 프롬프트에서 이 두 스킬을 읽을 시점을 안내합니다.
 
-외부 도구를 금지하지 않은 작업에서는 기어, 키, 축, 베어링, 가드, 구멍을 낸 판 같은 부품을 `sculta-hard-surface`에 따라 [Sculta](https://github.com/wrong-nebula/sculta) 0.4.6(npm `sculta-3d@0.4.6`)으로 만들고 Blender에서 마무리할 수 있습니다. `sculta --version`이 `sculta 0.4.6`을 출력하면 설치본을 씁니다. 명령을 찾을 수 없거나 버전이 다르면 `npx -y sculta-3d@0.4.6`으로 실행합니다. Sculta는 GPL-3.0-or-later이므로 저장소에 포함하지 않고 외부 명령으로만 실행합니다. 캐릭터와 유기적 형태, 리깅, 애니메이션은 이전처럼 Blender에서 만듭니다.
+외부 도구를 금지하지 않은 작업에서는 기어, 키, 축, 베어링, 가드, 구멍을 낸 판 같은 부품을 `sculta-hard-surface`에 따라 [Sculta](https://github.com/wrong-nebula/sculta) 0.4.6(npm `sculta-3d@0.4.6`)으로 만들고 Baku에서 마무리할 수 있습니다. `sculta --version`이 `sculta 0.4.6`을 출력하면 설치본을 씁니다. 명령을 찾을 수 없거나 버전이 다르면 `npx -y sculta-3d@0.4.6`으로 실행합니다. Sculta는 GPL-3.0-or-later이므로 저장소에 포함하지 않고 외부 명령으로만 실행합니다. 캐릭터와 유기적 형태, 리깅, 애니메이션은 Baku에서 만듭니다.
 
 ### 캐릭터의 부위별 세부 검사 (`detail_review`)
 
@@ -119,25 +119,22 @@ GLB를 납품할 때는 [납품 검사 절차](../role-skills/model-delivery-che
 4. **수동 최종 검토.** 수치가 통과해도 이미지를 직접 열어 접지, 외곽선, 발가락, 볏, 얼굴을 확인하고, 원화와 채색 GLB, 클레이를 같은 확대 범위에서 비교합니다. 8방향의 중간 방향과 위·아래 45도 시점도 봅니다. 시트에 없는 방향은 같은 GLB로 직접 렌더합니다. 이미지에서 어색한 부위는 통과로 보고하지 않으며, 검토하지 않은 부위는 검토하지 않았다고 적습니다. 절차는 [`model-visual-review`](../role-skills/model-visual-review/SKILL.md)에 있습니다.
 5. **후보 선택과 퇴행 거부.** 후보가 여러 개이면 부위별로 비교해 더 나은 쪽을 고르고, 어느 부위든 나빠진 후보는 다른 부위나 합계가 좋아져도 거부합니다. 수치가 통과해도 이미지에서 부위가 깨져 보이면 거부합니다. 자동 교정은 퇴행한 후보를 이전 파일로 복원하지만, 수동 재검사는 파일을 되돌리지 않으며 퇴행이 있으면 합격으로 보고하지 않습니다. 직접 보관한 마지막 정상 파일로 복원하거나 해당 부위를 고친 뒤 같은 잠금과 `--out`으로 다시 측정합니다.
 
-### 공식 Baku 선택 연동 (`baku-modeling`)
+### Baku 작업 방식 (`baku-modeling`)
 
-`modeler`는 Baku의 공식 CLI(`ba`)로도 제작할 수 있습니다. 새 역할이나 새 MCP 서버를 만들지 않고, 기존 `modeler`에 `baku-modeling` 스킬 하나만 더했습니다. 브리프나 사용자가 Baku를 명시했을 때만 씁니다. 명시하지 않으면 지금처럼 Blender MCP와 `blender -b`로 작업하고 Baku를 설치하거나 실행하지 않습니다. Baku를 골랐는데 실행할 수 없으면 조용히 Blender MCP로 바꾸지 않고, 설치도 하지 않고, 멈춰서 보고합니다.
+Baku는 `modeler`의 기본이자 유일한 제작 경로이므로, 지시문에서 Baku를 따로 지정할 필요가 없습니다. `baku-modeling`은 핵심 스킬이어서 본문 전체가 `modeler`의 프롬프트에 들어갑니다. 아래에는 원칙만 정리하며, 명령과 옵션은 [스킬 본문](../role-skills/baku-modeling/SKILL.md)에 있습니다.
 
-- **선택 방법:** 브리프에 "Baku로 제작한다"를 적고, 필요하면 실행 파일(래퍼 가능), 설치된 공식 스킬 경로, 세션 이름을 함께 적습니다. 실행 파일은 브리프의 경로, 없으면 `PATH`의 `ba` 순서로 찾습니다. 공식 스킬은 브리프의 경로, 없으면 `ba` 실제 경로 옆의 표준 설치 위치(`../skills/baku/SKILL.md`), 없으면 `ba guide` 순서로 읽습니다.
-- **분담:** 제작, 렌더, 내보내기는 Baku 세션이 맡습니다. 기존 역할, `blender-core`, Blender MCP, 원화 전문 절차, `qa_check.py`, `audit_asset.py`, GLB 재수입 검증은 그대로이고, 저장한 파일을 대상으로 `blender -b`에서 실행합니다.
-- **원화 비교와 형상 분석:** `render.frame`의 `reference`로 원화와 렌더, 차이 패널을 한 번에 보고, `camera.project`(`exact`, `occlusion`)로 부품별 화면 좌표와 가림을 잽니다. 이 값들은 어디를 볼지 알려 주는 진단 정보입니다. 합격 기준은 브리프와 전문 절차가 정한 기준 그대로이고, 새 수치 기준을 만들지 않습니다.
-- **편집 실패 복구:** 스크립트는 기본으로 실패하면 되돌려집니다(`details.rolled_back`). 위험한 단계 전에 `snapshot.save`로 확인한 상태를 남기고, 실패 뒤에는 `snapshot.diff`로 되돌림을 확인하며, 이미 맞던 부분이 바뀌면 `snapshot.restore`로 복원합니다.
-- **세션 격리와 정리:** 작업마다 고유한 세션 이름을 쓰고 모든 호출에 `--session`을 붙입니다. 성공, 실패, 취소와 관계없이 자기 세션만 저장한 뒤 `session.shutdown`으로 끝내고 `ba daemon list`에서 사라졌는지 확인합니다. 다른 세션은 건드리지 않습니다.
-- **출력 한계:** 반환값이 32 KiB를 넘으면 `result`가 `null`이 되므로 `result_file`을 읽고, 큰 출력은 파일로 받습니다. 종료 코드를 가리는 파이프는 쓰지 않습니다.
-- **라이선스:** Baku는 GNU GPL v3이므로 저장소와 산출물에 소스나 공식 스킬을 복사하지 않고 외부 명령으로만 실행합니다.
-
-`model-production-planning`과 `model-visual-review`에는 "브리프가 Baku를 골랐을 때만" 읽는 짧은 절이 있고, 기존 내용은 바뀌지 않았습니다.
+- **실행 파일과 공식 스킬:** `modeler`는 기기에 설치된 `ba`와 Baku의 공식 스킬을 찾아 씁니다. 공식 스킬은 `~/.agents/skills/baku/SKILL.md` 또는 Baku 설치 폴더의 `skills/baku/SKILL.md`에 있습니다. 명령별 설명은 `ba guide`와 `ba describe`로 확인합니다.
+- **세션 격리와 정리:** 작업마다 고유한 이름의 세션을 쓰고, 작업이 끝나면 자기 세션만 종료한 뒤 남아 있지 않은지 확인합니다. 다른 세션은 건드리지 않습니다.
+- **원화 비교와 가림 확인:** 원화를 함께 지정해 렌더하고 차이를 확인하며, 부품이 화면에서 차지하는 위치와 다른 부품에 가려진 정도를 측정합니다. 이 값은 어디를 살펴볼지 알려 주는 진단 정보입니다. 합격 여부는 지시문과 전문 절차가 정한 기준으로 판단합니다.
+- **편집 실패 복구:** 확인을 마친 상태를 스냅샷으로 저장합니다. 편집이 실패하거나 이미 일치하던 부분이 바뀌면 스냅샷과 비교하고, 필요하면 그 상태로 복원합니다.
+- **대체 경로 없음:** `modeler`는 제작, 편집, 렌더, 내보내기에 Blender를 쓰지 않습니다. 스킨, 뼈대 동작, 셰이프 키가 든 GLB와 FBX도 Baku로 내보내며, 이 기능에는 Baku 0.7.6-zd.3 이상이 필요합니다. `ba`를 실행할 수 없거나 지시문이 요구하는 작업을 `ba`로 할 수 없으면 작업을 멈추고 그 내용을 팀장이나 메인 세션에 보고합니다. Baku를 직접 설치하거나 업데이트하지 않으므로, `modeler`를 쓸 기기에는 Baku를 미리 설치해야 합니다.
+- **라이선스:** Baku는 GNU GPL v3이므로 소스, 공식 스킬, 참고 문서를 저장소에 복사하지 않고 외부 명령으로만 실행합니다.
 
 ## 팀원 전용 MCP 서버
 
 팀원 전용 MCP 서버는 팀원이 처음 도구를 호출할 때 시작하고, 팀원 세션이 끝날 때 프로세스 그룹째 종료합니다(SIGTERM, 5초 뒤 SIGKILL). 도구를 쓰지 않는 팀원은 서버를 띄우지 않으며, 도구 정의는 `~/.cache/pi-team/mcp/<이름>-tools.json`에 캐시합니다.
 
-`mcp: ["blender"]`인 팀원은 첫 Blender 호출 때 자기 전용 헤드리스 Blender와 [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) 서버를 빈 포트로 띄우고, 끝날 때 함께 종료합니다. mcp-for-blender 릴리스는 pi-team이 확인한 버전으로 고정되어 있습니다(`blender-mcp/launch.py`의 `DEFAULT_RELEASE`). pi-team이 addon의 내부 서버를 직접 띄우기 때문에 새 릴리스가 그 내부를 바꾸면 호출이 응답하지 않을 수 있어서입니다. 다른 릴리스를 쓰려면 환경 변수 `PI_TEAM_BLENDER_MCP`로 지정합니다. 저장하지 않은 장면을 잃지 않도록 유휴 종료는 하지 않습니다. 메인 세션과 팀장은 Blender를 띄우지 않으며, 여러 팀원이 동시에 각자의 Blender를 쓸 수 있습니다. 서버 도구는 `mcp__blender__execute_blender_code`, `get_scene_info`, `look`, `search_assets`, `import_asset`, `get_addon_status` 이름으로 등록됩니다. 필요한 것은 PATH의 `blender`(macOS는 `/Applications/Blender.app`도 찾음), `uv`(`uvx`), `python3`입니다. mcp-for-blender는 시작할 때마다 최신판을 받고, 서버와 Blender 애드온은 같은 판을 씁니다. Blender 출력은 `~/.cache/pi-team/blender-mcp/`에 남습니다.
+`mcp: ["blender"]`인 팀원은 첫 Blender 호출 때 자기 전용 헤드리스 Blender와 [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) 서버를 빈 포트로 띄우고, 끝날 때 함께 종료합니다. 기본 `modeler`에는 이 서버를 지정하지 않으며, 호스트 preset에서 역할에 지정하면 쓸 수 있습니다. 저장소 preset에 적은 `mcp`는 무시합니다. mcp-for-blender 릴리스는 pi-team이 확인한 버전으로 고정되어 있습니다(`blender-mcp/launch.py`의 `DEFAULT_RELEASE`). pi-team이 addon의 내부 서버를 직접 띄우기 때문에 새 릴리스가 그 내부를 바꾸면 호출이 응답하지 않을 수 있어서입니다. 다른 릴리스를 쓰려면 환경 변수 `PI_TEAM_BLENDER_MCP`로 지정합니다. 저장하지 않은 장면을 잃지 않도록 유휴 종료는 하지 않습니다. 메인 세션과 팀장은 Blender를 띄우지 않으며, 여러 팀원이 동시에 각자의 Blender를 쓸 수 있습니다. 서버 도구는 `mcp__blender__execute_blender_code`, `get_scene_info`, `look`, `search_assets`, `import_asset`, `get_addon_status` 이름으로 등록됩니다. 필요한 것은 PATH의 `blender`(macOS는 `/Applications/Blender.app`도 찾음), `uv`(`uvx`), `python3`입니다. mcp-for-blender는 시작할 때마다 최신판을 받고, 서버와 Blender 애드온은 같은 판을 씁니다. Blender 출력은 `~/.cache/pi-team/blender-mcp/`에 남습니다.
 
 `mcp: ["rea"]`인 팀원은 [REA](https://github.com/morluto/rea)(`rea mcp`)를 씁니다. REA 도구는 260개가 넘고 정의가 수 MB이므로, 팀원에게는 중계 도구 세 개만 등록합니다. `rea_tools`는 이름과 설명으로 도구를 검색하고, `rea_tool_schema`는 한 도구의 입력 스키마를 보여 주며, `rea_call`은 도구 하나를 실행합니다. REA는 첫 호출 때 시작하고, 10분 동안 호출이 없으면 종료한 뒤 다음 호출 때 다시 시작합니다(열었던 대상은 닫히며, 결과에 재시작 안내가 붙습니다). 유휴 시간은 `PI_TEAM_REA_IDLE_MINUTES`로 바꾸고, `0`이면 유휴 종료를 끕니다. 호출 하나의 제한 시간은 1시간입니다. 필요한 것은 `rea`(`brew install rea`)이고, 네이티브 디컴파일에는 Ghidra와 JDK 25 이상이 필요합니다. 확장은 `GHIDRA_INSTALL_DIR`가 없으면 Homebrew(`opt/ghidra/libexec`)와 `/opt/ghidra`, `/usr/share/ghidra`에서 Ghidra를 찾고, `JAVA_HOME`이 25 미만이면 Homebrew `openjdk*`, `/Library/Java/JavaVirtualMachines`, `/usr/lib/jvm`에서 가장 새 JDK 25 이상을 골라 넘깁니다. Ghidra JVM은 REA가 종료할 때 함께 정리됩니다.
 

@@ -184,18 +184,17 @@ export PI_CACHE_RETENTION=long
 | `description` | 한 줄 설명. 팀장이 역할을 고를 때 보는 목록과 agent 설명에 들어갑니다. |
 | `skills` | 팀원에게 줄 스킬 이름을 나열합니다. 스킬은 프로젝트, pi-team의 `role-skills/`, 또는 `~/.agents/skills`처럼 pi가 검색하는 위치에 있어야 합니다. 저장소의 `.pi/teams/presets.json`에서 `.omp/skills`, `.pi/skills`, `.agents/skills`에 둔 스킬을 `skills`, `optionalSkills`, `core`에 지정하면 해당 역할에만 기본으로 제시합니다. 기본·호스트 preset의 지정만으로는 다른 역할에서 저장소 스킬을 숨기지 않습니다. 저장소 preset에서 어떤 역할에도 지정하지 않은 스킬은 모든 역할에 기본으로 제시합니다. 호스트의 `~/.agents/skills` 또는 Pi 사용자 디렉터리의 `skills`를 가리키는 경로는 저장소 스킬로 보지 않습니다. 이름이 같으면 프로젝트, pi-team 역할 스킬, 호스트 스킬 순서로 선택합니다. 스킬 검색에는 pi의 `settings.json`에 등록한 스킬 경로도 포함됩니다. 상대 경로는 프로젝트 설정이면 프로젝트의 `.pi`에서, 사용자 설정이면 pi 사용자 디렉터리에서 해석합니다. |
 | `optionalSkills` | 팀원에게 줄 선택 스킬 이름을 나열합니다. `skills`와 같은 이름 형식을 쓰지만, 검색할 수 없거나 모델 호출이 비활성화된 스킬은 팀원의 목록과 `team_skills`의 기본 목록에서 뺍니다. 같은 이름을 `skills`에도 넣으면 필수 스킬로 남습니다. |
-| `core` | 핵심 스킬의 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 본문이 매 턴 실리므로 역할의 기본 작업 방식을 정하는 스킬만 넣습니다. 기본 preset에서 `animator`는 `opentoonz-native-animation`을, `modeler`는 `blender-core`와 `model-delivery-checks`를, `video-editor`는 `video-edit-process`를 핵심 스킬로 씁니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
-| `mcp` | 팀원 전용 확장 이름 목록. MCP 서버를 쓰는 `blender`와 `rea`, 그리고 읽기 전용 검토 도구 `repo_*`를 등록하는 `review`가 있습니다. `review`는 `scout`, `planner`, `reviewer`, `ux-reviewer`, `security-reviewer`에 지정되어 있으며, 이 도구들은 쓰기 도구가 아니므로 `readOnly` 판정과 보고 파일 요구에 영향을 주지 않습니다. [검토 도구](roles-and-skills.md#읽기-전용-검토-도구와-운영-명령) |
+| `core` | 핵심 스킬의 본문 전체를 구성원 프롬프트에 처음부터 넣습니다. 본문이 매 턴 실리므로 역할의 기본 작업 방식을 정하는 스킬만 넣습니다. 기본 preset에서 `animator`는 `opentoonz-native-animation`을, `modeler`는 `baku-modeling`과 `model-delivery-checks`를, `video-editor`는 `video-edit-process`를 핵심 스킬로 씁니다. 찾지 못한 이름은 일반 `skills`처럼 목록에 실립니다. |
+| `mcp` | 팀원 전용 확장 이름 목록. MCP 서버를 쓰는 `blender`와 `rea`, 그리고 읽기 전용 검토 도구 `repo_*`를 등록하는 `review`가 있습니다. 기본 `modeler`는 `blender`를 쓰지 않으며, 필요하면 호스트 preset에서 역할에 지정합니다. 저장소 preset에 적은 `mcp`는 무시합니다. `review`는 `scout`, `planner`, `reviewer`, `ux-reviewer`, `security-reviewer`에 지정되어 있으며, 이 도구들은 쓰기 도구가 아니므로 `readOnly` 판정과 보고 파일 요구에 영향을 주지 않습니다. [검토 도구](roles-and-skills.md#읽기-전용-검토-도구와-운영-명령) |
 | `tools`, `extensions`, `readOnly`, `max`, `prompt` | 도구 목록, 팀원 전용 확장, 읽기 전용 여부, 동시 실행 상한, 추가 프롬프트. `readOnly`는 `edit`를 빼고 `write`를 `~/.cache/pi-team/reports/` 아래로 제한합니다. 기본 `planner`와 `reviewer`의 `bash`는 샌드박스에서만 실행합니다. `security-reviewer`처럼 `bash`를 별도로 받은 다른 역할에는 이 샌드박스가 적용되지 않으므로, bash로 파일을 바꾸지 않는다는 조건은 프롬프트로 지킵니다. |
 
 ```json
 "modeler": {
   "models": ["@modeler"],
-  "description": "3D work in its own headless Blender",
-  "core": ["blender-core", "model-delivery-checks"],
-  "skills": ["blender-hardsurface-modeling", "blender-retopology-uv", "blender-asset-qa", "reference-to-3d"],
-  "mcp": ["blender"]
+  "description": "3D work in Baku",
+  "core": ["baku-modeling", "model-delivery-checks"],
+  "skills": ["model-production-planning", "model-visual-review", "sculta-hard-surface", "reference-to-3d"]
 }
 ```
 
-위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 핵심 스킬 외에 Blender 묶음의 나머지 스킬 27개, `sculta-hard-surface`, `baku-modeling`(Baku를 명시했을 때만 쓰는 선택 경로), `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, 그리고 `reference-to-3d`를 비롯한 [`cc-blender` 재현 스킬](../role-skills/cc-blender/PROVENANCE.md) 21개를 `skills` 목록에 넣습니다.
+위 예시는 `modeler` 스킬 목록을 줄여서 직접 설정하는 방법을 보여 줍니다. 기본 preset은 핵심 스킬 외에 `sculta-hard-surface`, `character-modeling-process`, `mech-modeling-process`, `environment-shot-stages`, `cinematic-camera-move`, `model-production-planning`, `model-visual-review`, 그리고 `reference-to-3d`를 비롯한 [`cc-blender` 재현 스킬](../role-skills/cc-blender/PROVENANCE.md) 21개를 `skills` 목록에 넣습니다.

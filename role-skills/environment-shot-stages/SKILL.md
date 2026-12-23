@@ -10,8 +10,9 @@ thing, so you can see what each step adds and go back to the step that broke. Lo
 and render the same frame after every stage.
 
 ## 0. Before geometry
-- Fix the camera (focal length, height, framing) from the brief or reference. A low camera makes the
-  ground and its reflections the subject; a high one shows layout. Do not move it after this point.
+- Fix the camera (focal length, height, framing) from the brief or reference. See `ba guide materials`
+  and `baku-modeling` → "Comparing with a reference". A low camera makes the ground and its
+  reflections the subject; a high one shows layout. Do not move it after this point.
 - List the set: shell (walls, ground, sky or ceiling), structure (windows, doors, pipes, cables,
   stairs, fire escapes), props (bins, bags, pallets, boxes, debris) and light sources that exist in
   the world (lamps, windows, signs). Every light in stage 5 should come from one of these.
@@ -20,25 +21,26 @@ and render the same frame after every stage.
 ## The eight stages
 | # | Stage | What changes | Where it comes from |
 |---|---|---|---|
-| 1 | Forms | Real shapes in clay: brick courses or panel relief, trims, pipes, sagging cables, props and ground scatter. Vary repeated elements (spacing, sag, rotation, wear) so nothing reads as copied. | modeling, `blender-geometry-nodes`, `blender-environment-kits` (`scatter.py`, `kit_check.py` for modular pieces) |
-| 2 | Base colour | One flat colour per material, no texture. Checks that values and hues read before detail hides them. | materials |
-| 3 | Texture | Dirt, cracks, stains, edge wear, cavity grime, decals. | `blender-texturing` (`smart_material.py`, `decal.py`) |
-| 4 | Shading | Wet, glossy or dull: roughness, coat, puddles. | `blender-pbr-materials`, `blender-weather-fx` (`surface_weather.py --wetness --puddles`) |
-| 5 | Lighting | Time of day and practical lights: one warm and one cool source give depth. Lights sit where the set says they are. | `blender-time-of-day` (`scene_mood.py`), `blender-lighting-lookdev` |
-| 6 | Atmosphere | Fog or haze so light becomes visible; check it does not flatten the far plane. | `blender-time-of-day` (`--fog-visibility`, `--fog-height`) |
-| 7 | Weather | Rain, snow or dust with ground hits, splashes and ripples. | `blender-weather-fx` (`precipitation.py`, `surface_weather.py --ripples --streaks`) |
-| 8 | Post-processing | Glare/bloom, contrast grade, film grain, in the compositor. | `blender-rendering` (compositor), `blender-time-of-day` (grade) |
+| 1 | Forms | Real shapes in clay: brick courses or panel relief, trims, pipes, sagging cables, props and ground scatter. Vary repeated elements (spacing, sag, rotation, wear) so nothing reads as copied. | `ba guide shape` for the ground mesh and set pieces; `ba guide scene` for scripted instancing in place of a node-based scatter graph. Check modular joins and unintended gaps with `ba guide qa`. |
+| 2 | Base colour | One flat colour per material, no texture. Checks that values and hues read before detail hides them. | `ba guide materials` for plain base colours. |
+| 3 | Texture | Dirt, cracks, stains, edge wear, cavity grime, decals. | `ba guide materials` for image maps, decals and dirt/wear; `ba guide shaders` for procedural texture and bump. |
+| 4 | Shading | Wet, glossy or dull: roughness, coat, puddles. | `ba guide materials` for roughness, coat and water; model static puddles as separate surfaces that follow the ground. |
+| 5 | Lighting | Time of day and practical lights: one warm and one cool source give depth. Lights sit where the set says they are. | `ba guide materials` for sky, world and practical lights. |
+| 6 | Atmosphere | Fog or haze so light becomes visible; check it does not flatten the far plane. | `ba guide shaders` for a volume material on bounded geometry. Adjust the volume's height and density rather than assuming a visibility-distance preset. |
+| 7 | Weather | Rain, snow or dust with ground hits, splashes and ripples. | `ba describe fluid.solve --full` for rain streaks, impacts and puddle waves. For snow and dust, instance simple meshes and key their motion and contacts with `ba guide scene`; report any behaviour the manually animated pass cannot reproduce. |
+| 8 | Post-processing | Glare/bloom, contrast grade, film grain; keep a separate post-processed version. | `ba describe render.frame --full` for bloom and glare. `ba guide edit` covers grading a video; the native still-render controls do not document a contrast grade or film grain. Report those effects as unavailable if required in the still. |
 
-Read the named skill before using its scripts. For a rainy night, `blender-weather-fx` gives the
-order night mood, then rain, then wetness and puddles; wet surfaces only sell when practical lights
-reflect in them, so check reflections after stage 5 and again after stage 7.
+Follow `baku-modeling` → "Building" for the stage edits. Set the night mood before tuning the rain;
+recheck wetness and puddles under practical lights after stage 5 and again after stage 7.
+If a required effect is unavailable, record the missing effect in its stage and report it to the lead.
 
 ## Breakdown renders
-- After each stage, render the locked camera to `stage-<n>-<name>.png` (Workbench or a fast preview
-  for stages 1–2 is fine; from stage 4 use the final engine). Keep them; they are the evidence of what
-  each stage did and make a review or a before/after comparison cheap.
-- Put them side by side in one sheet with the stage names. If the brief asks for a breakdown video,
-  wipe from one stage to the next on the same frame.
+- After each stage, use `render.frame` to render the locked camera to `stage-<n>-<name>.png`
+  (a fast preview for stages 1–2 is fine; from stage 4 use the final engine). Keep them as evidence
+  of what each stage did and for before/after comparison.
+- Use `render.contact_sheet` to put the saved frames side by side with the stage names. If the
+  brief asks for a breakdown video, hand the locked frames to `video-editor` for stage-to-stage
+  wipes on the same frame.
 - If a later stage hides earlier work (bloom swallowing props, fog flattening the back wall, rain
   streaks too uniform), fix it in the stage that causes it, not by repainting in post.
 

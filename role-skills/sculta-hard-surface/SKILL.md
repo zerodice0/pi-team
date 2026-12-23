@@ -1,16 +1,16 @@
 ---
 name: sculta-hard-surface
-description: "Optional tool path for mechanical hard-surface parts (gears, keys, axles, bearings, brackets, guards, plates with holes): build them as watertight parts with the Sculta CLI (pinned sculta-3d 0.4.6), check fit with its clearance and contact lint, then import into Blender for welding, shading, materials, renders and export. Not for characters, organic or sculpted shapes, rigging or animation."
+description: "Optional tool path for mechanical hard-surface parts (gears, keys, axles, bearings, brackets, guards, plates with holes): build them as watertight parts with the Sculta CLI (pinned sculta-3d 0.4.6), check fit with its clearance and contact lint, then finish in Baku. Not for characters, organic or sculpted shapes, rigging or animation."
 ---
 
-# Hard-surface parts with Sculta, finished in Blender
+# Hard-surface parts with Sculta, finished in Baku
 
 Sculta is a headless modeling engine with a short pipe language (`box(...) | cut(...) | bevel(...)`).
 For mechanical parts it gives exact dimensions, watertight solids and fit checks in a second or two.
-Blender stays the place for assembly, shading, materials, renders, the `.blend` and the final export.
+Use Baku for assembly, shading, materials, renders, the editable scene and the final export.
 
-Use this path for mechanical parts unless the brief rules out outside tools. Keep characters,
-rounded organic forms, sculpting, rigging and animation in Blender.
+Use Sculta when it suits the part and the brief permits outside tools. Keep characters, rounded
+organic forms, sculpting, rigging and animation in Baku.
 
 Sculta ([wrong-nebula/sculta](https://github.com/wrong-nebula/sculta), npm `sculta-3d`) is licensed
 GPL-3.0-or-later. Our policy is to call it only as an outside command: do not copy its source,
@@ -32,7 +32,7 @@ $F lint --json parts.sculta       # contact graph between named parts
   brief asks, and report it.
 - Always pass `--scene`. Without it only the last-modified part is exported.
 - Units: start the script with `units("mm")` when you think in millimetres; the `.glb` is written
-  in metres. Sculta is Z-up, like Blender.
+  in metres. The Sculta and Baku scenes are Z-up.
 - Name every final part (`key = ...`). Prefix helpers and cutters with `_` so they stay out of the
   export.
 
@@ -61,27 +61,31 @@ $F lint --json parts.sculta       # contact graph between named parts
 - Use `clearance(a, b)` for each moving pair. It prints the distance in the script's units (metres
   unless you set `units("mm")`); convert it to mm for the report.
 - `lint` and `clearance` check the parts in one pose only. For parts that are not round (teeth, a key
-  bow), sweep the rotation in Blender as well and record the minimum over the sweep.
+  bow), sweep the rotation in Baku with `spatial.clearance` and record the minimum over the sweep.
 - Look at the `preview.png` quad render after each larger change; it takes about a second.
 
-## 4. Finish in Blender
+## 4. Finish in Baku
 
-1. Import with `bpy.ops.import_scene.gltf`. Part names and materials come through.
-2. The GLB splits vertices at UV seams and hard edges. Weld every part (merge by distance at a
-   small threshold; 20 µm worked) before QA, or `blender-asset-qa` reports open shells and
-   z-fighting.
-3. Remove boolean sliver faces that QA flags (well under a millimetre).
-4. Set shading: clear the imported custom split normals first (they override sharp edges), then use
-   smooth shading with sharp edges by angle (about 30–40°). Without this, broad faces around holes
-   can show fan-shaped shading streaks; a blind review flagged them on the key and gear faces.
-5. Set each moving part's origin on its turning axis and parent the assembly as the brief needs.
-6. Materials, lights, renders, `blender-asset-qa`, then export and `model-delivery-checks`, as for
-   any other model.
-7. Change shapes in Blender only where Sculta cannot express them, and say which parts and why.
+1. Import the Sculta GLB with `asset.import` (GLB or glTF), or the `doc.import` API in `ba guide scene`
+   (GLB, Blend, OBJ or STL). Verify part names, materials and dimensions after import.
+2. GLB can split vertices at UV seams and hard edges. Weld each part before QA: use the
+   `merge_vertices` import option for coincident positions or `merge_by_distance` in `mesh.bmesh_ops`
+   with a small tolerance for residual seams. Verify closed shells, preserved UVs and no accidental
+   joins.
+3. Remove boolean sliver faces that QA flags (well under a millimetre). Correct the Sculta source
+   when possible so they do not return on rebuild.
+4. Use angle-based smoothing from `ba guide shape` (about 30–40°). If imported custom normals
+   override the sharp edges, regenerate normals from the welded geometry while preserving UVs and
+   material assignments. Inspect broad faces around holes for fan-shaped shading streaks.
+5. Set each moving part's pivot on its turning axis and parent the assembly as the brief needs;
+   see `ba guide scene`.
+6. Finish materials, lighting and renders, then use `baku-modeling` → "Checks, save and export"
+   and `model-delivery-checks`.
+7. Change shapes in Baku only where Sculta cannot express them, and say which parts and why.
 
 ## 5. Keep it rebuildable and report it
 
-- Keep the generator, the `.sculta` script and the Blender scripts in `build_scripts/` with one
-  command that rebuilds the module from scratch.
+- Keep the generator, the `.sculta` script and the Baku scripts in `build_scripts/` with one command
+  that rebuilds the module from scratch.
 - In the report, list which parts came from Sculta, the version used, the clearances and lint
-  result, and anything you refined in Blender.
+  result, and anything you refined in Baku.

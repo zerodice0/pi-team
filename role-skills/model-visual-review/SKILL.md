@@ -72,19 +72,23 @@ you will make; the result after the change, from the same view.
 If a later step reveals a base problem, return to the step that caused it and redo the steps after
 it. Do not paint over it.
 
-## When the brief chose Baku
-Only when the brief or the user chose Baku (`baku-modeling`): make the same comparison with its
-tools. `render.frame` with a `reference` shows the render, the reference and their difference, and
-`camera.project` with `exact` and `occlusion` gives each named part's pixel bounds and what hides
-it, for the same views. Their numbers are diagnostics: they say where to look and catch a
-regression, and the pass conditions stay the ones above. Nothing else in this skill changes.
+## Working in Baku
+Follow `baku-modeling`. For a supplied image, use `render.frame` with `reference` and `attach` set
+to `full` to see the render, the reference and their difference. Match the camera and framing
+before judging the difference. If you need to render the delivered GLB, use `asset.import` in a
+separate review session so the renders show the export, not the working scene.
+
+For the same views and named parts, `camera.project` with `exact` and `occlusion` can report pixel
+bounds and what hides each part. See “Projection and occlusion” in `baku-modeling` for what to do
+when the session does not support these options. The numbers point to differences and regressions;
+they do not replace the visual review or change any pass condition.
 
 ## Recheck after a fix
 - Re-render the same view and compare again with the reference.
 - Recheck what already matched: earlier landmarks, bounds, stage renders and the other views the
   part appears in. State whether anything that matched moved, and fix any regression.
-- Use evaluated geometry and transforms, or measurements, as well as the image when a change
-  could shift unrelated parts.
+- When a change could shift unrelated parts, use Baku's evaluated geometry or measurements
+  as well as the render.
 
 ## Reporting
 - Keep every pass condition and threshold that the brief or a specialist procedure states (for
