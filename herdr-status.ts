@@ -1,17 +1,45 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createConnection } from 'node:net';
+import { isAbsolute, resolve } from 'node:path';
 import { status } from './board.ts';
 import { clip } from './fence.ts';
-import { activity, diffShort, live } from './frame.ts';
+import { activity, diffShort, live, type Info } from './frame.ts';
 import { getTeam, participantProgress, teamIcon, teamTitle, type Team } from './registry.ts';
 import { mainStateLabel, type MainState } from './main-state.ts';
+import { runWorktree } from './runtime/index.ts';
 
-// The lead publishes who the team is and what it is doing as Herdr metadata tokens, so the
-// agents and spaces sidebars can show `$team` and `$team_now` rows. Tokens are a flat map per
-// pane, so pi-team uses its own names and never touches HAM's display_agent, label or tokens.
+// team and team_now feed the sidebars; team_state feeds the main pane's status.
+// Pane-only kids and kid_1..kid_6 describe the lead's live members for Beardr.
 const SOURCE = 'pi-team';
 const REFRESH_MS = 2000;
+const KID_TTL_MS = 15 * 60_000;
+const KID_REPEAT_MS = 5 * 60_000;
+const KID_SLOTS = 6;
+const kidLabel = (value: string) => value.replace(/[\p{Cc}|]/gu, '').trim().match(/^.{0,32}/su)![0];
+const emptyKids: Record<string, string | null> = { kids: null };
+for (let slot = 1; slot <= KID_SLOTS; slot++) emptyKids[`kid_${slot}`] = null;
+
+function kidTokens(d: Info | undefined) {
+  if (!d) return emptyKids;
+  let count = 0;
+  const tokens = { ...emptyKids };
+  const add = (key: string, name: string, worktree?: { path: string; branch: string }) => {
+    if (++count > KID_SLOTS) return;
+    const id = createHash('sha256').update(d.team.id).update('\0').update(key).digest('base64url').slice(0, 12);
+    const branch = worktree && resolve(worktree.path) !== resolve(d.team.worktree) ? kidLabel(worktree.branch) : '';
+    tokens[`kid_${count}`] = `${id}|${kidLabel(name) || 'Member'}|${isAbsolute(branch) ? '' : branch}`;
+  };
+  for (const p of d.rows) {
+    if (p.key !== 'lead' && live.has(p.state))
+      add(p.runId ?? p.key, p.key || p.role, p.runId && count < KID_SLOTS ? runWorktree(d.team.id, p.runId) : undefined);
+  }
+  for (const p of d.pending) add(p.runId, p.role, p.worktree);
+  if (!count) return emptyKids;
+  tokens.kids = String(count);
+  return tokens;
+}
 
 export function teamToken(team: Team) {
   return clip(`${teamIcon(team)} ${teamTitle(team)}`, 80);
@@ -92,6 +120,27 @@ export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undef
   let inFlight: Promise<boolean> | undefined;
   let rerun: 'all' | 'state' | undefined;
   let closing = false;
+  let kidFlight: Promise<void> | undefined;
+  let lastKids = '';
+  let lastKidsAt = 0;
+  let kidsDirty = false;
+  const publishKids = (tokens: Record<string, string | null>) =>
+    request(socketPath, 'pane.report_metadata', { pane_id: pane, source: SOURCE, tokens, ttl_ms: KID_TTL_MS });
+  const updateKids = (d: Info | undefined) => {
+    if (kidFlight) return;
+    const tokens = kidTokens(d);
+    if (!tokens.kids && !kidsDirty) return;
+    const key = JSON.stringify(tokens);
+    if (key === lastKids && Date.now() - lastKidsAt < KID_REPEAT_MS) return;
+    kidsDirty = true;
+    kidFlight = publishKids(tokens).then(ok => {
+      if (ok) {
+        lastKids = key;
+        lastKidsAt = Date.now();
+        kidsDirty = tokens.kids !== null;
+      }
+    }).finally(() => { kidFlight = undefined; });
+  };
   const publish = async (tokens: Record<string, string | null>) => {
     const ok = await request(socketPath, 'pane.report_metadata', { pane_id: pane, source: SOURCE, tokens });
     if (fixedTeam?.workspace) await request(socketPath, 'workspace.report_metadata', { workspace_id: fixedTeam.workspace, source: SOURCE, tokens });
@@ -106,6 +155,7 @@ export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undef
       let tokens: Record<string, string | null>;
       if (fixedTeam) {
         const d = current();
+        updateKids(d);
         if (!d) return;
         tokens = { team: teamToken(d.team), team_now: nowToken(d) };
       } else {
@@ -113,7 +163,7 @@ export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undef
         if (mode === 'all') {
           // Keep the display on its own cadence. The local phase doesn't require registry data.
           let d: ReturnType<typeof status> | undefined;
-          try { d = current(); } catch { /* The registry may be unavailable. */ }
+          try { d = current(); updateKids(d); } catch { /* The registry may be unavailable. */ }
           const now = nowToken(d, true, main);
           if (teamNow !== undefined || now !== null) teamNow = now;
         }
@@ -134,13 +184,19 @@ export function herdrStatus(pi: ExtensionAPI, team: Team | (() => string | undef
   pi.on('session_start', () => { timer = setInterval(() => void tick(), REFRESH_MS); timer.unref(); void tick(); });
   pi.on('session_shutdown', async () => {
     clearInterval(timer);
+    closing = true;
     last = '';
     if (!fixedTeam) {
       // Drain the last write before clearing. Pi waits for this handler before starting the new instance.
-      closing = true;
       await inFlight?.catch(() => undefined);
     }
-    await publish(fixedTeam ? { team: null, team_now: null } : { team_now: null, team_state: null }).catch(() => undefined);
+    await Promise.all([
+      publish(fixedTeam ? { team: null, team_now: null } : { team_now: null, team_state: null }).catch(() => undefined),
+      (async () => {
+        await kidFlight;
+        if (kidsDirty) await publishKids(emptyKids);
+      })(),
+    ]);
   });
   return () => { if (timer) void tick('state'); };
 }

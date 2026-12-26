@@ -17,7 +17,7 @@ import type { Participant, Team } from './registry.ts';
 import type { Catalog, Presets } from './presets.ts';
 import type { RunStat } from './stats.ts';
 
-const temp = mkdtempSync(join(tmpdir(), 'pi-team-surfaces-'));
+const temp = mkdtempSync(join(tmpdir(), 'pts-'));
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = join(temp, 'agent');
 after(() => {
@@ -28,7 +28,8 @@ after(() => {
 assertTempRegistry((await import('./registry.ts')).root, join(temp, 'agent'));
 const { displayTeams, getLead, getTeam, ledger, locked, log, mainConfigPath, readJson, root, setMainDisplaySession, teamDir, writeJson } = await import('./registry.ts');
 const { headline, row } = await import('./frame.ts');
-const { mainHerdrState, nowToken } = await import('./herdr-status.ts');
+// Load registry consumers after setting the isolated agent directory above.
+const { herdrStatus, mainHerdrState, nowToken } = await import('./herdr-status.ts');
 const { mainTeamId, processIdentity } = await import('./main-team.ts');
 const { mainMode } = await import('./main.ts');
 const { presetCatalog } = await import('./presets.ts');
@@ -1840,11 +1841,14 @@ test('the widget shows the shared main state label and clears when main mode is 
   assert.equal(line(), undefined);
 });
 
-type MetadataCall = { method: string; params: { pane_id?: string; source?: string; tokens?: Record<string, string | null> } };
+type MetadataCall = { method: string; params: {
+  pane_id?: string; workspace_id?: string; source?: string; ttl_ms?: number; tokens?: Record<string, string | null>;
+} };
 async function focusServer(t: TestContext, replyMetadata = (_call: MetadataCall, reply: () => void, _socket: Socket) => reply()) {
   const panes = new Map<string, { shell?: number; foreground?: number }>();
   const calls: [string, string?][] = [];
   const metadata: MetadataCall[] = [];
+  const kidMetadata: MetadataCall[] = [];
   const server = createServer(socket => {
     let buffer = '';
     socket.setEncoding('utf8');
@@ -1856,8 +1860,14 @@ async function focusServer(t: TestContext, replyMetadata = (_call: MetadataCall,
       calls.push([method, pane]);
       if (method.endsWith('.report_metadata')) {
         const call = { method, params };
-        metadata.push(call);
-        replyMetadata(call, () => socket.end(`${JSON.stringify({ id, result: {} })}\n`), socket);
+        const reply = () => socket.end(`${JSON.stringify({ id, result: {} })}\n`);
+        if (Object.hasOwn(params.tokens ?? {}, 'kids')) {
+          kidMetadata.push(call);
+          reply();
+        } else {
+          metadata.push(call);
+          replyMetadata(call, reply, socket);
+        }
         return;
       }
       let result;
@@ -1875,13 +1885,13 @@ async function focusServer(t: TestContext, replyMetadata = (_call: MetadataCall,
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(path, resolve); });
   t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   herdrEnv(t, { HERDR_SOCKET_PATH: path, PATH: `${fakeBin}:${process.env.PATH}` });
-  return { panes, calls, metadata, focused: () => calls.filter(([method]) => method === 'pane.focus').map(([, pane]) => pane) };
+  return { panes, calls, metadata, kidMetadata, focused: () => calls.filter(([method]) => method === 'pane.focus').map(([, pane]) => pane) };
 }
 
 test('main mode reports Herdr phases without the refresh timer, including starting runs and results on the way', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   let releaseWorking: (() => void) | undefined;
-  const { metadata } = await focusServer(t, ({ params }, reply) => {
+  const { metadata, kidMetadata } = await focusServer(t, ({ params }, reply) => {
     if (!releaseWorking && params.tokens?.team_state === 'working') releaseWorking = reply;
     else reply();
   });
@@ -1910,6 +1920,10 @@ test('main mode reports Herdr phases without the refresh timer, including starti
   await reported('waiting', '✓ done');
   t.mock.timers.tick(2000);
   await reported('waiting', '⏳ waiting on 2');
+  await until(() => kidMetadata.at(-1)?.params.tokens?.kids === '2');
+  const kids = kidMetadata.at(-1)!.params.tokens!;
+  assert.match(kids.kid_1!, /^[\w-]{12}\|task-1\|$/);
+  assert.match(kids.kid_2!, /^[\w-]{12}\|task\|$/);
 
   member(team);
   writeJson(join(dir, 'delivery.json'), { v: 1, state: 'queued', sessionId: key, at });
@@ -1918,6 +1932,9 @@ test('main mode reports Herdr phases without the refresh timer, including starti
   assert.deepEqual(s.main.state(), { phase: 'waiting', count: 1 });
   t.mock.timers.tick(2000);
   await reported('waiting', '⏳ waiting on 1');
+  await until(() => kidMetadata.at(-1)?.params.tokens?.kids === null);
+  assert.equal(kidMetadata.at(-1)!.params.tokens!.kid_1, null);
+  assert.equal(kidMetadata.at(-1)!.params.tokens!.kid_2, null);
   writeJson(join(dir, 'delivery.json'), { v: 1, state: 'delivered', sessionId: key, at });
   await s.emit('agent_settled');
   await reported('done', '⏳ waiting on 1');
@@ -1930,6 +1947,75 @@ test('main mode reports Herdr phases without the refresh timer, including starti
   await reported(null, null);
   assert.deepEqual(metadata.map(({ params }) => params.tokens?.team_state),
     ['done', 'working', 'waiting', 'waiting', 'waiting', 'done', 'needs-you', null, null]);
+});
+
+test('a worktree lead reports only its live children to the pane, renews their TTL and clears them on shutdown', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  const { metadata, kidMetadata } = await focusServer(t);
+  const cwd = checkout('herdr-worktree-kids');
+  const team = { ...fixture('herdr-worktree-kids', cwd), workspace: 'lead-space' };
+  writeJson(join(teamDir(team.id), 'team.json'), team);
+  lead(team, { state: 'working' });
+  surfaceMember(team, 'lead', 'orchestrator');
+  surfaceMember(team, 'retired', 'task', undefined, { state: 'done' });
+  surfaceMember(team, 'interrupted', 'task', undefined, { state: 'stopped' });
+  const branch = `topic/${'동'.repeat(32)}`;
+  const firstRun = surfaceRun(team, 1, 'task', 'running', `|${branch}`);
+  const firstName = `1|\t${'팀'.repeat(32)}`;
+  surfaceMember(team, firstName, 'task', firstRun, { task: 'Not a display label' });
+  const sameRun = surfaceRun(team, 2, 'task', 'running');
+  const sameSpec = join(teamDir(team.id), 'runs', sameRun, 'spec.json');
+  writeJson(sameSpec, { role: 'task', cwd, worktree: { branch: 'same-checkout', path: cwd } });
+  surfaceMember(team, '2', 'task', sameRun);
+  for (let n = 3; n <= 7; n++) surfaceMember(team, String(n), 'task');
+  const lastRun = surfaceRun(team, 8, 'scout', 'starting', 'other-worktree');
+
+  const s = session(cwd, 'herdr-worktree-lead', false);
+  herdrStatus(s.api, team);
+  t.after(() => s.emit('session_shutdown', { reason: 'quit' }));
+  await s.emit('session_start');
+  await until(() => kidMetadata.length === 1 && metadata.length === 2);
+  const call = kidMetadata[0];
+  assert.equal(call.method, 'pane.report_metadata');
+  assert.equal(call.params.pane_id, 'test-pane');
+  assert.equal(call.params.source, 'pi-team');
+  assert.equal(call.params.ttl_ms, 900_000);
+  assert.equal(call.params.workspace_id, undefined);
+  const original = call.params.tokens!;
+  assert.equal(original.kids, '8');
+  assert.equal(Object.keys(original).length, 7);
+  assert.match(original.kid_1!, new RegExp(`^[\\w-]{12}\\|1${'팀'.repeat(31)}\\|${branch.slice(0, 32)}$`));
+  assert.match(original.kid_2!, /^[\w-]{12}\|2\|$/);
+  assert.match(original.kid_6!, /^[\w-]{12}\|6\|$/);
+  assert.ok(metadata.every(({ params }) => !Object.hasOwn(params, 'ttl_ms')));
+
+  t.mock.timers.tick(2000);
+  await setImmediate();
+  assert.equal(kidMetadata.length, 1);
+  // Keep the starting run live throughout the renewal interval.
+  const lastStatus = join(teamDir(team.id), 'runs', lastRun, 'status.json');
+  writeJson(lastStatus, { state: 'running', pid: process.pid, at: Date.now() });
+  t.mock.timers.tick(300_000);
+  await until(() => kidMetadata.length === 2);
+  assert.deepEqual(kidMetadata[1], call);
+
+  surfaceMember(team, firstName, 'task', firstRun, { state: 'failed' });
+  surfaceMember(team, '2', 'task', sameRun, { state: 'stopped' });
+  surfaceMember(team, '3', 'task', undefined, { state: 'done' });
+  t.mock.timers.tick(2000);
+  await until(() => kidMetadata.at(-1)?.params.tokens?.kids === '5');
+  const trimmed = kidMetadata.at(-1)!.params.tokens!;
+  assert.match(trimmed.kid_5!, /^[\w-]{12}\|scout\|other-worktree$/);
+  assert.equal(trimmed.kid_6, null);
+  surfaceMember(team, '8', 'scout', lastRun);
+  t.mock.timers.tick(2000);
+  await until(() => kidMetadata.at(-1)?.params.tokens?.kid_5?.includes('|8|') === true);
+  assert.equal(kidMetadata.at(-1)!.params.tokens!.kid_5!.split('|')[0], trimmed.kid_5!.split('|')[0]);
+
+  await s.emit('session_shutdown', { reason: 'quit' });
+  assert.deepEqual(kidMetadata.at(-1)?.params.tokens,
+    { kids: null, kid_1: null, kid_2: null, kid_3: null, kid_4: null, kid_5: null, kid_6: null });
+  assert.deepEqual(metadata.at(-1)?.params.tokens, { team: null, team_now: null });
 });
 
 test('a timed-out Herdr state report is retried on the next refresh only', async t => {
