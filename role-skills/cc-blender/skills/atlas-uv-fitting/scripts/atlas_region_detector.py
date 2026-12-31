@@ -6,7 +6,8 @@ from pathlib import Path
 import cv2, numpy as np
 
 def mask(img, mode):
-    if img.ndim==3 and img.shape[2]==4 and mode in ('auto','alpha'):
+    # auto ignores an opaque alpha channel: it says nothing about the regions
+    if img.ndim==3 and img.shape[2]==4 and (mode=='alpha' or (mode=='auto' and (img[:,:,3] <= 8).any())):
         return (img[:,:,3] > 8).astype('uint8')*255
     gray=cv2.cvtColor(img[:,:,:3], cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
     if mode=='dark_on_bright': _,m=cv2.threshold(gray,0,255,cv2.THRESH_BINARY_INV+cv2.THRESH_OTSU)

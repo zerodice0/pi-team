@@ -35,7 +35,8 @@ Keep it short and in the place where you keep your notes or report. Cover:
    in order of use.
 4. **Checks per step.** For each step, what you compare, from which view or camera, and against
    what (the reference, the brief or the previous step). Use `baku-modeling` for the Baku checks
-   and `model-visual-review` for the comparisons and its difference record. Plan the delivery
+   and `model-visual-review` for the comparisons, its difference record and the diagnostic sheet of
+   each correction round. Write down the check views and the round limit from the brief. Plan the delivery
    checks from `model-delivery-checks`.
 5. **Open questions.** Decisions that change the identity or acceptance of the result: ask the
    lead before building on a guess. Record smaller assumptions in the plan and proceed.

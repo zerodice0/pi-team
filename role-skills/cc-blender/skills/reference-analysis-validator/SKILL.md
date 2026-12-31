@@ -34,7 +34,7 @@ Create these in the asset output folder:
 
 ## Modality rule
 
-Compare like with like. A wireframe edge mask compared against a shaded beauty render gives misleadingly low IoU. For hard gates, render a flat silhouette/matte pass from Blender or compare reference edges to render edges. Use `render_overlay_validator.py --reference-mode ... --render-mode ...` when the source and render need different mask extraction modes.
+Compare like with like. A wireframe edge mask compared against a shaded beauty render gives misleadingly low IoU. For hard gates, render a flat silhouette/matte pass from Blender or compare reference edges to render edges. Use `render_overlay_validator.py --reference-mode ... --render-mode ...` when the source and render need different mask extraction modes. `auto` uses the alpha channel only when part of the image is transparent, and `bright_on_dark` otherwise. A mask that is empty or covers the frame edge (background taken for the subject) is an error (exit 2), not a match.
 
 ## Default validation gates
 

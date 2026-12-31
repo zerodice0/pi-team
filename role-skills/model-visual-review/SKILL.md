@@ -63,6 +63,39 @@ Without a drawing, do not make up detail to compare; use the other steps.
    got worse, say so, do not report it as passed, and restore the last good pair or fix the part
    (see `model-delivery-checks`).
 
+## Diagnostic sheet for each correction round
+Let a script find where pixels moved, and look at one picture instead of every render.
+1. Keep the renders from before the edit. Fix the front, 45-degree, side and back views, plus the view
+   that governs the part, and render the same views after the edit (`baku-modeling` has the command).
+   For a small fix, use only the views that show the part.
+2. Build the sheet with the Python command from "Host Python for image checks" in `baku-modeling`:
+   `… python <skill folder>/scripts/diagnostic_sheet.py --view front before/front.png after/front.png --view side before/side.png after/side.png --out round-03.png --report round-03.json`
+   Run the script without reading its source; `--help` lists the options.
+   Each row is one view: before, after, heat map, and the changed area enlarged from both.
+3. Open the sheet. Check that the intended part changed as planned and that no other view changed
+   where it should not have. A view can be damaged while the front stays identical.
+4. Read the numbers as pointers, not pass marks. The silhouette misses anything that moves inside the
+   outline, such as an eye; `changed_px` and the crops show those. A null `silhouette_iou` means it was
+   not measured.
+The sheet compares two renders of the model. Against a drawing, whose shading always differs, use
+silhouettes, landmarks and the zoomed comparison above. Fix the model, never the camera, crop, light or
+threshold, to make a difference smaller.
+
+## Check views and the round limit
+- **Check views.** For a new or reshaped model, take the two or three check views the brief names. If it
+  names none, choose directions between the work views, with one under a different light, and write
+  them down before the first correction. Do not render or open them while correcting. Render them once
+  when the work views are finished, before delivery; if a comparison helps, render the version from before
+  the edit then too. They catch a model that only looks right from the views it was tuned on.
+- If a check view shows a fault, record it and fix it. That view is then a work view: name a new
+  one for the next final look. The report says which check views were used and what they showed.
+- Check views never replace a view, landmark or gate that a specialist procedure requires, and those
+  required views are not check views.
+- **Round limit.** Use the number of correction rounds the brief sets. At the limit, stop and report the
+  remaining differences with the last sheet; reaching it does not make the model accepted. If the brief
+  sets none, say so in the report and stop when a round leaves the same difference as the one before:
+  change the approach or ask the lead.
+
 ## Record each difference
 For every difference you act on, add one row to the specialist record when there is one;
 otherwise add it to your existing work notes or report. Keep:

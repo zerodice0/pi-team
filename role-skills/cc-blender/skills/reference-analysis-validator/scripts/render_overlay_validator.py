@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare reference/render images as masks and write validation metrics + overlay."""
 from __future__ import annotations
-import argparse, json
+import argparse, json, sys
 from pathlib import Path
 import cv2
 import numpy as np
@@ -11,9 +11,12 @@ except Exception:
     ssim = None
 
 def mask(path, mode):
+    """Returns (rgb, mask, mode used). An opaque alpha channel says nothing about the subject, so auto ignores it."""
     img=cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None: raise RuntimeError(f'cannot read {path}')
-    if img.ndim==3 and img.shape[2]==4 and mode in ('auto','alpha'):
+    if mode=='auto': mode='alpha' if img.ndim==3 and img.shape[2]==4 and (img[:,:,3] <= 8).any() else 'bright_on_dark'
+    if mode=='alpha':
+        if img.ndim!=3 or img.shape[2]!=4: raise RuntimeError(f'{path}: no alpha channel; use another mask mode')
         m=(img[:,:,3] > 8).astype('uint8')*255
         rgb=cv2.cvtColor(img[:,:,:3], cv2.COLOR_BGR2RGB)
     else:
@@ -22,7 +25,9 @@ def mask(path, mode):
         if mode=='edges': m=cv2.Canny(cv2.GaussianBlur(gray,(3,3),0),40,120)
         elif mode=='dark_on_bright': _,m=cv2.threshold(gray,0,255,cv2.THRESH_BINARY_INV+cv2.THRESH_OTSU)
         else: _,m=cv2.threshold(gray,0,255,cv2.THRESH_BINARY+cv2.THRESH_OTSU)
-    return rgb, (m>0)
+    if not m.any(): raise RuntimeError(f'{path}: the {mode} mask is empty')
+    if (np.concatenate([m[0],m[-1],m[:,0],m[:,-1]])>0).mean() > 0.9: raise RuntimeError(f'{path}: the {mode} mask covers the frame edge, so it does not separate the subject; pass a silhouette mask, a transparent render or another mask mode')
+    return rgb, (m>0), mode
 
 def bbox(m):
     ys,xs=np.where(m)
@@ -46,8 +51,12 @@ def main():
     args=ap.parse_args()
     reference_mode = args.reference_mode or args.mode
     render_mode = args.render_mode or args.mode
-    ref_rgb, ref=mask(Path(args.reference), reference_mode)
-    ren_rgb, ren=mask(Path(args.render), render_mode)
+    try:
+        ref_rgb, ref, reference_mode=mask(Path(args.reference), reference_mode)
+        ren_rgb, ren, render_mode=mask(Path(args.render), render_mode)
+    except RuntimeError as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        sys.exit(2)
     if ref.shape != ren.shape:
         ren=cv2.resize(ren.astype('uint8'), (ref.shape[1], ref.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
         ren_rgb=cv2.resize(ren_rgb, (ref.shape[1], ref.shape[0]))

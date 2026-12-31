@@ -37,7 +37,8 @@ def load_mask(path: Path, mode: str) -> tuple[np.ndarray, dict]:
     if img is None:
         raise RuntimeError(f'cannot read {path}')
     meta = {'width': int(img.shape[1]), 'height': int(img.shape[0]), 'channels': int(img.shape[2]) if img.ndim == 3 else 1}
-    if img.ndim == 3 and img.shape[2] == 4 and mode in ('auto', 'alpha'):
+    # auto ignores an opaque alpha channel: it says nothing about the components
+    if img.ndim == 3 and img.shape[2] == 4 and (mode == 'alpha' or (mode == 'auto' and (img[:, :, 3] <= 8).any())):
         mask = (img[:, :, 3] > 8).astype('uint8') * 255
         meta['mask_mode'] = 'alpha'
     else:

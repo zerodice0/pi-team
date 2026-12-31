@@ -134,6 +134,9 @@ Use `scripts/silhouette_validator.py`:
 python3 "${SKILL_DIR}"/scripts/silhouette_validator.py   --reference /tmp/reference_mask.png   --render /tmp/render_mask.png   --out /tmp/validation.json
 ```
 
+Give it silhouette masks or transparent renders. An opaque render on a grey background has no usable
+mask; the script then exits 2 instead of reporting a match.
+
 Refuse final export if:
 
 - primary part count differs from manifest;

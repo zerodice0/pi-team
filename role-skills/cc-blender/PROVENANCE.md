@@ -79,6 +79,12 @@ missing view, adds `--require-views`, and moves its comparison into `measure()`;
 report rejects an empty source, duplicates and non-finite values, and its comparison is a reusable `compare()`.
 `model-delivery-checks/scripts/reference_checks.py` calls both.
 
+`render_overlay_validator.py`, `silhouette_validator.py`, `reference_manifest_compiler.py` and
+`atlas_region_detector.py` used any alpha channel as the mask, so two opaque RGBA renders always scored IoU 1.0.
+They now use alpha only when part of the image is transparent. The two validators exit 2 when a mask is empty or
+covers the frame edge, and `multiview_fit_report.py` fails such a view.
+`tests/test_diagnostic_images.py` covers this.
+
 To update, compare the new upstream revision to these paths before replacing
 files. Keep the MIT notice, reapply the local routing changes, and update the
 `modeler` skill list and its tests if the dependency set changes.

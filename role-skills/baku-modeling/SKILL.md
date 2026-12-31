@@ -31,6 +31,14 @@ description: "Read first: how the modeler builds, renders, compares, checks and 
 - In the review session run `render.frame --path IMAGE --reference TARGET --attach full`. On a CPU-only host use the scene preset with `--engine CYCLES --device CPU`; the tested workbench preset failed without a GPU. Open `preview.path` for the render, reference and difference panels. Read `reference.guide` and `reference.regions` as cues, not pass marks. Check cropping and inspect the landmarks yourself; recheck what already matched after a fix.
 - For clay, render a copy or snapshot the builder and apply a neutral material to the named meshes with `doc.update` and use the clay studio from `ba guide materials`; restore afterward. Use `ba run --session NAME SCRIPT --render IMAGE` to render without handing off the builder, or add `--views four_angles` for a contact sheet. For custom viewpoints on a saved copy use `render.contact_sheet --views JSON --path IMAGE`. Open the image, not just its stats.
 
+- For fixed before/after views use the review session: `render.frame --path IMAGE --view '{"location":[0,-3.2,0.6],"target":[0,0,0.6],"lens":50}' --width 480 --height 480 --samples 16 --film_transparent true --attach none` (add `--engine CYCLES --device CPU` on a CPU-only host). The view needs no scene camera. Reuse the same view, size, samples and light every round, and give the pairs to `diagnostic_sheet.py` (see `model-visual-review`). `ba run --render` writes an opaque PNG with a grey background: its alpha channel is not a mask.
+
+### Host Python for image checks
+
+The host's `python3` often lacks OpenCV. Run every host-Python script that needs `cv2`, `numpy`, `PIL` or `skimage` (the diagnostic sheet, the reference validators, the delivery gate) through `uv`, which adds them for that run only:
+`uv run --no-project --with opencv-python-headless --with numpy --with pillow --with scikit-image python SCRIPT ARGS`
+Do not install them into the system Python. If `uv` is missing too, use a Python the brief names, else report it.
+
 ## Projection and occlusion
 
 - In the native builder use `doc.bounds` for world-space placement and compare rendered landmarks and silhouettes for screen placement and visibility. On 0.7.6-zd.2 native `camera.project` asks for `point` when given objects, but the CLI schema rejects `--point`.

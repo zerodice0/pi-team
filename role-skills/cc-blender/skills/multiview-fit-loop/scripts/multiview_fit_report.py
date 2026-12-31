@@ -65,7 +65,8 @@ def measure(ref, ren, view=None):
     """Compare two boolean masks of one view. Returns (report, overlay or None).
 
     Signed deltas are render minus reference. Tolerances are checked with integer arithmetic so a value exactly on the
-    limit passes. A size mismatch or an empty mask is an error: no metrics, no pass.
+    limit passes. A size mismatch, an empty mask or a mask that covers the frame edge
+    (background taken for the subject) is an error: no metrics, no pass.
     """
     h,w=ref.shape[:2]
     rep={'image_size':[w,h],'view':view,'errors':[]}
@@ -73,6 +74,7 @@ def measure(ref, ren, view=None):
         rep['errors'].append(f'size mismatch: reference {w}x{h}, render {ren.shape[1]}x{ren.shape[0]}')
     for label,m in (('reference',ref),('render',ren)):
         if not m.any(): rep['errors'].append(f'{label} mask is empty')
+        elif np.concatenate([m[0],m[-1],m[:,0],m[:,-1]]).mean() > 0.9: rep['errors'].append(f'{label} mask covers the frame edge')
     if rep['errors']:
         rep['pass']=False
         return rep, None

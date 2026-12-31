@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare reference and render masks for template-locked validation."""
-import argparse, json
+import argparse, json, sys
 from pathlib import Path
 import cv2
 import numpy as np
@@ -14,12 +14,17 @@ def mask(path, threshold=20):
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None:
         raise FileNotFoundError(path)
-    if img.ndim == 3 and img.shape[2] == 4:
-        m = img[:, :, 3]
-    else:
+    if img.ndim == 3 and img.shape[2] == 4 and (img[:, :, 3] <= 8).any():
+        m = np.where(img[:, :, 3] > 8, 255, 0)
+    else:  # an opaque alpha channel says nothing about the subject
         rgb = img[:, :, :3] if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
         gray = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY)
         _, m = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY)
+    if not m.any():
+        raise ValueError(f'{path}: the mask is empty')
+    if np.concatenate([m[0], m[-1], m[:, 0], m[:, -1]]).astype(bool).mean() > 0.9:
+        raise ValueError(f'{path}: the mask covers the frame edge, so it does not separate the subject; '
+                         'pass a silhouette mask or a transparent render')
     return (m > 0).astype(np.uint8)
 
 
@@ -38,8 +43,12 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--threshold', type=int, default=20)
     args = ap.parse_args()
-    a = mask(args.reference, args.threshold)
-    b = mask(args.render, args.threshold)
+    try:
+        a = mask(args.reference, args.threshold)
+        b = mask(args.render, args.threshold)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        sys.exit(2)
     if a.shape != b.shape:
         b = cv2.resize(b, (a.shape[1], a.shape[0]), interpolation=cv2.INTER_NEAREST)
     inter = np.logical_and(a, b).sum()

@@ -129,7 +129,8 @@ numbers here.
      fail. Give the printed hash to the lead or the user and pass it as `--lock-sha256` on every run. A
      `--out` directory belongs to one lock: attempts recorded under another lock stop the run. Never edit the spec, lock or references
      to make a run pass; ask the owner to re-lock.
-   - **Run** with a Python that has `cv2`, `numpy` and `PIL` when views exist:
+   - **Run** with a Python that has `cv2`, `numpy` and `PIL` when views exist (the `uv run` command under
+     "Host Python for image checks" in `baku-modeling` provides them):
      `python3 <skill folder>/scripts/delivery_gate.py run --lock gate.lock.json --lock-sha256 <hash> --blend <scene.blend> --glb <file.glb> --out <gate dir>`.
      Read `<gate dir>/report.json`: `status`, `reason`, `errors`, then `reference` (per-view silhouette and
      landmark deltas, `visible_parts`) and `inspection` for the selected files. `attempts` retains the

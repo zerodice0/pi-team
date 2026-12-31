@@ -36,7 +36,7 @@ Before forcing adjustments, check whether the supplied orthographic templates ar
 - all required views have validation reports and overlays;
 - bbox center drift <= 1.5% of the image width (x) and height (y);
 - bbox size drift <= 3% for the `front` view, <= 5% for every other view;
-- a view with an empty mask, a size mismatch or a missing template/render fails; the required view set passes only when every required view passes;
+- a view with an empty mask, a mask that covers the frame edge, a size mismatch or a missing template/render fails; the required view set passes only when every required view passes;
 - structural part count exact;
 - texture UV regions still valid after geometry changes.
 
