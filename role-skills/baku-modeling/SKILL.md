@@ -28,6 +28,7 @@ description: "Read first: how the modeler builds, renders, compares, checks and 
 ## Comparing with a reference
 
 - Follow `model-visual-review`: register the camera, framing and image size to the reference and use its view and landmark records. For shaded comparisons, use `session.save --path FILE --copy true` in the builder, then `session.open` that copy in the review session. `render.frame` can switch a live native session to the compatibility backend; keep it off the builder.
+- For a complete unrigged blockout with orthographic drawings, use `fit_views.py` as described in `model-visual-review`.
 - In the review session run `render.frame --path IMAGE --reference TARGET --attach full`. On a CPU-only host use the scene preset with `--engine CYCLES --device CPU`; the tested workbench preset failed without a GPU. Open `preview.path` for the render, reference and difference panels. Read `reference.guide` and `reference.regions` as cues, not pass marks. Check cropping and inspect the landmarks yourself; recheck what already matched after a fix.
 - For clay, render a copy or snapshot the builder and apply a neutral material to the named meshes with `doc.update` and use the clay studio from `ba guide materials`; restore afterward. Use `ba run --session NAME SCRIPT --render IMAGE` to render without handing off the builder, or add `--views four_angles` for a contact sheet. For custom viewpoints on a saved copy use `render.contact_sheet --views JSON --path IMAGE`. Open the image, not just its stats.
 
@@ -37,6 +38,7 @@ description: "Read first: how the modeler builds, renders, compares, checks and 
 
 The host's `python3` often lacks OpenCV. Run every host-Python script that needs `cv2`, `numpy`, `PIL` or `skimage` (the diagnostic sheet, the reference validators, the delivery gate) through `uv`, which adds them for that run only:
 `uv run --no-project --with opencv-python-headless --with numpy --with pillow --with scikit-image python SCRIPT ARGS`
+For `fit_views.py`, use `uv run --no-project --with numpy --with scipy --with pillow --with numba python SCRIPT ARGS`.
 Do not install them into the system Python. If `uv` is missing too, use a Python the brief names, else report it.
 
 ## Projection and occlusion

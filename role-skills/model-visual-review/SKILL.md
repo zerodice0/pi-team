@@ -63,6 +63,31 @@ Without a drawing, do not make up detail to compare; use the other steps.
    got worse, say so, do not report it as passed, and restore the last good pair or fix the part
    (see `model-delivery-checks`).
 
+## Fit the shape to orthographic drawings
+
+Use `fit_views.py` when front/left/back/right drawings and a complete blockout exist. Solve for a smooth
+deformation instead of moving vertices by eye. Do not fit perspective or three-quarter views, a rigged
+mesh, or a blockout with missing parts. Block out every part, give it base colours close to the drawing,
+fit, add detail, then fit once more if needed. Each fit counts as a correction round.
+
+Export only the model in an uncompressed GLB, facing glTF +Z. Put the drawings in one folder as
+`front.png`, `left.png`, `back.png`, `right.png`; `left` shows the character's left, nose pointing left.
+Use the fitting command from “Host Python for image checks” in `baku-modeling`:
+`… python <skill folder>/scripts/fit_views.py --model work.glb --ref drawings --out fit-01`
+- `--group 'Hair*,Ahoge'`: fit matching objects together on a separate lattice; repeat for other groups.
+- `--lock 'Eye*,Buckle*'`: keep matching objects fixed. `--ignore left:930,520,1130,720`: omit a rectangle (source pixels) from fitting, not from measurement.
+- `--stiff`: raise bending resistance if faces flip. `--check`: write measurements and an overlay without moving vertices.
+
+Open `overlay.png` and read `report.json` for overlap, colour areas and movement. Treat flipped faces,
+a move over 5% of the model height, or a missing `fitted.glb` as a reason to inspect the fit before
+using it. Recheck the blockout, grouping or stiffness before retrying. To apply an accepted field, use
+the source Baku scene with the same object names: `ba --session NAME script /abs/fit-01/apply_field.js --root /abs/fit-01`.
+Apply mirror modifiers before exporting the source GLB. Apply each field only once and re-export to check the result.
+
+The fit cannot add missing parts, separate clumped hair, close a hole at the crown or fix texture
+blotches. Higher overlap does not mean a better model: zoom in from a rear three-quarter view and
+from above. This fit does not replace the `reference-to-3d` criteria or the delivery gate.
+
 ## Diagnostic sheet for each correction round
 Let a script find where pixels moved, and look at one picture instead of every render.
 1. Keep the renders from before the edit. Fix the front, 45-degree, side and back views, plus the view
@@ -77,9 +102,9 @@ Let a script find where pixels moved, and look at one picture instead of every r
 4. Read the numbers as pointers, not pass marks. The silhouette misses anything that moves inside the
    outline, such as an eye; `changed_px` and the crops show those. A null `silhouette_iou` means it was
    not measured.
-The sheet compares two renders of the model. Against a drawing, whose shading always differs, use
-silhouettes, landmarks and the zoomed comparison above. Fix the model, never the camera, crop, light or
-threshold, to make a difference smaller.
+The sheet compares two renders of the model. Against a drawing, use silhouettes, landmarks, and the
+zoomed comparison above instead of a shaded pixel diff. Use the fitter above for orthographic shape
+corrections. Keep the registered camera, crop, light and thresholds fixed when judging the result.
 
 ## Check views and the round limit
 - **Check views.** For a new or reshaped model, take the two or three check views the brief names. If it
